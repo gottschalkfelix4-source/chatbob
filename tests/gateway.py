@@ -63,6 +63,11 @@ class Handler(BaseHTTPRequestHandler):
                 answer = "echo -> " + self.headers["Authorization"]
             elif prompt == "Aufwand prüfen":
                 answer = "Stufe " + data.get("reasoning_effort", "Standard")
+            elif prompt == "Abbruch am Limit prüfen":
+                answer = "Hier ist Teil eins."
+            elif prompt.startswith("Schreibe ab der letzten Stelle weiter"):
+                assert messages[-2] == {"role": "assistant", "content": "Hier ist Teil eins."}
+                answer = "Hier ist Teil zwei."
             elif "Return only JSON" in str(messages) and "Die Server kosten 2.400 Euro." in prompt:
                 answer = json.dumps(
                     {
@@ -95,6 +100,18 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif "2+3" in prompt or "2 + 3" in prompt:
                 answer = "5"
+            elif prompt == "Abschnitte mit Verbindungstest":
+                answer = (
+                    "\n\n".join(
+                        "## Kapitel "
+                        + str(i)
+                        + "\n\n"
+                        + ("Ein Absatz mit **Beträgen** und Umlauten in der Kostenplanung. " * 7 + "🌍\n\n")
+                        * 3
+                        for i in range(1, 13)
+                    )
+                    + "\n\n```text\n## Kein Kapitel\n```\n\nLetzte Zeile."
+                )
             elif "lange" in prompt:
                 answer = " ".join("Abschnitt " + str(i) + "." for i in range(120))
             else:
@@ -110,9 +127,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(((s + "\n") if is_native else "data: " + s + "\n\n").encode())
                 self.wfile.flush()
 
-            for i in range(0, len(answer), 9):
+            step = 100 if prompt == "Abschnitte mit Verbindungstest" else 9
+            for i in range(0, len(answer), step):
                 time.sleep(self.server.delay)
-                text = answer[i : i + 9]
+                text = answer[i : i + step]
                 if is_native:
                     emit({"message": {"content": text}, "done": False})
                 elif is_response:
@@ -131,7 +149,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 emit(
                     {
-                        "choices": [{"delta": {}, "finish_reason": "stop"}],
+                        "choices": [
+                            {
+                                "delta": {},
+                                "finish_reason": "length"
+                                if prompt == "Abbruch am Limit prüfen"
+                                else "stop",
+                            }
+                        ],
                         "usage": {"prompt_tokens": 50, "completion_tokens": 15},
                     }
                 )

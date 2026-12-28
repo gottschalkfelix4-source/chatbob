@@ -223,7 +223,13 @@ Danach den neuen Slot wie oben auswählen. Der Offline-Weg pausiert aktive Zeitp
 
 ### Upgrade und Rückkehr zur vorherigen Version
 
-Quellstand, Lockdateien, ursprüngliche `.env` ohne Geheimnisse, Image-IDs und aktive Slots festhalten. Vor der Änderung den vollständigen geprüften Sicherungssatz erstellen und getrennt auslagern. Im folgenden Beispiel lautet der Compose-Projektname `chatbob`. Bei einem abweichenden Namen die tatsächlichen Image-Namen aus `docker compose images` einsetzen. Die Rückfall-Tags pro Upgrade eindeutig wählen.
+**Version 0.1.1 verwendet Schema 1. Diese Fassung migriert beim ersten Start auf Schema 2.** Die neue Version benötigt die zusätzlichen Datenschutzregeln für pausierte, lokale und ausgeschlossene Inhalte. Die frühere Version kann den aktualisierten Datenstand nicht mehr starten. Die [lokale Wiederherstellungsprobe](UPGRADE-CHECKS.md) zeigt den geprüften Rückweg.
+
+Quellstand, Lockdateien, ursprüngliche `.env` ohne Geheimnisse, Image-IDs und aktive Slots festhalten. Im folgenden Beispiel lautet der Compose-Projektname `chatbob`. Bei einem abweichenden Namen die tatsächlichen Image-Namen aus `docker compose images` einsetzen. Die Rückfall-Tags pro Upgrade eindeutig wählen.
+
+1. Zugriffe am Proxy sperren und laufende Aufträge abschließen lassen. Mit `docker compose stop app` den Anwendungsdienst anhalten. Bis zur Freigabe keine zweite App an diesem Bestand starten.
+2. **Mit der bisherigen Version** die Daten, das Rechtearchiv und den separat geschützten Tresorschlüssel sichern. Den vollständigen Satz mit `verify` und `drill` prüfen und getrennt auslagern. Den Zeitpunkt der Sicherung notieren.
+3. Die bisherigen Images unter einem eindeutigen Namen behalten. Neues Image bauen oder die geprüften neuen Images bereitstellen. Auch die Wartungsbefehle müssen danach zum neuen Web-Image gehören.
 
 ```sh
 docker compose images
@@ -234,9 +240,21 @@ docker compose up -d --no-build --wait
 docker compose run --rm ops doctor
 ```
 
-Beim Start legt die Migration das Schema 1 an und kann auf Schema 1 wiederholt werden. Ein neueres Schema wird abgewiesen. Der Test umfasst Initialisierung und erneute Anwendung der ersten Migration, die Verweigerung einer simulierten neueren Version und das Upgrade eines älteren Schema-1-Archivs ohne Medien- und Zustelltabellen. Dabei wechselt zwischen Sicherung und Wiederherstellung das einzige aktive Administratorkonto. Eine Migration zwischen zwei veröffentlichten Generationen ist noch nicht erprobt.
+4. Vor der Freigabe Schema 2 in `doctor`, Anmeldung, Gruppenrechte, Dateiversionen, Verläufe, Gedächtnis und Aufgaben prüfen. Migrationen akzeptieren den Initialstand 0 und die Schemata 1 und 2. Eine neuere Version wird abgewiesen. Bei einem Fehler in der Migration wird die Transaktion zurückgenommen.
+5. Den neuen vollständigen Sicherungssatz erstellen, prüfen und auslagern. Für ältere Inhaltsarchive darf der aktuelle Rechtestand genutzt werden. Das Rechtearchiv muss mindestens so neu wie das Inhaltsarchiv sein und mindestens dessen Schemaversion aufweisen. Bei intakter Datenbank immer den oben beschriebenen direkten Abgleich verwenden.
 
-Beim Rückweg den Zugang sperren und den neuen Stand erhalten. Den geprüften Archivstand in ein frisches Ziel einspielen. Bei gleichem Schema die neuesten Berechtigungen über die aktuelle Datenbank abgleichen. Bei inkompatiblem Schema den Offline-Weg **isoliert mit dem zum Archiv passenden Image** und dem letzten kompatiblen Rechtestand wählen. Änderungen seit diesem Stand gesondert prüfen. In `.env` neben dem ausgewählten Slot `CHATBOB_IMAGE=chatbob-web:before-01` und `CHATBOB_OFFICE_IMAGE=chatbob-office:before-01` setzen. Den dazugehörigen Quellstand und seine Compose-Dateien verwenden. Mit `docker compose up -d --no-build --pull never --wait` starten. Keine bestehende Datenbank durch Zurücksetzen ihrer Schemaversion öffnen. Bei einem bloßen Startproblem ohne Daten- oder Schemaänderung kann der vorherige Quellstand mit unverändertem Slot und den vorherigen Images wieder gestartet werden.
+#### Rückweg vor Wiederöffnung
+
+Den App-Dienst anhalten, den aktualisierten Slot schützen und die vorherigen Compose-Dateien wieder verwenden. Im Beispiel stammen `daten-01.cba`, `rechte-01.cbp` und `tresor-01.cvk` aus dem bestätigten Wartungsfenster **vor** der Migration. Für dieses Beispiel in `.env` die beiden früheren Images als `CHATBOB_IMAGE=chatbob-web:before-01` und `CHATBOB_OFFICE_IMAGE=chatbob-office:before-01` setzen. Für den Offline-Lauf einen unbenutzten Quellpfad und einen separaten, noch nicht existierenden Zielpfad wählen.
+
+```sh
+docker compose run --rm -e CHATBOB_DATA=/data/unbenutzt-01 ops restore /backups/daten-01.cba --policy /backups/rechte-01.cbp --vault /backups/tresor-01.cvk --to /data/rollback-01
+docker compose run --rm -e CHATBOB_DATA=/data/rollback-01 ops doctor
+```
+
+Im alten Compose-Projekt `CHATBOB_SLOT=rollback-01` wählen. Mit `docker compose up -d --no-build --pull never --wait` bei gesperrtem Zugang starten. Nach der Offline-Rückkehr sind Zeitpläne pausiert. Fälligkeiten und mögliche Zustellungen der Zwischenzeit kontrollieren. Die frühere Version kennt die zusätzlichen Datenschutzregeln aus Schema 2 nicht. Die Schemaversion niemals manuell herabsetzen.
+
+**Falls seit der Sicherung Nutzeränderungen, Sperren, Löschungen, neu gesetzte lokale Beschränkungen oder Zustellungen erfolgt sind, darf der frühere Stand nicht ungeprüft wieder online gehen.** Dieser Stand enthält ausschließlich die damaligen Entscheidungen. Zur Erhaltung der neueren Schutzregeln das frühere Inhaltsarchiv mit dem aktuellen Programm und dem jüngsten Rechtestand in einen neuen Schema-2-Slot einspielen. Für eine zwingende Rückkehr zu 0.1.1 den getrennten Stand isoliert halten, bis alle Änderungen nachvollzogen sind und Schutzregeln, die dort nicht durchsetzbar sind, anderweitig sichergestellt wurden.
 
 
 ## Datenmodell und Grenzen der Wiederherstellung
@@ -251,7 +269,8 @@ Eine SQLite-Datei repräsentiert eine Instanz. Der persönliche Arbeitsbereich e
 | Chat, Zweig und Auftrag | Ein Chat ist eine Ressource. `messages.parent` bildet die Vorgängerkette des aktiven Zweigs. `jobs` verbindet Antwort, Auftrag, Sitzung, Modell und Abhängigkeiten. Auf `waiting` und `running` folgen je nach Ergebnis `done`, `stopped`, `failed` oder `interrupted`. Beim Neustart bleibt der bestätigte Teilstand sichtbar. Ein anderer Zweig oder ein neuer Versuch benötigt einen eigenen Auftrag. |
 | Datei, Wissen und Änderung | `versions` bewahrt Originalbytes, Prüfsumme, Autor und Textanker je Objekt und Revision. Die Auswahl im Anfragekontext nennt Version und Anker. `knowledge_index` ist ein abgeleiteter Cache pro Konto und Version. `edits` bindet offene Vorschläge an Konto und Basisversion. Übernahme prüft die Revision erneut. Eine bestätigte Änderung erzeugt eine weitere Version oder eine separate Kopie. Verwerfen entfernt keine bestätigte Version. |
 | Werkzeuge und Medien | `approvals` verbindet die Freigabeentscheidung mit Konto, Objekt, Revision, Parametern, Ablauf und Ergebnis. Ein laufender Vorgang hat bei unklarem Ausgang nach dem Neustart den Zustand `unknown`. Vorbereitetes wird aus Sicherungen entfernt. `media_jobs` wird nicht erneut eingereiht. Bereits gespeicherte Ergebnisse sind eigene Ressourcen. |
-| Gedächtnis und Aufgaben | `memories` sind kontogebunden und können eine Quelle oder ein Ablaufdatum haben. Beim Vergessen bleiben historische Nachrichten sichtbar, betroffene Kontextstellen werden ausgeschlossen. `tasks` und `task_versions` enthalten Termine und Quellen. `runs` ist pro Aufgabe und Fälligkeit eindeutig. `notifications`, `task_channels` und `task_outbox` verbinden Ereignis, Empfänger und Versand. Ohne aktuellen Nachweis werden Zeitpläne pausiert und Zustellziele müssen neu bestätigt werden. |
+| Gedächtnis | `memories` sind kontogebunden und können eine Quelle oder ein Ablaufdatum haben. `memory_flags` speichert Pausen, lokale Beschränkung und die automatische Herkunft. `history_index` enthält nur Verweise und Erstellungszeiten. Beim Vergessen bleiben historische Nachrichten sichtbar, betroffene Kontextstellen werden ausgeschlossen. [Prüfung und Grenzen](MEMORY-CHECKS.md). |
+| Aufgaben | `tasks` und `task_versions` enthalten Termine und Quellen. `runs` ist pro Aufgabe und Fälligkeit eindeutig. `notifications`, `task_channels` und `task_outbox` verbinden Ereignis, Empfänger und Versand. Ohne aktuellen Nachweis werden Zeitpläne pausiert und Zustellziele müssen neu bestätigt werden. |
 | Abrechnung und Audit | `usage` enthält je Auftrag Identität, Modell, Zeitpunkt, reservierte bzw. abgerechnete Zähler und Messwerte. Für die Wiederherstellung gilt der jüngere Verbrauchsstand. `audit` erfasst Zeitpunkt, Akteur, Ziel, Aktion, Ergebnis und gegebenenfalls Supportcode. Wartung am Server ist am Präfix `ops.` erkennbar. Ein wiederhergestelltes Archiv enthält seine frühere Audit-Historie und den Wiederherstellungsvermerk. Bei Bedarf zuvor neuere Nachweise getrennt aufbewahren. |
 
 Die Wiederherstellung kombiniert frühere Inhalte mit dem aktuell verfügbaren Rechte- und Löschstand. Gelöschte oder inzwischen anders zugeordnete Ressourcen, zurückgezogene Rechte und vergessene Erinnerungen bleiben gesperrt. Nach der Sicherung erstellte Dateien und spätere Textänderungen sind daraus nicht rekonstruierbar. Ein Rechtearchiv ersetzt keine aktuelle Datensicherung.

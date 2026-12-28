@@ -166,7 +166,7 @@ def route(cfg, action, model=""):
     suffix = ROUTES.get(protocol, {}).get(action, ROUTES["common"].get(action))
     check(suffix, "Route nicht konfiguriert", 422)
     version = "api" if protocol == "ollama" else "v1beta" if protocol == "google" else "v1"
-    if not re.search(r"/(v\d+(?:[a-z0-9.]+)?|api)$", base, re.I):
+    if not re.search(r"/(v\d+(?:[a-z0-9.]+)?|api)$", base, re.IGNORECASE):
         base += "/" + version
     return base + "/" + suffix.replace("{model}", quote(model, safe=""))
 
@@ -224,14 +224,14 @@ class Pinned(AbstractResolver):
     async def resolve(self, host, port=0, family=socket.AF_INET):
         check(host.rstrip(".").lower() == self.host, "Ziel hat sich geändert")
         return [
-            dict(
-                hostname=host,
-                host=ip,
-                port=port,
-                family=socket.AF_INET6 if ":" in ip else socket.AF_INET,
-                proto=socket.IPPROTO_TCP,
-                flags=socket.AI_NUMERICHOST,
-            )
+            {
+                "hostname": host,
+                "host": ip,
+                "port": port,
+                "family": socket.AF_INET6 if ":" in ip else socket.AF_INET,
+                "proto": socket.IPPROTO_TCP,
+                "flags": socket.AI_NUMERICHOST,
+            }
             for ip in self.ips
         ]
 
@@ -322,8 +322,18 @@ async def outbound_client(cfg, key, url, guard=None, *, basic_auth: tuple[str, s
                 headers={"Accept-Encoding": "identity", **headers},
             ) as client:
                 yield client
+    except aiohttp.ConnectionTimeoutError:
+        raise HTTPException(
+            504, "Zeitüberschreitung beim Verbindungsaufbau · Dienst prüfen und erneut versuchen."
+        ) from None
+    except aiohttp.SocketTimeoutError:
+        raise HTTPException(
+            504, "Zeitüberschreitung beim Warten auf weitere Daten vom Anbieter · Lesefrist prüfen."
+        ) from None
     except TimeoutError:
-        raise HTTPException(504, "Zeitüberschreitung beim Anbieter · Verbindungszeiten prüfen") from None
+        raise HTTPException(
+            504, "Zeitüberschreitung beim Anbieter · Gesamtlaufzeit der Verbindung prüfen."
+        ) from None
     except (aiohttp.ClientError, OSError, ssl.SSLError):
         raise HTTPException(502, "Verbindung fehlgeschlagen · Netzwerk und Zertifikat prüfen") from None
     finally:
@@ -334,20 +344,22 @@ async def outbound_client(cfg, key, url, guard=None, *, basic_auth: tuple[str, s
 async def request(
     cfg, key, url, method="POST", guard=None, *, basic_auth: tuple[str, str] | None = None, **kwargs
 ):
-    async with outbound_client(cfg, key, url, guard, basic_auth=basic_auth) as client:
-        async with client.request(method, url, allow_redirects=False, **kwargs) as response:
-            if response.status >= 300:
-                msg = STATUS.get(
-                    response.status,
-                    "Weiterleitung blockiert" if response.status < 400 else "Anbieterfehler",
-                )
-                raise HTTPException(502, f"HTTP {response.status} · {msg}")
-            check(
-                response.headers.get("Content-Encoding", "identity") == "identity",
-                "Kompression des Ziels nicht unterstützt",
-                502,
+    async with (
+        outbound_client(cfg, key, url, guard, basic_auth=basic_auth) as client,
+        client.request(method, url, allow_redirects=False, **kwargs) as response,
+    ):
+        if response.status >= 300:
+            msg = STATUS.get(
+                response.status,
+                "Weiterleitung blockiert" if response.status < 400 else "Anbieterfehler",
             )
-            yield response
+            raise HTTPException(502, f"HTTP {response.status} · {msg}")
+        check(
+            response.headers.get("Content-Encoding", "identity") == "identity",
+            "Kompression des Ziels nicht unterstützt",
+            502,
+        )
+        yield response
 
 
 async def bounded(resp, limit=4 * 1024 * 1024):

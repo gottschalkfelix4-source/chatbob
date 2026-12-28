@@ -16,6 +16,10 @@ Für einen lokalen Erststart mit einem eigenen AI-Router-Konto ist vor der Konto
 
 ## Tägliche Nutzung
 
+**Längere Antworten.** Das Ausgabelimit unter **+ → Modellparameter** kann normalerweise leer bleiben. Chatbob berücksichtigt Modell, freien Kontext und Kontingent. Am Modellnamen lässt sich der Denkaufwand bei unterstützten Modellen direkt verstellen. Falls der Anbieter eine Antwort wegen eines Limits abschneidet, setzt ein Klick auf **Weiterschreiben** den gewählten Zweig fort. Bei fehlendem sichtbarem Text zuerst den Denkaufwand reduzieren oder eine selbst gesetzte Ausgabegrenze entfernen. Beim Wiederverbinden nach einem Netzfehler lädt die App den laufenden Auftrag erneut, ohne die Frage nochmals zu senden.
+
+**Schnell zu einer Stelle.** In langen Antworten mit mindestens zwei Überschriften öffnet **Abschnitte** die Sprungliste. Bei Belegen öffnet die Quelle die passende Seite oder Tabellenzelle der verwendeten Version. Bei wenig Bildschirmhöhe zeigt das Schalter-Symbol neben der Zelladresse die Tabellenwerkzeuge.
+
 - **Fragen.** Enter sendet, Umschalt+Enter erzeugt eine neue Zeile. Die Taste mit dem Quadrat stoppt die Antwort. Beim Hochscrollen bleibt deine Leseposition erhalten. Frühere Fragen lassen sich bearbeiten. Das erzeugt einen alternativen Zweig.
 - **Modell wechseln.** Den Namen rechts im Eingabefeld anklicken. Ein Regler erscheint nur bei unterstützten Aufwandstufen. Über die Modellauswahl gelangst du zu weiteren Profilen, Favoriten und zum Vergleich. Bei mehreren Antworten mit **Hier weiterchatten** einen Zweig wählen.
 - **Dateien und Werkzeuge.** Das Plus öffnet ein durchsuchbares Menü. Dateien lassen sich auch direkt auf den Chat ziehen. Bestätige zusätzliche Datenziele erst nach Prüfung. Die globale Suche öffnet sich mit Strg+K, die übrigen Kürzel stehen im Profilmenü.

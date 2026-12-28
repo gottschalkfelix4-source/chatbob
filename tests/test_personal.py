@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from server.db import db, migrate
@@ -8,12 +8,12 @@ from server.policy import grant, resource
 
 from .helpers import account, ok, provider, start
 from .test_chat import finish, question
-from .test_chat import stream as stream
+from .test_chat import stream as stream  # noqa: PLC0414 - re-export the shared pytest fixture
 from .test_documents import upload
 
 
 def task(a, source=None):
-    value = datetime.now(timezone.utc) + timedelta(minutes=30)
+    value = datetime.now(UTC) + timedelta(minutes=30)
     body = {
         "title": "Nur für Konto A",
         "schedule": {

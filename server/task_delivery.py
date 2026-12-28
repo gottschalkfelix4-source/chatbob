@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from .auth import User
+from .auth import User, notification_scope
 from .db import check, db, decode, digest, encode, ident, now, seal, unseal
 from .network import bounded, parts, request
 from .policy import current, make, policy_local, principal, require, resource
@@ -428,6 +428,8 @@ def verify(body: Proof, p: User):
         else:
             c.run("UPDATE task_channels SET attempts=attempts+1 WHERE id=?", body.id)
     check(accepted, "Bestätigungscode nicht gültig", 422)
+    if row["kind"] == "push":
+        return {"ok": True, "display": notification_scope(p.session), "channel": row["id"]}
     return {"ok": True}
 
 
@@ -483,6 +485,7 @@ def push_status(action: Literal["permit", "shown"], body: Proof, p: User):
             )
         else:
             c.run("UPDATE task_outbox SET proof=? WHERE id=?", "shown:" + proof, body.id)
+            return {"ok": True, "display": notification_scope(p.session), "channel": channel["id"]}
     return {"ok": True}
 
 

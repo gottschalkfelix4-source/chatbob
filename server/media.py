@@ -560,9 +560,10 @@ class MediaJob:
             reason = "Zeitlimit für die Erzeugung erreicht"
         except HTTPException as e:
             reason = str(e.detail)[:260]
-        except Exception:
-            # Never persist raw prompts, provider responses, URLs or credentials.
-            pass
+        except Exception as exc:  # noqa: BLE001 - record only the exception type at this job boundary
+            import logging
+
+            logging.getLogger(__name__).error("media job failed %s", type(exc).__name__)
         finally:
             if not task.done():
                 task.cancel()

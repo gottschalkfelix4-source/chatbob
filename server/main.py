@@ -52,7 +52,7 @@ async def housekeeping():
                 with db(True) as c:
                     cleanup(c)
             n += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - keep the maintenance loop running, log type only
             log.error("maintenance %s", type(exc).__name__)
         await asyncio.sleep(1)
 
@@ -101,11 +101,10 @@ async def boundary(request: Request, call_next):
             if int(request.headers.get("content-length", "0")) > 50 * 1024 * 1024:
                 return JSONResponse({"detail": "Anfrage zu groß"}, 413)
         response = await call_next(request)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the HTTP boundary must never echo raw exception data
         log.error("request %s %s", code, type(exc).__name__)
-        with suppress(Exception):
-            with db(True) as c:
-                c.audit(None, "request.error", None, type(exc).__name__, code)
+        with suppress(Exception), db(True) as c:
+            c.audit(None, "request.error", None, type(exc).__name__, code)
         response = JSONResponse({"detail": "Verarbeitung fehlgeschlagen · " + code}, 500)
     response.headers.update(
         {

@@ -13,10 +13,41 @@ from cryptography.fernet import Fernet
 from fastapi import HTTPException
 
 ROOT = Path(__file__).resolve().parents[1]
-FEATURES = "chat personal web research tools code upload office voice media knowledge memory tasks share public api export delete".split()
-GENERAL = "chat upload office voice knowledge memory tasks share export delete".split()
-ACTIONS = "view use comment edit download share manage delete".split()
-KINDS = "project file chat model connection assistant template tool collection snapshot".split()
+SCHEMA_VERSION = 2
+FEATURES = [
+    "chat",
+    "personal",
+    "web",
+    "research",
+    "tools",
+    "code",
+    "upload",
+    "office",
+    "voice",
+    "media",
+    "knowledge",
+    "memory",
+    "tasks",
+    "share",
+    "public",
+    "api",
+    "export",
+    "delete",
+]
+GENERAL = ["chat", "upload", "office", "voice", "knowledge", "memory", "tasks", "share", "export", "delete"]
+ACTIONS = ["view", "use", "comment", "edit", "download", "share", "manage", "delete"]
+KINDS = [
+    "project",
+    "file",
+    "chat",
+    "model",
+    "connection",
+    "assistant",
+    "template",
+    "tool",
+    "collection",
+    "snapshot",
+]
 
 
 def folder():
@@ -140,13 +171,17 @@ def migrate():
     folder().mkdir(mode=0o700, parents=True, exist_ok=True)
     with db(True) as c:
         ver = c.one("PRAGMA user_version")["user_version"]
-        if ver > 1:
+        if ver not in (0, 1, SCHEMA_VERSION):
             raise RuntimeError("Datenbank erfordert neuere Chatbob-Version")
+        if ver >= 2 and not c.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_flags'"):
+            raise RuntimeError("Datenschutzstatus der Erinnerungen fehlt. Sicherung prüfen.")
         c.commit()
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(
             "BEGIN IMMEDIATE;\n" + Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
         )
+        if c.one("PRAGMA user_version")["user_version"] != SCHEMA_VERSION:
+            raise RuntimeError("Schema und Programmversion stimmen nicht überein")
         if not os.getenv("CHATBOB_MASTER_KEY"):
             if not (folder() / "vault.key").is_file() and c.setting("vault_check"):
                 raise RuntimeError("Schlüsseldatei fehlt")
@@ -156,9 +191,8 @@ def migrate():
         else:
             c.set("vault_check", seal("chatbob"))
         c.run("INSERT OR IGNORE INTO groups(id,name,rights) VALUES('all','Alle',?)", encode(GENERAL))
-        if not c.one("SELECT 1 FROM accounts"):
-            if len(setup_code()) < 12:
-                raise RuntimeError("Einrichtungscode zu kurz")
+        if not c.one("SELECT 1 FROM accounts") and len(setup_code()) < 12:
+            raise RuntimeError("Einrichtungscode zu kurz")
         c.run("UPDATE messages SET state='interrupted',seq=seq+1 WHERE state IN ('running','waiting')")
         c.run("UPDATE jobs SET state='interrupted' WHERE state IN ('running','waiting')")
         c.run(

@@ -174,12 +174,30 @@ function ModelDialog() {
                           {m.external
                             ? t("Extern", "External")
                             : t("Lokal", "Local")}{" "}
-                          · {(m.input || m.context).toLocaleString(lang)}{" "}
+                          ·{" "}
+                          {(
+                            m.effectiveLimits?.input ||
+                            m.input ||
+                            m.effectiveLimits?.context ||
+                            m.context
+                          ).toLocaleString(lang)}{" "}
                           {m.input
                             ? t("Eingabe", "input")
                             : t("Kontext", "context")}{" "}
-                          · {m.output.toLocaleString(lang)}{" "}
+                          ·{" "}
+                          {(
+                            m.effectiveLimits?.output ?? m.output
+                          ).toLocaleString(lang)}{" "}
                           {t("Ausgabe", "output")}
+                          {m.input &&
+                            m.effectiveLimits?.context &&
+                            (!m.separateLimits ||
+                              m.documentedLimits?.context ||
+                              m.runtime) &&
+                            " · " +
+                              m.effectiveLimits.context.toLocaleString(lang) +
+                              " " +
+                              t("Kontext", "context")}
                         </small>
                         <small>
                           {m.exact} · {m.target}
@@ -899,6 +917,7 @@ function BasicResource({ d }: { d: Obj }) {
             await invalidate("items");
             h.close();
             good(label + " · " + t("Gespeichert", "Saved"));
+            d.onSaved?.();
             if (kind === "project" && !o?.id) h.fresh(item.id);
           });
         }}
@@ -918,6 +937,7 @@ function BasicResource({ d }: { d: Obj }) {
           <>
             <Field label={t("Anweisungen", "Instructions")}>
               <textarea
+                autoFocus={!!d.focusInstructions}
                 value={meta.instructions || ""}
                 onChange={(e) => f("instructions", e.target.value)}
                 rows={5}
@@ -1104,6 +1124,7 @@ const Code = lazy(() => import("./Code"));
 function Parameters({ d }: { d: Obj }) {
   const h = useHub(),
     m = d.model;
+  const available = m.effectiveLimits || m;
   const [noPersonal, privacy] = useState<boolean>(!!d.params.noPersonal);
   const [values, set] = useState<Obj>(d.params.settings || {}),
     [out, change] = useState(d.params.output || "");
@@ -1125,19 +1146,32 @@ function Parameters({ d }: { d: Obj }) {
           {m.name} · {m.provider}
         </strong>
         <small>
-          {m.context} {t("Kontext", "context")} / {m.output}{" "}
-          {t("Ausgabe", "output")}
+          {available.context.toLocaleString(lang)}{" "}
+          {m.separateLimits && !m.documentedLimits?.context && !m.runtime
+            ? t("Planungsgrenze", "Planning ceiling")
+            : t("Kontext", "context")}{" "}
+          / {available.output.toLocaleString(lang)} {t("Ausgabe", "output")}
         </small>
         <Field label={t("Ausgabelimit", "Output limit")}>
           <input
             value={out}
-            placeholder={String(m.output)}
+            placeholder={
+              t("Automatisch", "Automatic") +
+              " · " +
+              available.output.toLocaleString(lang)
+            }
             type="number"
             min={1}
-            max={m.output}
+            max={available.output}
             onChange={(e) => change(e.target.value)}
           />
         </Field>
+        <small>
+          {t(
+            "Leer lassen, um die verfügbare Antwortlänge automatisch zu nutzen. Kontext und Kontingente gelten weiterhin.",
+            "Leave blank to use the available output budget. Context and quotas still apply.",
+          )}
+        </small>
         {!h.temp && !h.project && (
           <CheckBox
             label={t(
@@ -1305,22 +1339,43 @@ export function Dialogs() {
             · {m.meta.usage?.cost ?? t("Preis unbekannt", "Price unknown")}
           </small>
           {m.meta.context?.map((x: Obj, i: number) => (
-            <div className="entry" key={i}>
+            <div className="entry wrap" key={i}>
               <span className="grow">
-                {x.kind} · {x.name}
+                {x.kind === "history"
+                  ? t("Früherer Chat", "Previous chat")
+                  : x.kind === "memory"
+                    ? t("Persönliche Erinnerung", "Personal memory")
+                    : [x.kind, x.name].filter(Boolean).join(" · ")}
                 {x.count && " · " + x.count + "/" + x.total}
               </span>
               {x.kind === "memory" && (
+                <button onClick={() => h.open("memory", { focus: x.id })}>
+                  {t("Eintrag ansehen", "View memory")}
+                </button>
+              )}
+              {x.kind === "history" && (
+                <button
+                  onClick={() => {
+                    h.close();
+                    h.select(x.id, x.anchor);
+                  }}
+                >
+                  {t("Ursprung öffnen", "Open source")}
+                </button>
+              )}
+              {(x.kind === "memory" || x.kind === "history") && (
                 <button
                   onClick={() => {
                     h.close();
                     d.redo(m, undefined, [x.id]);
                   }}
                 >
-                  {t(
-                    "Ohne diesen Eintrag erneut beantworten",
-                    "Retry without this memory",
-                  )}
+                  {x.kind === "memory"
+                    ? t(
+                        "Ohne diesen Eintrag erneut beantworten",
+                        "Retry without this memory",
+                      )
+                    : t("Erneut ohne diesen Chat", "Retry without this chat")}
                 </button>
               )}
               {x.kind === "file" && (

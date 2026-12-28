@@ -2,7 +2,8 @@
 
 import re
 
-from .db import check, decode, encode, now
+from .db import check, decode, encode
+from .document_sources import source_locations
 from .policy import policy_local, require
 from .providers import validate_params
 from .quotas import estimate
@@ -37,7 +38,7 @@ def version_changes(c, f, base, chosen):
 
 
 def pick_context(c, p, body, chat):
-    from . import provenance
+    from . import memory, provenance
     from .assistants import conversation
 
     conversation(c, p, body, chat)
@@ -63,42 +64,50 @@ def pick_context(c, p, body, chat):
     if not chat:
         check(not body.parent, "Ungültiger Zweig", 422)
     inherited_sources = {}
+    personal_sources = {}
+    personal_space = not project and not temporary and (not chat or chat["owner"] == p.id)
+    records = memory.eligible(c, p, body, local) if personal_space else {}
+    hidden_questions = set()
+    if getattr(body, "regenerate", None):
+        source = c.one("SELECT meta FROM messages WHERE id=? AND owner=?", body.regenerate, p.id)
+        if source:
+            meta = decode(source["meta"])
+            check(
+                not meta.get("omitFromContext")
+                and memory.inherited_memories(records, meta) is not None
+                and not ((body.noPersonal or not personal_space) and provenance.account_only(meta)),
+                "Diese frühere Frage ist vom Modellkontext ausgeschlossen. Neue Frage eingeben.",
+                409,
+            )
     for h in history:
         check(h["state"] not in ("waiting", "running"), "Antwort läuft noch", 409)
-        if h["meta"].get("omitFromContext"):
+        if h["meta"].get("omitFromContext") or h["parent"] in hidden_questions:
+            if h["role"] == "user":
+                hidden_questions.add(h["id"])
             continue
         account_only = provenance.account_only(h["meta"])
         check(h["owner"] == p.id or not account_only, "Private Quelle nicht verfügbar")
-        if account_only and (body.noPersonal or project or temporary):
-            continue
-        personal = h["meta"].get("memorySaved") or h["meta"].get("memorySource")
-        from_memory = [x["id"] for x in h["meta"].get("context", []) if x.get("kind") == "memory"]
-        if personal:
-            from_memory.append(personal)
-        if from_memory and (
-            project
-            or temporary
-            or body.noPersonal
-            or "memory" not in p.rights
-            or p.prefs.get("memoryMode", "off") == "off"
-            or not p.prefs.get("useMemory", True)
-            or any(
-                ref in body.exclude
-                or not c.one(
-                    "SELECT id FROM memories WHERE owner=? AND id=? AND (expires IS NULL OR expires>?)",
-                    p.id,
-                    ref,
-                    now(),
-                )
-                for ref in from_memory
-            )
-        ):
+        remembered = memory.inherited_memories(records, h["meta"])
+        if remembered is None or account_only and (body.noPersonal or not personal_space):
+            if h["role"] == "user":
+                hidden_questions.add(h["id"])
             continue
         # Recheck indirect sources as well. A copied branch cannot drop its
         # local-only policy simply because its attachment labels were removed.
         inherited = list(provenance.references(h["meta"]))
-        if any(ref.get("history") for ref in inherited) and not p.prefs.get("historySearch"):
+        if any(
+            ref.get("history")
+            and (
+                ref["id"] in body.exclude
+                or ref.get("anchor") in body.exclude
+                or not memory.history_available(c, p, ref)
+            )
+            for ref in inherited
+        ):
+            if h["role"] == "user":
+                hidden_questions.add(h["id"])
             continue
+        personal_sources.update({row["id"]: row for row in remembered})
         if account_only:
             inherited.append(provenance.source("chat", chat["id"], personal=True))
         for ref in inherited:
@@ -126,59 +135,12 @@ def pick_context(c, p, body, chat):
                 )
             messages.append({"role": h["role"], "content": text})
     prefs = p.prefs
-    if not project and not temporary:
+    if personal_space:
         if prefs.get("instructions") and not body.noPersonal:
             sys.append("User preferences: " + str(prefs["instructions"])[:4000])
             visible.append({"kind": "preferences", "name": "Persönliche Anweisungen"})
-        if (
-            prefs.get("memoryMode", "off") != "off"
-            and prefs.get("useMemory", True)
-            and "memory" in p.rights
-            and not body.noPersonal
-        ):
-            tokens = set(re.findall(r"\w{4,}", body.text.lower()))
-            mems = c.all(
-                "SELECT * FROM memories WHERE owner=? AND (expires IS NULL OR expires>?) ORDER BY updated DESC",
-                p.id,
-                now(),
-            )
-            used = 0
-            for m in mems:
-                if m["id"] in body.exclude or used + len(m["text"]) > 1600:
-                    continue
-                if m["topic"] not in ("style", "language", "format", "currency", "preference") and not any(
-                    w in m["text"].lower() for w in tokens
-                ):
-                    continue
-                sys.append("Remembered preference: " + m["text"])
-                refs.append({"memory": m["id"], "updated": m["updated"], "feature": "memory"})
-                visible.append({"kind": "memory", "id": m["id"], "name": m["topic"]})
-                used += len(m["text"])
-        if prefs.get("historySearch") and not body.noPersonal:
-            words = re.findall(r"\w{5,}", body.text.lower())
-            if words:
-                rows = c.all(
-                    """SELECT m.id,m.chat,m.text FROM messages m JOIN resources r ON r.id=m.chat
-                   WHERE r.owner=? AND r.kind='chat' AND r.expires IS NULL AND r.deleted IS NULL AND r.project IS NULL
-                   AND r.id!=? AND m.owner=? AND m.role='user' AND coalesce(json_extract(r.meta,'$.exclude'),0)=0
-                   AND coalesce(json_array_length(m.meta,'$.files'),0)=0
-                   AND coalesce(json_extract(m.meta,'$.omitFromContext'),0)=0
-                    AND coalesce(json_extract(m.meta,'$.private'),0)=0
-                    AND coalesce(json_array_length(m.meta,'$.inherited'),0)=0
-                   AND json_extract(m.meta,'$.memorySaved') IS NULL AND json_extract(m.meta,'$.memorySource') IS NULL
-                   AND instr(lower(m.text),?)>0 ORDER BY m.created DESC LIMIT 3""",
-                    p.id,
-                    chat["id"] if chat else "",
-                    p.id,
-                    words[-1],
-                )
-                for row in rows:
-                    prior = require(c, p, row["chat"], "chat")
-                    local = local or policy_local(c, prior)
-                    refs.append({"id": row["chat"], "kind": "chat"})
-                    visible.append({"kind": "history", "id": row["chat"], "anchor": row["id"]})
-                    sys.append("Past user quotation: " + row["text"][:500])
-    if prefs.get("answerLanguage") and not project and not temporary and not body.noPersonal:
+        memory.personalize(c, p, body, chat, local, sys, refs, visible, personal_sources, records)
+    if prefs.get("answerLanguage") and personal_space and not body.noPersonal:
         sys.append("Reply in " + str(prefs["answerLanguage"])[:30])
     selected = list(body.files)
     if body.continueFiles and not (selected or body.collection or body.assistant or body.edit):
@@ -299,8 +261,7 @@ def pick_context(c, p, body, chat):
                 "count": len(chosen),
                 "total": len(anchors),
                 "scope": "whole" if short else "extract",
-                "ocr": any(a.get("ocr") for a in chosen),
-                "sources": [a["anchor"] for a in chosen[:50]],
+                **source_locations(chosen, selection),
                 "comparedTo": base - 1 if changes else None,
             }
         )
@@ -327,6 +288,8 @@ def pick_context(c, p, body, chat):
         )
     if body.mode == "write":
         sys.append("Act as editor. Respect audience, length and tone. Keep verifiable facts unchanged.")
+    if body.mode == "fast" and not body.edit:
+        sys.append("Give a concise, complete answer. Avoid unnecessary detail.")
     prompt = body.text
     if evidence:
         if any(f["scope"] == "extract" for f in evidence):
@@ -352,11 +315,11 @@ def pick_context(c, p, body, chat):
     }
 
 
-def parameters(p, m, body, messages):
+def parameters(p, m, body, messages, *, extra_input=0, connection=None):
     from .model_catalog import LEVELS, effective_limits, enabled_params
 
     cfg = m["meta"]
-    limits = effective_limits(cfg)
+    limits = effective_limits(cfg, connection)
     base = enabled_params(cfg)
     if cfg.get("effortSource") == "unsupported":
         base.pop("reasoning_effort", None)
@@ -384,7 +347,7 @@ def parameters(p, m, body, messages):
     levels = [k for k in LEVELS if k in effort and k not in ("auto", "none")]
     if (
         levels
-        and "reasoning_effort" in base
+        and ("reasoning_effort" in base or cfg.get("effortSource") == "airouter-docs")
         and body.mode in ("fast", "deep")
         and "reasoning_effort" not in body.params
     ):
@@ -404,25 +367,26 @@ def parameters(p, m, body, messages):
         "Denkaufwand vom Anbieter nicht unterstützt · Modellprofil oder Einstellung prüfen",
         422,
     )
-    output = (
-        body.output
-        if body.output is not None
-        else min(cfg.get("defaultOutput") or cfg["output"], limits["output"])
-    )
-    check(0 < output <= limits["output"], "Ausgabegrenze des Modells überschritten", 422)
-    if body.mode == "fast" and not body.output:
-        output = min(512, output)
     cap = limits["context"]
-    parts = [estimate(m["content"]) for m in messages]
-    count = sum(parts) + 12
+    count = sum(estimate(message["content"]) for message in messages) + 12 + extra_input
     check(
         not limits["input"] or count <= limits["input"],
         f"Eingabe zu lang · {count} benötigt, höchstens {limits['input']} erlaubt. Auswahl verkleinern oder Modell wechseln.",
         413,
     )
+    remaining = cap - count
+    output = min(limits["output"], remaining) if body.output is None else body.output
     check(
-        count + output <= cap,
-        f"Kontext zu klein · Eingabe ≤ {count}, Ausgabe {output}, verfügbar {cap}. Auswahl verkleinern oder Modell wechseln.",
+        output <= limits["output"],
+        f"Ausgabegrenze des Modells überschritten · {output} angefordert, höchstens {limits['output']} möglich. Ausgabelimit leeren oder verkleinern.",
+        422,
+    )
+    check(
+        0 < output <= remaining,
+        f"Kontext zu klein · Eingabe ≤ {count}, verfügbar {cap}, für die Ausgabe bleiben {max(0, remaining)} Tokens. Auswahl verkleinern oder Modell wechseln.",
         413,
+    )
+    origin["max_tokens"] = (
+        "request" if body.output is not None else "context" if remaining < limits["output"] else "model"
     )
     return {**base, "max_tokens": output}, origin, count

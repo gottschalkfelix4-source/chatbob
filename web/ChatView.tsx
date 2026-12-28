@@ -53,6 +53,7 @@ import {
   type Chat,
   type Item,
   type Model,
+  acceptsImages,
   call,
   post,
   patch,
@@ -71,6 +72,7 @@ import { FileTag, Answer } from "./Answer";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
 import { markTurn, reduceMotion, useFollow } from "./streamMotion";
+import { watchMessage } from "./messageStream";
 import "./conversation.css";
 import { Radio } from "lucide-react";
 const Voice = lazy(() => import("./Voice"));
@@ -79,40 +81,29 @@ const Realtime = lazy(() => import("./Realtime"));
 const active = (m: Msg) => ["waiting", "running"].includes(m.state);
 function Streaming({ m }: { m: Msg }) {
   useEffect(() => {
-    let stopped = false;
-    const stream = new EventSource(
-      url("messages/" + m.id + "/events?after=" + m.seq),
+    const key = "chats/" + m.chat;
+    return watchMessage(
+      url("messages/" + m.id + "/events?delta=1&after=" + m.seq),
+      m,
+      (newer) => {
+        cache.setQueryData<Chat>([key], (old) => {
+          if (!old) return old;
+          const index = old.messages.findIndex((x) => x.id === m.id);
+          if (index < 0) return old;
+          const cached = old.messages[index];
+          if (!active(cached) || cached.seq > newer.seq) return old;
+          const messages = old.messages.slice();
+          messages[index] = newer;
+          return { ...old, messages };
+        });
+        if (!active(newer)) {
+          void invalidate("items");
+          window.dispatchEvent(new CustomEvent("bob:done", { detail: newer }));
+        }
+      },
+      () => void invalidate("chats", "boot", "catalog"),
+      () => void invalidate(key),
     );
-    const stop = () => {
-      stopped = true;
-      stream.close();
-    };
-    stream.onmessage = (e) => {
-      const newer = JSON.parse(e.data) as Msg;
-      cache.setQueryData<Chat>(["chats/" + m.chat], (old) =>
-        old
-          ? {
-              ...old,
-              messages: old.messages.map((x) =>
-                x.id === m.id && x.seq <= newer.seq ? newer : x,
-              ),
-            }
-          : old,
-      );
-      if (!active(newer)) {
-        stop();
-        void invalidate("items");
-        window.dispatchEvent(new CustomEvent("bob:done", { detail: newer }));
-      }
-    };
-    stream.addEventListener("revoked", () => {
-      stop();
-      void invalidate("chats", "boot", "catalog");
-    });
-    stream.onerror = () => {
-      if (!stopped) void invalidate("chats/" + m.chat);
-    };
-    return stop;
   }, [m.id]);
   return null;
 }
@@ -194,6 +185,7 @@ type SendOpts = {
   text?: string;
   parent?: string | null;
   regenerate?: string;
+  continuation?: boolean;
   files?: Ref[];
   model?: string;
   exclude?: string[];
@@ -232,7 +224,6 @@ export function ChatView() {
     draftRevision = useRef(0),
     wasEmpty = useRef(true),
     sendGuard = useRef(false),
-    lastSent = useRef(""),
     voiceTrust = useRef(""),
     voiceEpoch = useRef(0);
   current.current = h;
@@ -330,10 +321,13 @@ export function ChatView() {
     learn: t("Lernen", "Learn"),
     write: t("Schreiben", "Write"),
   };
-  const supported = selected && "reasoning_effort" in selected.params;
+  const supported =
+    selected &&
+    ("reasoning_effort" in selected.params ||
+      selected.effortSource === "airouter-docs");
   const help: Record<string, string> = {
     auto: t("Modellprofil unverändert", "Use model profile"),
-    fast: t("Max. 512 Ausgabetokens", "Up to 512 output tokens"),
+    fast: t("Kurze, vollständige Antwort", "Brief, complete reply"),
     deep: supported
       ? t("Höherer Denkaufwand", "Higher reasoning effort")
       : t(
@@ -441,7 +435,7 @@ export function ChatView() {
       });
     return () => {
       valid = false;
-      if (latestDraft.current?.slot === slot && lastSent.current !== slot)
+      if (latestDraft.current?.slot === slot)
         void updateDraft(slot, latestDraft.current.payload);
       latestDraft.current = null;
     };
@@ -460,9 +454,12 @@ export function ChatView() {
       text || attachments.length
         ? { text, edit, files: attachments.filter((x) => x.rev > 0) }
         : {};
-    latestDraft.current = { slot, payload };
+    const pendingDraft = { slot, payload };
+    latestDraft.current = pendingDraft;
     const tid = setTimeout(() => {
-      if (lastSent.current !== slot) {
+      // Discard only the submitted draft. The next "New chat" immediately
+      // reuses the same server slot and must be writable without a cooldown.
+      if (latestDraft.current === pendingDraft) {
         void updateDraft(slot, payload);
         latestDraft.current = null;
       }
@@ -526,6 +523,7 @@ export function ChatView() {
     plan: Obj,
     byVoice: boolean,
     generation: number,
+    keepDraft = false,
   ) {
     if (current.current.cid !== h.cid || generation !== voiceEpoch.current)
       return;
@@ -536,10 +534,12 @@ export function ChatView() {
       return;
     }
     if (byVoice) voiceTrust.current = trusted(plan);
-    lastSent.current = slot;
     latestDraft.current = null;
-    if (slot && !data.regenerate) void updateDraft(slot, {});
-    if (slot && submitted !== draftRevision.current)
+    if (slot && !data.regenerate && !keepDraft) void updateDraft(slot, {});
+    if (
+      slot &&
+      (keepDraft || data.regenerate || submitted !== draftRevision.current)
+    )
       void updateDraft(
         "drafts/" +
           [
@@ -550,6 +550,7 @@ export function ChatView() {
         {
           text: input.current?.value || "",
           files: attachments.filter((x) => x.rev > 0),
+          edit,
         },
       );
     markTurn(result.question, result.answers);
@@ -562,9 +563,6 @@ export function ChatView() {
       window.dispatchEvent(
         new CustomEvent("bob:voice-sent", { detail: result.answers[0] }),
       );
-    setTimeout(() => {
-      lastSent.current = "";
-    }, 700);
   }
   async function send(opts: SendOpts = {}) {
     if (sendGuard.current || pending) return;
@@ -574,6 +572,27 @@ export function ChatView() {
     const fs =
       opts.files ??
       (opts.voice && h.doc && !attachments.length ? [h.doc] : attachments);
+    if (
+      !opts.skip &&
+      /^(?:das gilt nur für dieses projekt|this only applies to this project)[.!]?$/i.test(
+        value,
+      )
+    ) {
+      if (h.project?.editable && !h.temp)
+        h.open("project", {
+          o: h.project,
+          focusInstructions: true,
+          onSaved: reset,
+        });
+      else
+        setError(
+          t(
+            "Öffne ein bearbeitbares Projekt, um die Anweisung dort zu hinterlegen.",
+            "Open a project you can edit to save instructions there.",
+          ),
+        );
+      return;
+    }
     if (
       !opts.skip &&
       /^(merk dir|merke dir|vergiss |was wei[ßs]t du über mich|remember |forget |what do you remember|erinner[e]? mich |remind me |prüfe (?:jede|regelmäßig)|check every |ändere das|change that)/i.test(
@@ -624,10 +643,11 @@ export function ChatView() {
     const settings = { ...params.settings };
     if (h.models.length !== 1 || (opts.model && opts.model !== h.model))
       delete settings.reasoning_effort;
+    const targets = opts.model ? [opts.model] : h.models;
     const body = {
       request: id(),
       text: value,
-      models: opts.model ? [opts.model] : h.models,
+      models: targets,
       chat: h.cid,
       project: h.project?.id,
       parent:
@@ -641,14 +661,16 @@ export function ChatView() {
       temporary: h.temp,
       local: h.local,
       mode: currentMode,
-      web,
+      web: opts.continuation ? "off" : web,
       noPersonal: !!params.noPersonal,
       params: settings,
       output: params.output,
       vision:
         fs.some((f) => /\.(webp|png|jpe?g)$/i.test(f.name)) &&
-        ["tested", "manual", "reported"].includes(selected?.caps.vision?.state),
-      edit,
+        targets.every((mid) =>
+          acceptsImages(h.catalog.models.find((m) => m.id === mid)),
+        ),
+      edit: opts.continuation ? false : edit,
       continueFiles: !opts.skip && editing === undefined && continueFiles,
       exclude: opts.exclude,
       assistant: h.assistant?.id,
@@ -709,10 +731,16 @@ export function ChatView() {
         !direct &&
         (!opts.voice || trusted(plan) !== voiceTrust.current)
       ) {
-        approve({ body, plan, voice: opts.voice, generation });
+        approve({
+          body,
+          plan,
+          voice: opts.voice,
+          generation,
+          keepDraft: opts.continuation,
+        });
         return;
       }
-      await submit(body, plan, !!opts.voice, generation);
+      await submit(body, plan, !!opts.voice, generation, opts.continuation);
     } catch (e) {
       setError((e as Error).message);
       if (opts.voice) change(value);
@@ -720,6 +748,21 @@ export function ChatView() {
       sending(false);
       sendGuard.current = false;
     }
+  }
+  function resume(m: Msg) {
+    if (working || busy || pending || m.id !== leaf || !selected) return;
+    void send({
+      text: t(
+        "Schreibe ab der letzten Stelle weiter, ohne den bisherigen Text zu wiederholen.",
+        "Continue from where you left off without repeating the previous text.",
+      ),
+      parent: m.id,
+      model: selected.id,
+      files: [],
+      mode: "auto",
+      continuation: true,
+      skip: true,
+    });
   }
   function redo(m: Msg, mid?: string, exclude?: string[]) {
     const q = msgs.find((x) => x.id === m.parent);
@@ -885,6 +928,11 @@ export function ChatView() {
                   <Answer
                     key={m.id}
                     m={m}
+                    resume={
+                      m.id === leaf && selected && !directBlocked && ready
+                        ? () => resume(m)
+                        : undefined
+                    }
                     redo={redo}
                     edit={editQuestion}
                     stop={stop}
@@ -941,6 +989,7 @@ export function ChatView() {
                   pending.plan,
                   pending.voice,
                   pending.generation,
+                  pending.keepDraft,
                 );
               } catch (e) {
                 approve(undefined);

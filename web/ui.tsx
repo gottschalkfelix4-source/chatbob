@@ -274,11 +274,13 @@ export function Drop({
   trigger,
   items,
   label,
+  focusTarget,
   align = "start",
 }: {
   trigger?: ReactNode;
   items: (Option | false | null | undefined)[];
   label?: string;
+  focusTarget?: () => HTMLElement | null;
   align?: "start" | "end" | "center";
 }) {
   return (
@@ -293,6 +295,13 @@ export function Drop({
       <Menu.Portal>
         <Menu.Content
           className="menu"
+          onCloseAutoFocus={(event) => {
+            const target = focusTarget?.();
+            if (!target?.isConnected) return;
+            event.preventDefault();
+            target.focus({ preventScroll: true });
+            target.scrollIntoView({ block: "start" });
+          }}
           sideOffset={5}
           align={align}
           collisionPadding={8}

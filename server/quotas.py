@@ -95,6 +95,48 @@ def consumption(c, selector, limits):
     }
 
 
+def fit_chat_outputs(c, p, requests):
+    """Share remaining tokens/cost across automatic answers before atomic reservation.
+
+    Requests are (model, connection, counts) triples. Explicit user limits never
+    pass here. reserve() is still authoritative, including for unknown prices.
+    """
+    pools = {}
+    for model, conn, counts in requests:
+        for name, limits, selector in ceilings(p, model, conn):
+            if "output" not in limits and "cost" not in limits:
+                continue
+            key = tuple(selector.items())
+            if key not in pools:
+                total = consumption(c, selector, limits)["total"]
+                pools[key] = (name, limits, total, [])
+            pools[key][3].append((model["meta"], counts))
+    for name, limits, total, items in pools.values():
+        if "output" in limits:
+            left = int(limits["output"] - total.get("output", 0))
+            check(left >= len(items), f"{name} · Kontingent für Ausgabetokens ausgeschöpft", 429)
+            # Satisfy smaller ceilings first. Split the remainder across the
+            # other answers so one large model cannot starve the comparison.
+            for index, (_, counts) in enumerate(sorted(items, key=lambda x: x[1]["output"])):
+                counts["output"] = min(counts["output"], left // (len(items) - index))
+                left -= counts["output"]
+        if "cost" not in limits or any(cost(meta, counts) is None for meta, counts in items):
+            continue
+        left = limits["cost"] - total.get("cost", 0)
+        if sum(cost(meta, counts) for meta, counts in items) <= left:
+            continue
+        # Scale the payable part of each answer. Use the same unit prices
+        # and arithmetic as reserve(), including the cost of the entire input.
+        fixed = sum(cost(meta, {**counts, "output": 1}) for meta, counts in items)
+        check(fixed <= left, f"{name} · Kostenlimit für Eingabe und Antwort ausgeschöpft", 429)
+        extra = sum((counts["output"] - 1) * meta["priceOut"] / 1e6 for meta, counts in items)
+        if extra > 0:
+            ratio = min(1.0, (left - fixed) / extra)
+            for meta, counts in items:
+                if meta["priceOut"]:
+                    counts["output"] = 1 + int((counts["output"] - 1) * ratio)
+
+
 def reserve(c, p, values, model=None, conn=None):
     """Call inside BEGIN IMMEDIATE. Add the reservation before committing."""
     candidate = {

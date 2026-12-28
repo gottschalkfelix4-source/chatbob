@@ -294,6 +294,25 @@
 .msg summary {
   cursor: pointer;
 }
+.outputNotice {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.outputNotice button.quiet {
+  border: 1px solid var(--edge);
+  border-radius: 22px;
+  padding: 5px 12px;
+  color: var(--ink);
+}
+.outputNotice svg {
+  width: 15px;
+  height: 15px;
+}
 .msg .issue {
   margin-top: 5px;
 }
@@ -330,6 +349,18 @@
 }
 .prose > :last-child {
   margin-bottom: 0;
+}
+.prose :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-block-start: 1.2rem;
+}
+.prose .answerSections {
+  color: var(--muted);
+  font-size: 0.85rem;
+  padding: 3px 6px;
+  margin: 0 0 0.45rem -6px;
+}
+.prose .answerSections + * {
+  margin-top: 0;
 }
 .prose code:not(pre code) {
   background: var(--soft);

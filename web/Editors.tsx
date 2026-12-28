@@ -20,17 +20,14 @@ import {
   MoveRight,
 } from "lucide-react";
 import { type EditorProps } from "./Grid";
-import { Action, Drop, Icon, Field, Modal, Find } from "./ui";
+import { Drop, Icon, Field, Modal, Find } from "./ui";
+import PdfPages from "./PdfPages";
 import { Rich } from "./Answer";
 import { StaticHtml } from "./Code";
 import { useHub } from "./state";
 import {
   url,
-  post,
-  call,
-  invalidate,
   t,
-  good,
   type Obj,
   type Item,
   type List,
@@ -627,6 +624,7 @@ export function TextEditor({
 }
 export function PDF({
   file,
+  ocrAllowed = false,
   anchor,
   select,
   editable,
@@ -635,10 +633,10 @@ export function PDF({
   zoom,
   query,
   ext,
-}: EditorProps & { file: Ref }) {
+}: EditorProps & { file: Ref; ocrAllowed?: boolean }) {
   const pages = v.pages || [],
-    i = Math.max(1, Number(anchor.replace("PDF", "")) || 1),
-    p = pages[i - 1];
+    requested = /^PDF[1-9]\d{0,3}$/.test(anchor) ? Number(anchor.slice(3)) : 1,
+    i = pages.length && requested > pages.length ? 1 : requested;
   const [rect, mark] = useState<number[]>(),
     [error, err] = useState(false);
   const start = useRef<number[] | undefined>(undefined);
@@ -648,7 +646,7 @@ export function PDF({
       const p = pages.find((p: Obj) =>
         p.text.toLowerCase().includes(query.toLowerCase()),
       );
-      if (p) select("PDF" + p.page);
+      if (p) move(p.page);
     }
   }, [query]);
   function move(n: number) {
@@ -657,151 +655,121 @@ export function PDF({
     select("PDF" + n);
   }
   return (
-    <>
-      <div className="formatBar">
-        <Icon
-          label={t("Vorige Seite", "Previous page")}
-          disabled={i <= 1}
-          onClick={() => move(i - 1)}
-        >
-          <ChevronLeft />
-        </Icon>
-        <span>
-          {i} / {pages.length || "?"}
-        </span>
-        <Icon
-          label={t("Nächste Seite", "Next page")}
-          disabled={pages.length > 0 && i >= pages.length}
-          onClick={() => move(i + 1)}
-        >
-          <ChevronRight />
-        </Icon>
-        {ext === "pdf" && h.catalog.services.ocr && (
-          <button
-            onClick={() =>
-              h.open("helper", {
-                body: {
-                  kind: "ocr",
-                  source: file.id,
-                  rev: file.rev,
-                  page: i,
-                  local: h.local,
-                },
-              })
-            }
-          >
-            {t("OCR mit Modell", "OCR with model")}
-          </button>
-        )}
-        {editable && ext === "pdf" && (
-          <>
-            <Icon
-              label={t("Drehen", "Rotate")}
+    <PdfPages
+      file={file}
+      index={i}
+      move={move}
+      pages={pages}
+      ocrAllowed={ocrAllowed}
+      tools={
+        <>
+          {ext === "pdf" && h.catalog.services.ocr && (
+            <button
               onClick={() =>
-                apply({ target: "PDF" + i, op: "rotate", value: 90 })
-              }
-            >
-              <RotateCw />
-            </Icon>
-            <Icon
-              label={t("Markieren", "Highlight")}
-              disabled={!rect}
-              onClick={() =>
-                apply({ target: "PDF" + i, op: "highlight", value: "", rect })
-              }
-            >
-              <Highlighter />
-            </Icon>
-            <Icon
-              label={t("Kommentieren", "Comment")}
-              disabled={!rect}
-              onClick={() => {
-                const s = prompt(t("Kommentar", "Comment"));
-                if (s) apply({ target: "PDF" + i, op: "note", value: s, rect });
-              }}
-            >
-              <MessageSquare />
-            </Icon>
-            {h.can("knowledge") && (
-              <Action
-                onRun={async () => {
-                  await post("files/" + file.id + "/ocr", {
+                h.open("helper", {
+                  body: {
+                    kind: "ocr",
+                    source: file.id,
                     rev: file.rev,
                     page: i,
-                  });
-                  await invalidate("files/" + file.id);
-                  good(t("Texterkennung abgeschlossen", "OCR complete"));
+                    local: h.local,
+                  },
+                })
+              }
+            >
+              {t("OCR mit Modell", "OCR with model")}
+            </button>
+          )}
+          {editable && ext === "pdf" && (
+            <>
+              <Icon
+                label={t("Drehen", "Rotate")}
+                onClick={() =>
+                  apply({ target: "PDF" + i, op: "rotate", value: 90 })
+                }
+              >
+                <RotateCw />
+              </Icon>
+              <Icon
+                label={t("Markieren", "Highlight")}
+                disabled={!rect}
+                onClick={() =>
+                  apply({ target: "PDF" + i, op: "highlight", value: "", rect })
+                }
+              >
+                <Highlighter />
+              </Icon>
+              <Icon
+                label={t("Kommentieren", "Comment")}
+                disabled={!rect}
+                onClick={() => {
+                  const s = prompt(t("Kommentar", "Comment"));
+                  if (s)
+                    apply({ target: "PDF" + i, op: "note", value: s, rect });
                 }}
               >
-                OCR
-              </Action>
+                <MessageSquare />
+              </Icon>
+            </>
+          )}
+        </>
+      }
+    >
+      {error ? (
+        <p className="callout">
+          {t(
+            "Keine weitere Seite oder Druckdienst nicht verfügbar.",
+            "No more pages or print service unavailable.",
+          )}
+        </p>
+      ) : (
+        <div
+          className="pdfPage"
+          style={{ width: zoom * 100 + "%" }}
+          onPointerDown={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            start.current = [
+              (e.clientX - r.left) / r.width,
+              (e.clientY - r.top) / r.height,
+            ];
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (!start.current || !e.buttons) return;
+            const [x, y] = start.current,
+              r = e.currentTarget.getBoundingClientRect(),
+              a = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+              b = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+            mark([
+              Math.min(x, a),
+              Math.min(y, b),
+              Math.abs(x - a),
+              Math.abs(y - b),
+            ]);
+          }}
+          onPointerUp={() => (start.current = undefined)}
+        >
+          <img
+            draggable={false}
+            src={url(
+              "files/" + file.id + "/preview?rev=" + file.rev + "&page=" + i,
             )}
-          </>
-        )}
-      </div>
-      <div className="pdfScroll scroll">
-        {error ? (
-          <p className="callout">
-            {t(
-              "Keine weitere Seite oder Druckdienst nicht verfügbar.",
-              "No more pages or print service unavailable.",
-            )}
-          </p>
-        ) : (
-          <div
-            className="pdfPage"
-            style={{ width: zoom * 100 + "%" }}
-            onPointerDown={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              start.current = [
-                (e.clientX - r.left) / r.width,
-                (e.clientY - r.top) / r.height,
-              ];
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerMove={(e) => {
-              if (!start.current || !e.buttons) return;
-              const [x, y] = start.current,
-                r = e.currentTarget.getBoundingClientRect(),
-                a = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
-                b = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
-              mark([
-                Math.min(x, a),
-                Math.min(y, b),
-                Math.abs(x - a),
-                Math.abs(y - b),
-              ]);
-            }}
-            onPointerUp={() => (start.current = undefined)}
-          >
-            <img
-              draggable={false}
-              src={url(
-                "files/" + file.id + "/preview?rev=" + file.rev + "&page=" + i,
-              )}
-              alt={t("Seite ", "Page ") + i}
-              onError={() => err(true)}
+            alt={t("Seite ", "Page ") + i}
+            onError={() => err(true)}
+          />
+          {rect && (
+            <div
+              className="mark"
+              style={{
+                left: rect[0] * 100 + "%",
+                top: rect[1] * 100 + "%",
+                width: rect[2] * 100 + "%",
+                height: rect[3] * 100 + "%",
+              }}
             />
-            {rect && (
-              <div
-                className="mark"
-                style={{
-                  left: rect[0] * 100 + "%",
-                  top: rect[1] * 100 + "%",
-                  width: rect[2] * 100 + "%",
-                  height: rect[3] * 100 + "%",
-                }}
-              />
-            )}
-          </div>
-        )}
-        {p && (
-          <details className="expand">
-            <summary>{p.ocr ? "OCR" : t("Seitentext", "Page text")}</summary>
-            <pre>{p.text}</pre>
-          </details>
-        )}
-      </div>
-    </>
+          )}
+        </div>
+      )}
+    </PdfPages>
   );
 }

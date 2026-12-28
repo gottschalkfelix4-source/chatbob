@@ -48,7 +48,7 @@ def test_preload_for_initial_admin():
 def test_platform_key_is_not_a_browser_or_provider_credential():
     with gateway(0.001) as gw, start() as a:
         url = f"http://127.0.0.1:{gw.server_port}/v1"
-        co, m = provider(a, url, key="synthetic-secret-provider")
+        _co, m = provider(a, url, key="synthetic-secret-provider")
         _, other = provider(a, url + "/other")
         ok(a.patch("/api/profile", json={"instructions": "Browser secret!"}))
         browser = ok(a.post("/api/send", json=question(m)))

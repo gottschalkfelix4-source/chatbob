@@ -233,6 +233,8 @@ def edit(oid: str, body: dict, p: User):
         kind = o["kind"]
         check(kind in LIVE and kind != "snapshot" and not o["expires"])
         meta = {**o["meta"], **clean_meta(c, p, kind, body.get("meta", {}))}
+        if kind == "chat" and meta.get("exclude") != o["meta"].get("exclude"):
+            check(o["owner"] == p.id, "Nur der Eigentümer bestimmt die persönliche Verlaufssuche")
         if "rev" in body:
             check(body["rev"] == o["rev"], "Version hat sich geändert", 409)
         if "updated" in body:
@@ -253,6 +255,10 @@ def edit(oid: str, body: dict, p: User):
                         data = decode(m["meta"])
                         check(
                             m["state"] not in ("waiting", "running")
+                            and not any(
+                                data.get(k)
+                                for k in ("memorySaved", "memorySource", "memoryOffer", "accountOnly")
+                            )
                             and not any(
                                 x.get("kind") in ("memory", "history", "preferences")
                                 for x in data.get("context", [])
@@ -400,7 +406,9 @@ def copy_chat(c, p, obj, leaf, snapshot=False, clean=False):
             local = local or policy_local(c, item)
         account_only = provenance.account_only(original)
         personal = personal or account_only
-        meta = {k: r["meta"][k] for k in ("files", "mode", "omitFromContext") if k in r["meta"]}
+        meta = {
+            k: r["meta"][k] for k in ("files", "mode", "omitFromContext", "noHistory") if k in r["meta"]
+        }
         if sources:
             meta["inherited"] = list(sources.values())
         if account_only or personal and r["role"] == "assistant":

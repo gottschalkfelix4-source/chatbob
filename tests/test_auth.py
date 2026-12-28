@@ -39,7 +39,7 @@ def test_groups_mfa():
     secret = ok(b.post("/api/security/prepare", json={}))["secret"]
     codes = ok(b.post("/api/security/enable", json={"otp": pyotp.TOTP(secret).now()}))["codes"]
     ok(b.post("/api/logout"))
-    creds = dict(email="Lena@example.test", password=PASS)
+    creds = {"email": "Lena@example.test", "password": PASS}
     assert b.post("/api/login", json=creds).status_code == 428
     ok(b.post("/api/login", json={**creds, "otp": codes[0]}))
     ok(a.patch("/api/admin/accounts/" + uid, json={"state": "blocked"}))

@@ -257,7 +257,7 @@ export function PlusMenu(props: AddOptions) {
     {
       icon: Zap,
       label: t("Schnell", "Fast"),
-      hint: t("Kurze Antwort", "Short reply"),
+      hint: t("Kurz und vollständig", "Brief and complete"),
       act: () => selectMode("fast"),
       tick: mode === "fast",
     },
@@ -414,13 +414,17 @@ export function ModelMenu({
       ? ["low", "medium", "high"]
       : [];
   const active = offered.filter((v) => v !== "auto" && v !== "none");
-  const configured = manual
-    ? (model?.effort?.length && mode === "fast" && active[0]) ||
-      (model?.effort?.length && mode === "deep" && active.at(-1)) ||
-      h.user.prefs.params?.reasoning_effort ||
-      h.user.defaults?.params?.reasoning_effort ||
-      manual
-    : model?.effortDefault;
+  const useMode =
+    model?.effort?.length &&
+    (manual || model?.effortSource === "airouter-docs");
+  const configured =
+    (useMode && mode === "fast" && active[0]) ||
+    (useMode && mode === "deep" && active.at(-1)) ||
+    (manual
+      ? h.user.prefs.params?.reasoning_effort ||
+        h.user.defaults?.params?.reasoning_effort ||
+        manual
+      : model?.effortDefault);
   const preset =
     model?.effortAliases?.[configured] ??
     (configured === "auto" && model?.effortDefault

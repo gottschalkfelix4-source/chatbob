@@ -27,10 +27,10 @@ def main():
         f = upload(a, "Kosten.xlsx")
         (pdfs / "v1.xlsx").write_bytes(get(a, f))
         for i, (k, v) in enumerate([("Planung!C3", 165), ("Planung!B3", 5)], 1):
-            ok(change(a, f, [dict(target=k, value=v)], base=i))
+            ok(change(a, f, [{"target": k, "value": v}], base=i))
             (pdfs / f"v{i + 1}.xlsx").write_bytes(get(a, f))
         d = upload(a, "Bericht.docx")
-        ok(change(a, d, [dict(target="P2", value="LibreOffice Probe")]))
+        ok(change(a, d, [{"target": "P2", "value": "LibreOffice Probe"}]))
         (pdfs / "Text.docx").write_bytes(get(a, d))
         s = upload(a, "Vortrag.pptx")
         view = ok(a.get("/api/files/" + s["id"] + "/view"))["view"]
@@ -40,8 +40,8 @@ def main():
                 a,
                 s,
                 [
-                    dict(target=third["shapes"][0]["id"], value="Neue Folie"),
-                    dict(target=third["id"], op="moveSlide", value=0),
+                    {"target": third["shapes"][0]["id"], "value": "Neue Folie"},
+                    {"target": third["id"], "op": "moveSlide", "value": 0},
                 ],
             )
         )

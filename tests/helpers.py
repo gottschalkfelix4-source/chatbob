@@ -38,10 +38,13 @@ def start():
 def account(a, name="Lena", groups=None):
     email = name + "@example.test"
     uid = ok(
-        a.post("/api/admin/accounts", json=dict(email=email, name=name, password=PASS, groups=groups or []))
+        a.post(
+            "/api/admin/accounts",
+            json={"email": email, "name": name, "password": PASS, "groups": groups or []},
+        )
     )["id"]
     b = client()
-    ok(b.post("/api/login", json=dict(email=email, password=PASS)))
+    ok(b.post("/api/login", json={"email": email, "password": PASS}))
     return uid, b
 
 

@@ -223,6 +223,23 @@ function Editor({
     last = useRef(0),
     dirty = useRef(false);
   const placed = file.anchor;
+  const [checked, verify] = useState<Ref>();
+  useEffect(() => {
+    if (!file.source) return;
+    let active = true;
+    show("edit");
+    select(file.anchor || "");
+    find(false);
+    term("");
+    // Permission and version can change while a previous answer stays on screen.
+    // Don't render a cached body before the server has rechecked this visit.
+    void q.refetch({ cancelRefetch: false }).then(() => {
+      if (active) verify(file);
+    });
+    return () => {
+      active = false;
+    };
+  }, [file]);
   useEffect(() => {
     if (placed) select(placed);
   }, [placed]);
@@ -230,7 +247,7 @@ function Editor({
     if (!obj || !orig) return;
     let alive = true;
     if (!anchor) select(initial(orig));
-    if (obj.expires && !file.proposal) {
+    if (file.source || (obj.expires && !file.proposal)) {
       load(false);
       return;
     }
@@ -309,6 +326,7 @@ function Editor({
   const changes = preview?.changes || [];
   const editable = !!(
     obj &&
+    !file.source &&
     obj.rev === file.rev &&
     h.can("office") &&
     obj.actions.includes("edit") &&
@@ -322,7 +340,7 @@ function Editor({
     edit((old) => [...old, op]);
   }
   function selectVersion(rev: number) {
-    h.show({ ...file, rev, proposal: undefined, anchor });
+    h.show({ ...file, rev, source: false, proposal: undefined, anchor });
   }
   async function discard() {
     await writeQueue.current;
@@ -400,6 +418,7 @@ function Editor({
       changing.current = false;
     }
   }
+  if (file.source && checked !== file) return <Busy />;
   if (q.error)
     return (
       <div className="pad stack">
@@ -425,6 +444,12 @@ function Editor({
     office = ["docx", "xlsx", "pptx"].includes(ext),
     download = base + "/download?rev=" + file.rev;
   const canDownload = obj.actions.includes("download") && h.can("export");
+  const canOcr =
+    !file.source &&
+    obj.rev === file.rev &&
+    obj.actions.includes("edit") &&
+    !ops.length &&
+    h.can("knowledge");
   const media = type === "audio" || type === "video";
   const options: Record<string, string> = {
     edit:
@@ -443,7 +468,7 @@ function Editor({
         <div className="grow">
           <strong className="ellipsis">{obj.name}</strong>
           <small>
-            v{file.rev} ·{" "}
+            {file.source && t("Quelle · ", "Source · ")}v{file.rev} ·{" "}
             {busy
               ? t("Prüft …", "Checking…")
               : ops.length
@@ -618,6 +643,11 @@ function Editor({
           {t("Aktuellen Stand öffnen", "Open latest")} · v{obj.rev}
         </button>
       )}
+      {file.source && obj.rev === file.rev && (
+        <button className="link" onClick={() => selectVersion(file.rev)}>
+          {t("Zur Datei und meinen Entwürfen", "Open file and my drafts")}
+        </button>
+      )}
       {v.warnings.length > 0 && (
         <button className="notice" onClick={() => expand(!notice)}>
           {notice
@@ -689,23 +719,25 @@ function Editor({
                     <small>{x.note}</small>
                   </div>
                 </button>
-                {x.rev !== obj.rev && obj.actions.includes("edit") && (
-                  <Action
-                    onRun={async () => {
-                      if (confirmRestore()) {
-                        const r = await post(base + "/restore", {
-                          base: obj.rev,
-                          rev: x.rev,
-                        });
-                        selectVersion(r.rev);
-                        await invalidate(base, "items");
-                      }
-                    }}
-                  >
-                    <RefreshCw />
-                    {t("Wiederherstellen", "Restore")}
-                  </Action>
-                )}
+                {!file.source &&
+                  x.rev !== obj.rev &&
+                  obj.actions.includes("edit") && (
+                    <Action
+                      onRun={async () => {
+                        if (confirmRestore()) {
+                          const r = await post(base + "/restore", {
+                            base: obj.rev,
+                            rev: x.rev,
+                          });
+                          selectVersion(r.rev);
+                          await invalidate(base, "items");
+                        }
+                      }}
+                    >
+                      <RefreshCw />
+                      {t("Wiederherstellen", "Restore")}
+                    </Action>
+                  )}
               </div>
             ))}
           </div>
@@ -723,7 +755,7 @@ function Editor({
         ) : type === "slides" ? (
           <Slides {...props} />
         ) : type === "pdf" ? (
-          <PDF {...props} file={file} />
+          <PDF {...props} file={file} ocrAllowed={canOcr} />
         ) : type === "text" ? (
           <TextEditor {...props} />
         ) : (
@@ -735,6 +767,14 @@ function Editor({
                   src={url(base + "/preview?rev=" + file.rev)}
                   alt={file.name}
                 />
+                {v.ocrText && (
+                  <details className="expand recognition" open>
+                    <summary>
+                      {t("OCR · am Bild prüfen", "OCR · check against image")}
+                    </summary>
+                    <pre>{v.ocrText}</pre>
+                  </details>
+                )}
                 {h.catalog.services.ocr && obj.actions.includes("use") && (
                   <button
                     onClick={() =>
@@ -752,11 +792,11 @@ function Editor({
                     {t("OCR mit Modell", "OCR with model")}
                   </button>
                 )}
-                {editable && h.can("knowledge") && (
+                {canOcr && !v.ocrText && (
                   <Action
                     onRun={async () => {
                       const r = await post(base + "/ocr", { rev: file.rev });
-                      await invalidate(base);
+                      await invalidate(base, "items");
                       h.open("extraction", { text: r.text, title: "OCR" });
                     }}
                   >
@@ -796,7 +836,9 @@ function Editor({
             "Auswahl der bestätigten Version verwenden",
             "Use selected saved version",
           )}
-          onClick={() => h.attach({ ...file, anchor })}
+          onClick={() =>
+            h.attach({ id: file.id, name: file.name, rev: file.rev, anchor })
+          }
         >
           <MessageCircleQuestion />
           {t("Im Chat fragen", "Ask in chat")}
@@ -907,7 +949,14 @@ export default function Documents({
         <div
           className="docInstance"
           hidden={file.id !== h.doc?.id}
-          key={file.id + "-" + file.rev + "-" + (file.proposal || "")}
+          key={
+            file.id +
+            "-" +
+            file.rev +
+            "-" +
+            (file.proposal || "") +
+            (file.source ? "-source" : "")
+          }
         >
           <Editor file={file} full={full} toggle={toggle} />
         </div>

@@ -204,16 +204,16 @@ def test_t27_schema_and_admin_only_status(tmp_path):
     with db(True) as c:
         c.execute("PRAGMA user_version=0")
     migrate()
-    assert ops.doctor()["schema"] == 1
+    assert ops.doctor()["schema"] == 2
     assert ok(admin.get("/api/boot"))["user"]["role"] == "admin"
     with db(True) as c:
-        c.execute("PRAGMA user_version=2")
+        c.execute("PRAGMA user_version=3")
     with pytest.raises(RuntimeError):
         migrate()
     with pytest.raises(ops.RecoveryError):
         ops.doctor()
     with db() as c:
-        assert c.one("PRAGMA user_version")["user_version"] == 2
+        assert c.one("PRAGMA user_version")["user_version"] == 3
 
 
 def test_pre_setup_denied_and_no_tickets_in_any_snapshot(tmp_path):
@@ -320,8 +320,22 @@ def test_old_schema_with_new_admin_after_snapshot_and_optional_jobs(tmp_path, mo
         "knowledge_index",
     )
     with db(True) as c:
-        for trigger in ("links_account", "links_resource", "links_excluded", "links_message"):
+        for trigger in (
+            "links_account",
+            "links_resource",
+            "links_excluded",
+            "links_message",
+            "history_added",
+            "history_changed",
+            "history_profile",
+            "history_resource",
+            "memory_source_local",
+        ):
             c.execute(f"DROP TRIGGER {trigger}")
+        c.execute("DROP VIEW history_candidates")
+        c.execute("DROP TABLE history_index")
+        c.execute("DROP TABLE memory_flags")
+        c.execute("PRAGMA user_version=1")
         for table in added_later:
             c.execute(f"DROP TABLE {table}")
     archive = tmp_path / "old-v1.cba"
@@ -342,7 +356,7 @@ def test_old_schema_with_new_admin_after_snapshot_and_optional_jobs(tmp_path, mo
     monkeypatch.setenv("CHATBOB_DATA", str(dest))
     migrate()
     migrate()
-    assert ops.doctor()["schema"] == 1
+    assert ops.doctor()["schema"] == 2
     assert admin.get("/api/admin/state").status_code == 401
     restored = sign_in("newadmin@example.test")
     assert ok(restored.get("/api/boot"))["user"]["role"] == "admin"
@@ -575,3 +589,44 @@ def test_admin_cleanup_status_is_atomic_aggregated_and_marks_missed_runs(monkeyp
     assert again["deleted"] == 0 and again["last"] == state["last"]
     monkeypatch.setattr(dashboard, "now", lambda: now() + 181_000)
     assert not ok(admin.get("/api/admin/backups"))["cleanup"]["recent"]
+
+
+def test_t27_schema_two_cannot_recreate_missing_privacy_flags():
+    admin = start()
+    ok(admin.patch("/api/profile", json={"memoryMode": "explicit"}))
+    saved = ok(admin.put("/api/memory/new", json={"text": "Beträge in Euro"}))
+    ok(admin.patch("/api/memory/" + saved["id"], json={"base": saved["updated"], "paused": True}))
+    with db(True) as c:
+        c.run("DROP TABLE memory_flags")
+    with pytest.raises(RuntimeError, match="Datenschutzstatus"):
+        migrate()
+    with pytest.raises(ops.RecoveryError, match="Datenschutzstatus"):
+        ops.doctor()
+    with db() as c:
+        assert c.one("PRAGMA user_version")["user_version"] == 2
+        assert not c.one("SELECT 1 FROM sqlite_schema WHERE name='memory_flags'")
+        assert c.one("SELECT text FROM memories WHERE id=?", saved["id"])["text"] == saved["text"]
+
+
+def test_t27_failed_migration_rolls_back_schema_and_data(monkeypatch):
+    from cryptography.fernet import Fernet, InvalidToken
+
+    admin = start()
+    ok(admin.patch("/api/profile", json={"memoryMode": "explicit"}))
+    saved = ok(admin.put("/api/memory/new", json={"text": "Beträge in Euro"}))
+    with db(True) as c:
+        # Simulate the legacy data layout. No production slot is opened by this test.
+        c.run("DROP TRIGGER memory_source_local")
+        c.run("DROP TABLE memory_flags")
+        c.run("PRAGMA user_version=1")
+    with monkeypatch.context() as transient:
+        transient.setenv("CHATBOB_MASTER_KEY", Fernet.generate_key().decode())
+        with pytest.raises(InvalidToken):
+            migrate()
+    with db() as c:
+        assert c.one("PRAGMA user_version")["user_version"] == 1
+        assert not c.one("SELECT 1 FROM sqlite_schema WHERE name='memory_flags'")
+        assert c.one("SELECT text FROM memories WHERE id=?", saved["id"])["text"] == saved["text"]
+    migrate()
+    assert ops.doctor()["schema"] == 2
+    assert ok(admin.get("/api/memory"))[0]["id"] == saved["id"]

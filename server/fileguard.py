@@ -3,7 +3,9 @@
 import io
 import re
 from pathlib import PurePosixPath
+from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 from fastapi import HTTPException
 from lxml import etree as ET
@@ -66,9 +68,41 @@ def media_type(raw, ext):
 OFFICE = {"xlsx": "xl/workbook.xml", "docx": "word/document.xml", "pptx": "ppt/presentation.xml"}
 CONVERT = {"odt": "docx", "ods": "xlsx", "odp": "pptx", "doc": "docx", "xls": "xlsx", "ppt": "pptx"}
 IMAGES = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "webp": "WEBP"}
-TEXT = set(
-    "txt md markdown log ini toml yaml yml json jsonl xml csv tsv py js ts tsx jsx rs go java c cpp h cs css html sh ps1 sql r srt vtt".split()
-)
+TEXT = {
+    "txt",
+    "md",
+    "markdown",
+    "log",
+    "ini",
+    "toml",
+    "yaml",
+    "yml",
+    "json",
+    "jsonl",
+    "xml",
+    "csv",
+    "tsv",
+    "py",
+    "js",
+    "ts",
+    "tsx",
+    "jsx",
+    "rs",
+    "go",
+    "java",
+    "c",
+    "cpp",
+    "h",
+    "cs",
+    "css",
+    "html",
+    "sh",
+    "ps1",
+    "sql",
+    "r",
+    "srt",
+    "vtt",
+}
 MIME = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -105,7 +139,7 @@ def filename(name):
 
 
 def xml(data):
-    check(not re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", data, re.I), "XML-Deklaration gesperrt", 422)
+    check(not re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", data, re.IGNORECASE), "XML-Deklaration gesperrt", 422)
     root = ET.fromstring(
         data,
         parser=ET.XMLParser(
@@ -116,7 +150,111 @@ def xml(data):
     return root
 
 
-def package(raw, ext):
+MACRO_NOTICE = "Makrokomponenten gesperrt · bitte eine makrofreie Kopie speichern"
+ACTIVE_PARTS = (
+    "macroenabled",
+    "macro-enabled",
+    "macrosheet",
+    "vbaproject",
+    "vbadata",
+    "vnd.sun.star.basic",
+    "vnd.sun.star.script",
+    "script-libraries",
+)
+
+
+def check_declarations(root, low, ext):
+    """Check parsed metadata, including XML character references and UTF-16 parts."""
+    manifest = low in ("[content_types].xml", "meta-inf/manifest.xml")
+    if manifest or low.endswith(".rels"):
+        for node in root.iter():
+            for key, value in node.attrib.items():
+                value = unquote(value).strip().casefold()
+                check(not any(bad in value for bad in ACTIVE_PARTS), MACRO_NOTICE, 422)
+                check(
+                    not any(bad in value for bad in ("activex", "oleobject", "externallinkpath")),
+                    "Aktive oder eingebettete Inhalte gesperrt",
+                    422,
+                )
+                if (
+                    key.rsplit("}", 1)[-1].lower() == "target"
+                    and node.get("TargetMode", "").casefold() != "external"
+                ):
+                    check(
+                        not re.match(r"[a-z][a-z0-9+.-]*:|//", value) and "\\" not in value,
+                        "Externer Datenabruf im Dokument gesperrt",
+                        422,
+                    )
+            if node.get("TargetMode", "").casefold() == "external":
+                target = node.get("Target", "")
+                check(
+                    node.get("Type", "").endswith("/hyperlink")
+                    and re.match(r"^https?://", target, re.IGNORECASE),
+                    "Externer Datenabruf im Dokument gesperrt",
+                    422,
+                )
+    if ext in ("odt", "ods", "odp"):
+        for node in root.iter():
+            if not isinstance(node.tag, str):
+                continue
+            kind = node.tag.rsplit("}", 1)[-1].casefold()
+            check(
+                kind not in ("script", "event-listener", "event-listeners", "library-embedded"),
+                MACRO_NOTICE,
+                422,
+            )
+            check(kind != "encryption-data", "Geschütztes Dokument · lokal entsperren", 422)
+            href = node.get("{http://www.w3.org/1999/xlink}href", "").strip()
+            if href and re.match(r"[a-z][a-z0-9+.-]*:|/|\\|\.\./", unquote(href), re.IGNORECASE):
+                check(
+                    kind == "a" and re.match(r"^https?://", href, re.IGNORECASE),
+                    "Externer Datenabruf im Dokument gesperrt",
+                    422,
+                )
+
+
+def legacy_office(raw, ext):
+    """Preflight CFB header and directory markers before explicit isolated conversion."""
+    check(
+        raw.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+        and len(raw) >= 1024
+        and raw[28:30] == b"\xfe\xff"
+        and raw[30:32] in (b"\x09\x00", b"\x0c\x00")
+        and len(raw) % (1 << raw[30]) == 0,
+        "Altformat beschädigt oder nicht erkannt",
+        422,
+    )
+    streams = set()
+    # CFB directory entries are sector-aligned blocks of 128 bytes, even in fragmented files.
+    for pos in range(1 << raw[30], len(raw), 128):
+        length = raw[pos + 64]
+        if raw[pos + 66] in (1, 2, 5) and 2 <= length <= 64 and not length % 2:
+            name = raw[pos : pos + length].decode("utf-16-le", errors="ignore").rstrip("\0").casefold()
+            check(
+                name not in ("encryptedpackage", "encryptioninfo"),
+                "Geschützte Office-Datei · lokal entsperren",
+                422,
+            )
+            check(
+                name not in ("macros", "vba", "projectwm", "objectpool", "vbaproject")
+                and not name.startswith("_vba_project"),
+                MACRO_NOTICE,
+                422,
+            )
+            streams.add(name)
+    expected = {"doc": {"worddocument"}, "xls": {"workbook", "book"}, "ppt": {"powerpoint document"}}
+    check(
+        "root entry" in streams and streams & expected[ext],
+        "Format und Signatur stimmen nicht überein",
+        422,
+    )
+
+
+def package(raw, ext, remaining=None):
+    # A presentation can contain multiple chart workbooks. Give the complete import
+    # one expansion budget, including the unpacked members of every accepted workbook.
+    if remaining is None:
+        remaining = {"parts": 1800, "bytes": 110 * 1024 * 1024}
     warnings = []
     if raw.startswith(b"\xd0\xcf\x11\xe0"):
         raise HTTPException(422, "Geschützte Office-Datei · vor dem Import lokal entsperren")
@@ -124,23 +262,22 @@ def package(raw, ext):
     try:
         with ZipFile(io.BytesIO(raw)) as z:
             seen = set()
-            check(
-                len(z.infolist()) <= 1800 and sum(e.file_size for e in z.infolist()) <= 110 * 1024 * 1024,
-                "Entpacktes Dokument zu groß",
-                413,
-            )
+            remaining["parts"] -= len(z.infolist())
+            remaining["bytes"] -= sum(e.file_size for e in z.infolist())
+            check(min(remaining.values()) >= 0, "Entpacktes Dokument zu groß", 413)
             for e in z.infolist():
                 name = e.filename
-                low = name.casefold()
-                path = PurePosixPath(name)
+                low = unquote(name).casefold()
+                path = PurePosixPath(low)
                 check(not e.flag_bits & 1, "Geschütztes Dokument · lokal entsperren", 422)
                 check(
                     low not in seen
+                    and name == e.orig_filename
+                    and str(path) == low.removesuffix("/")
                     and len(path.parts) < 15
                     and not path.is_absolute()
                     and ".." not in path.parts
-                    and ":" not in name
-                    and "\\" not in name
+                    and not re.search(r"[:\\\x00-\x1f\u202a-\u202e\u2066-\u2069]", low)
                     and e.file_size <= 48 * 1024 * 1024
                     and (e.external_attr >> 16) & 0o170000 != 0o120000,
                     "Ungültiger Dokumentpfad",
@@ -148,20 +285,23 @@ def package(raw, ext):
                 )
                 seen.add(low)
                 check(
+                    not any(bad in low for bad in ACTIVE_PARTS)
+                    and not {"vba", "basic", "scripts", "macros"} & set(path.parts)
+                    and not low.endswith(
+                        (".docm", ".dotm", ".xlsm", ".xltm", ".xlam", ".pptm", ".potm", ".ppam")
+                    ),
+                    MACRO_NOTICE,
+                    422,
+                )
+                check(
                     not any(
                         bad in low
                         for bad in (
-                            "vbaproject",
                             "activex",
                             "oleobject",
                             "/externallinks/",
                             "/querytables/",
                             "connections.xml",
-                            "/macrosheets/",
-                            "/scripts/",
-                            "vba/",
-                            "basic/",
-                            "script-libraries",
                         )
                     )
                     and not low.endswith(
@@ -180,7 +320,7 @@ def package(raw, ext):
                         "Eingebettete Datei gesperrt",
                         422,
                     )
-                    package(z.read(e), "xlsx")
+                    package(z.read(e), "xlsx", remaining)
                 if any(
                     k in low
                     for k in (
@@ -198,24 +338,15 @@ def package(raw, ext):
                     data = z.read(e)
                     check(
                         not re.search(
-                            rb"macroEnabled|vbaProject|INCLUDETEXT|INCLUDEPICTURE|DDEAUTO|<[^>]*:altChunk\b",
+                            rb"INCLUDETEXT|INCLUDEPICTURE|DDEAUTO|<[^>]*:altChunk\b",
                             data,
-                            re.I,
+                            re.IGNORECASE,
                         ),
                         "Aktive Dokumentfelder gesperrt",
                         422,
                     )
                     root = xml(data)
-                    if low.endswith(".rels"):
-                        for el in root:
-                            if el.get("TargetMode", "").lower() == "external":
-                                target = el.get("Target", "")
-                                check(
-                                    el.get("Type", "").endswith("/hyperlink")
-                                    and re.match(r"^https?://", target, re.I),
-                                    "Externer Datenabruf im Dokument gesperrt",
-                                    422,
-                                )
+                    check_declarations(root, low, ext)
                     if ext == "xlsx" and low.startswith("xl/drawings/") and root.findall(".//{*}sp"):
                         warnings.append("Zeichnungsobjekte · nur Leseansicht")
                     if ext == "pptx" and root.find(".//{*}timing") is not None:
@@ -228,7 +359,15 @@ def package(raw, ext):
                 )
             else:
                 check("content.xml" in z.namelist(), "Ungültiges OpenDocument", 422)
-    except (BadZipFile, ET.XMLSyntaxError, RuntimeError, NotImplementedError):
+    except (
+        BadZipFile,
+        ET.XMLSyntaxError,
+        RuntimeError,
+        NotImplementedError,
+        ValueError,
+        ZlibError,
+        EOFError,
+    ):
         raise HTTPException(422, "Datei beschädigt oder geschützt") from None
     return list(dict.fromkeys(warnings))
 
@@ -269,7 +408,7 @@ def inspect(raw, ext):
             422,
         )
     elif ext in ("xls", "doc", "ppt"):
-        check(raw.startswith(b"\xd0\xcf\x11\xe0"), "Ungültiges Altformat", 422)
+        legacy_office(raw, ext)
     elif ext in TEXT:
         check(
             len(raw) <= 4 * 1024 * 1024

@@ -130,4 +130,83 @@ CREATE TABLE IF NOT EXISTS knowledge_index(
  PRIMARY KEY(owner,file,rev,kind),
  FOREIGN KEY(file,rev) REFERENCES versions(object,rev) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS indexed_versions ON knowledge_index(file,rev);
-PRAGMA user_version=1;
+-- v2 keeps existing v1 records in place. Older programs cannot enforce the
+-- additional memory policy and must refuse to open an upgraded workspace.
+CREATE TABLE IF NOT EXISTS memory_flags(
+ memory TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+ paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+ local INTEGER NOT NULL DEFAULT 0 CHECK(local IN (0,1)),
+ automatic INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1)));
+CREATE INDEX IF NOT EXISTS memory_by_owner ON memories(owner,updated DESC);
+CREATE INDEX IF NOT EXISTS memory_by_source ON memories(source);
+CREATE INDEX IF NOT EXISTS memory_descendants ON messages(parent);
+INSERT OR IGNORE INTO memory_flags(memory,local,automatic)
+ SELECT m.id,coalesce(r.local,m.source IS NOT NULL),
+        m.created=m.updated AND EXISTS(SELECT 1 FROM messages u WHERE u.chat=m.source AND u.owner=m.owner
+                AND json_extract(u.meta,'$.memorySaved')=m.id)
+ FROM memories m LEFT JOIN resources r ON r.id=m.source AND r.owner=m.owner;
+CREATE TRIGGER IF NOT EXISTS memory_source_local AFTER UPDATE OF local ON resources
+ WHEN NEW.kind='chat' AND NEW.local=1 AND OLD.local=0
+ BEGIN
+  UPDATE memory_flags SET local=1 WHERE memory IN
+    (SELECT id FROM memories WHERE source=NEW.id AND owner=NEW.owner);
+ END;
+-- Opt-in search membership only. Index keys never contain text or embeddings.
+CREATE TABLE IF NOT EXISTS history_index(
+ message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ owner TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ chat TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+ created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS history_owner ON history_index(owner,created DESC);
+CREATE INDEX IF NOT EXISTS history_chat ON history_index(chat);
+CREATE VIEW IF NOT EXISTS history_candidates AS
+ SELECT m.id AS message,m.owner,r.id AS chat,m.created FROM messages m
+ JOIN resources r ON r.id=m.chat AND r.owner=m.owner JOIN accounts a ON a.id=m.owner
+ WHERE a.state='active' AND json_extract(a.prefs,'$.historySearch')=1
+ AND r.kind='chat' AND r.project IS NULL AND r.deleted IS NULL AND r.expires IS NULL
+ AND NOT coalesce(json_extract(r.meta,'$.exclude'),0)
+ AND NOT coalesce(json_extract(r.meta,'$.assistantTest'),0)
+ AND NOT coalesce(json_extract(r.meta,'$.sourceRestricted'),0)
+ AND NOT coalesce(json_extract(r.meta,'$.noPersonal'),0)
+ AND m.role='user' AND m.state='done' AND length(m.text)>0
+ AND NOT coalesce(json_extract(m.meta,'$.omitFromContext'),0)
+ AND NOT coalesce(json_extract(m.meta,'$.noHistory'),0)
+ AND NOT coalesce(json_extract(m.meta,'$.private'),0)
+ AND NOT coalesce(json_extract(m.meta,'$.accountOnly'),0)
+ AND NOT coalesce(json_array_length(m.meta,'$.files'),0)
+ AND NOT coalesce(json_array_length(m.meta,'$.inherited'),0)
+ AND NOT coalesce(json_array_length(m.meta,'$.context'),0)
+ AND json_extract(m.meta,'$.memorySaved') IS NULL
+ AND json_extract(m.meta,'$.memorySource') IS NULL
+ AND json_extract(m.meta,'$.memoryOffer') IS NULL;
+CREATE TRIGGER IF NOT EXISTS history_added AFTER INSERT ON messages WHEN NEW.role='user'
+ BEGIN
+  INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates WHERE message=NEW.id;
+ END;
+CREATE TRIGGER IF NOT EXISTS history_changed AFTER UPDATE OF owner,chat,text,state,role,meta ON messages
+ WHEN NEW.role='user' OR OLD.role='user'
+ BEGIN
+  DELETE FROM history_index WHERE message=OLD.id;
+  INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates WHERE message=NEW.id;
+ END;
+CREATE TRIGGER IF NOT EXISTS history_profile AFTER UPDATE OF state,prefs ON accounts
+ WHEN OLD.state IS NOT NEW.state
+ OR json_extract(OLD.prefs,'$.historySearch') IS NOT json_extract(NEW.prefs,'$.historySearch')
+ BEGIN
+  DELETE FROM history_index WHERE owner=OLD.id;
+  INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates WHERE owner=NEW.id;
+ END;
+CREATE TRIGGER IF NOT EXISTS history_resource AFTER UPDATE OF meta,project,deleted,expires,owner ON resources
+ WHEN NEW.kind='chat' AND (
+ OLD.project IS NOT NEW.project OR OLD.deleted IS NOT NEW.deleted OR OLD.expires IS NOT NEW.expires
+ OR OLD.owner IS NOT NEW.owner
+ OR json_extract(OLD.meta,'$.exclude') IS NOT json_extract(NEW.meta,'$.exclude')
+ OR json_extract(OLD.meta,'$.noPersonal') IS NOT json_extract(NEW.meta,'$.noPersonal')
+ OR json_extract(OLD.meta,'$.assistantTest') IS NOT json_extract(NEW.meta,'$.assistantTest')
+ OR json_extract(OLD.meta,'$.sourceRestricted') IS NOT json_extract(NEW.meta,'$.sourceRestricted'))
+ BEGIN
+  DELETE FROM history_index WHERE chat=NEW.id;
+  INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates WHERE chat=NEW.id;
+ END;
+INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates;
+PRAGMA user_version=2;

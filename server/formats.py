@@ -17,6 +17,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
 from .db import check
+from .document_ocr import apply_ocr, possible_scan
 from .fileguard import CONVERT, IMAGES, OFFICE, TEXT, inspect
 from .office import edit_doc, edit_slides, new_doc, new_slides, render_doc, render_slides
 from .sheets import edit_book, edit_csv, new_book, render_book, render_csv
@@ -51,7 +52,6 @@ def render_pdf(raw):
     check(not doc.is_encrypted, "PDF geschützt · vor dem Import lokal entsperren", 422)
     check(0 < len(doc.pages) <= 400, "PDF zu groß oder leer", 413)
     pages = []
-    anchors = []
     for i, page in enumerate(doc.pages, 1):
         content = page.extract_text() or ""
         check(len(content) < 500000, "PDF-Seite zu groß", 413)
@@ -62,18 +62,10 @@ def render_pdf(raw):
                 "width": float(page.mediabox.width),
                 "height": float(page.mediabox.height),
                 "rotation": page.rotation,
-                "scan": not content.strip(),
+                "scan": possible_scan(page, content),
             }
         )
-        if content.strip():
-            anchors.append({"anchor": f"PDF{i}", "text": content})
-    scans = [str(p["page"]) for p in pages if p["scan"]]
-    return {
-        "type": "pdf",
-        "pages": pages,
-        "anchors": anchors,
-        "warnings": ["OCR erforderlich · " + ", ".join(scans)] if scans else [],
-    }
+    return apply_ocr({"type": "pdf", "pages": pages, "warnings": []}, ())
 
 
 def page_image(raw, page, scale=1.35):
@@ -222,7 +214,7 @@ def render(raw, ext, opts=None):
         return obj
     except HTTPException:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 - never include private document content from parser errors
         raise HTTPException(
             422, "Datei beschädigt, geschützt oder nicht lesbar · Format und Zeichensatz prüfen"
         ) from None

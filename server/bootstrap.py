@@ -5,7 +5,15 @@ import sys
 from getpass import getpass
 
 from .db import check, db, encode, folder, now, seal, unseal
-from .model_catalog import PRESET_URL, cache_catalog, cached_report, preset, refresh
+from .model_catalog import (
+    AI_ROUTER_CONTEXT,
+    AI_ROUTER_OUTPUT,
+    PRESET_URL,
+    cache_catalog,
+    cached_report,
+    preset,
+    refresh,
+)
 from .model_info import model_info
 from .network import contains_secret
 from .policy import grant, make, principal, resource
@@ -54,8 +62,8 @@ def apply_preset(c, uid):
         name=CHAT,
         connection=conn["id"],
         exact=CHAT,
-        context=32768,
-        output=2048,
+        context=AI_ROUTER_CONTEXT[CHAT],
+        output=AI_ROUTER_OUTPUT,
         manualLimits=[],
         description="Chat und Dokumente. Startprofil mit automatischen Modellgrenzen.",
         allowedUsers=[uid],

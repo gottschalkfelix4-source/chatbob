@@ -8,6 +8,8 @@ from fastapi import HTTPException
 from .db import check
 from .network import bounded, contains_secret, get_json, request, route
 
+LIMIT_REASONS = ("length", "max_tokens", "MAX_TOKENS", "max_output_tokens")
+
 
 @dataclass
 class Chunk:
@@ -77,9 +79,8 @@ def parse(protocol, d, stream=True):
         if t == "response.output_text.delta":
             return Chunk(d.get("delta", ""))
         if t in ("response.completed", "response.incomplete"):
-            return Chunk(
-                "", d.get("response", {}).get("usage"), "length" if t.endswith("incomplete") else "stop"
-            )
+            response = d.get("response") or {}
+            return Chunk("", response.get("usage"), response_finish(response, t.endswith("incomplete")))
         if not stream:
             return Chunk(
                 "".join(
@@ -90,7 +91,7 @@ def parse(protocol, d, stream=True):
                     if c.get("type") == "output_text"
                 ),
                 usage,
-                d.get("status"),
+                response_finish(d, d.get("status") == "incomplete"),
             )
     if protocol == "ollama":
         return Chunk(
@@ -109,6 +110,8 @@ def parse(protocol, d, stream=True):
             )
         if d["type"] == "content_block_delta" and d["delta"].get("type") == "text_delta":
             return Chunk(d["delta"]["text"])
+        if d["type"] == "message_delta":
+            return Chunk("", usage, (d.get("delta") or {}).get("stop_reason"))
         return Chunk(
             "", usage or d.get("message", {}).get("usage"), "stop" if d["type"] == "message_stop" else None
         )
@@ -123,6 +126,17 @@ def parse(protocol, d, stream=True):
             cand.get("finishReason"),
         )
     return Chunk()
+
+
+def response_finish(response, incomplete):
+    if not incomplete:
+        return "stop"
+    reason = (response.get("incomplete_details") or {}).get("reason")
+    if reason in LIMIT_REASONS:
+        return "length"
+    if reason == "content_filter":
+        raise HTTPException(502, "Der Anbieter hat die Ausgabe gefiltert.")
+    raise HTTPException(502, "Der Anbieter meldet eine unvollständige Antwort.")
 
 
 async def stream_response(cfg, key, mid, messages, settings, guard=None, stream=True):
@@ -172,16 +186,18 @@ async def _wire(cfg, key, mid, messages, settings, guard=None, stream=True):
     body = payload(protocol, mid, messages, settings, stream)
     complete = False
     size = 0
+    # SSE transports a JSON envelope per token, often much larger than the text.
+    byte_limit = max(16 * 1024**2, min(128 * 1024**2, settings["max_tokens"] * 1024))
     try:
         async with request(cfg, key, url, guard=guard, json=body) as r:
             if not stream:
                 chunk = parse(protocol, json.loads(await bounded(r)), False)
-                check(chunk.text, "Leere Anbieterantwort", 502)
+                check(chunk.text or chunk.finish in LIMIT_REASONS, "Leere Anbieterantwort", 502)
                 yield chunk
                 return
             async for line in r.content:
                 size += len(line)
-                check(size <= 16 * 1024 * 1024, "Übertragung zu groß", 502)
+                check(size <= byte_limit, "Übertragung zu groß", 502)
                 entry = line.strip()
                 if not entry or entry.startswith((b":", b"event:", b"id:", b"retry:")):
                     continue

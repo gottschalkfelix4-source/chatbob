@@ -187,7 +187,7 @@
   font: 13px var(--mono);
   min-width: 0;
 }
-.formulaBar input:first-child {
+.formulaBar input:first-of-type {
   width: 100px;
   border-right: 1px solid var(--line);
   text-align: center;
@@ -202,6 +202,64 @@
   isolation: isolate;
   flex: 1;
   background: var(--paper);
+}
+.formulaBar .compactSheetTools {
+  display: none;
+}
+@media (max-height: 570px) {
+  .main .switch button {
+    min-height: 34px;
+    padding-block: 4px;
+  }
+  .docPane .editor {
+    overflow-y: auto;
+  }
+  .docPane .docHead {
+    height: 43px;
+    padding-block: 2px;
+  }
+  .docPane .docHead .grow {
+    line-height: 1.18;
+  }
+  .docPane .editor > .tabs button {
+    padding-block: 3px;
+    min-height: 30px;
+  }
+  .docPane .docTools,
+  .docPane .formatBar {
+    flex-wrap: nowrap;
+    padding-block: 1px;
+    min-height: 33px;
+  }
+  .docPane .docFoot {
+    padding: 2px 8px calc(2px + env(safe-area-inset-bottom));
+    min-height: 38px;
+  }
+  .docPane .docFoot button {
+    min-height: 30px;
+    padding-block: 3px;
+  }
+  .docPane .workGrid {
+    height: auto;
+    flex: 1 0 208px;
+    min-height: 208px;
+  }
+  .docPane .gridScroll {
+    min-height: 118px;
+  }
+  .formulaBar .compactSheetTools {
+    display: inline-flex;
+    min-height: 30px;
+    width: 30px;
+    height: 30px;
+  }
+  .workGrid:not(.toolsShown) .formatBar {
+    display: none;
+  }
+  .workGrid .sheetStats {
+    font-size: 12px;
+    padding-block: 1px;
+  }
 }
 .cells {
   border-collapse: separate;
@@ -552,6 +610,98 @@
   position: absolute;
   background: #fbc72d88;
   pointer-events: none;
+}
+.pdfTools select {
+  flex: none;
+  width: 118px;
+  font-size: 13px;
+}
+.pdfWork,
+.pdfError {
+  padding: 5px 10px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.pdfWork button,
+.pdfWork span {
+  white-space: nowrap;
+  flex: none;
+  font-size: inherit;
+}
+.pdfWork button {
+  min-height: 31px;
+  padding: 4px 8px;
+}
+.pdfError {
+  max-height: 80px;
+}
+.pdfReader,
+.pdfBody {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.pdfBody {
+  flex-direction: column;
+}
+.pdfPages {
+  flex: none;
+  width: 70px;
+  border-right: 1px solid var(--line);
+  padding: 5px;
+  scrollbar-width: thin;
+}
+.pdfPages button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  width: 100%;
+  margin-bottom: 4px;
+  border-radius: 5px;
+}
+.pdfPages button[aria-current="page"] {
+  color: var(--accent);
+  background: var(--soft);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.pdfPages small {
+  font-size: 11px;
+}
+.pdfScroll[data-source="true"] .pdfPage {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.recognition {
+  flex: 0 1 auto;
+  max-height: 35%;
+  min-height: 34px;
+  overflow: auto;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+}
+.recognition summary {
+  padding: 8px 12px;
+  background: var(--paper);
+  position: sticky;
+  top: 0;
+  cursor: pointer;
+  font-weight: 550;
+}
+.recognition pre {
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0;
+  padding: 0 12px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .textEditor {
   flex: 1;

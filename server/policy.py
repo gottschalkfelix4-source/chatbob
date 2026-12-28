@@ -266,7 +266,7 @@ def grant(c, obj, audience, target, actions, expires=None):
             obj["id"],
             audience,
             target,
-            encode(sorted(set(["view", *actions]))),
+            encode(sorted({"view", *actions})),
             expires,
         )
     else:
@@ -279,20 +279,21 @@ def dependencies(c, p, refs, force_local=False):
     for ref in refs:
         if ref.get("feature"):
             p.need(ref["feature"])
-        if ref.get("memory"):
-            row = c.one(
-                "SELECT updated FROM memories WHERE id=? AND owner=? AND (expires IS NULL OR expires>?)",
-                ref["memory"],
-                p.id,
-                now(),
-            )
+        if ref.get("memory") or ref.get("memorySource"):
+            from .memory import enabled, entry
+
+            row = entry(c, p.id, ref.get("memory") or ref["memorySource"])
             check(
                 row
-                and p.prefs.get("memoryMode", "off") != "off"
-                and p.prefs.get("useMemory", True)
+                and (ref.get("memorySource") or (enabled(p) and not row["paused"]))
                 and (not ref.get("updated") or row["updated"] == ref["updated"]),
                 "Erinnerung nicht mehr verfügbar",
             )
+            local = local or bool(row["local"])
+        if ref.get("history"):
+            from .memory import history_available
+
+            check(history_available(c, p, ref), "Verlaufsquelle nicht mehr verfügbar")
         if ref.get("id") and not ref.get("provider"):
             obj = require(c, p, ref["id"], ref.get("kind"), ref.get("action", "view"))
             if ref.get("rev") and obj["kind"] in ("connection", "model", "tool", "assistant", "collection"):

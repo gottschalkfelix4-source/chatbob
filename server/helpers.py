@@ -12,10 +12,12 @@ from .context import path
 from .db import check, db, digest, encode, ident, now, valid
 from .fileguard import IMAGES, picture
 from .formats import page_image
+from .memory import preference_key
 from .model_catalog import effective_limits
 from .personal import SECRET
 from .policy import current, policy_local, require
 from .protocols import stream_response
+from .provenance import account_only
 from .providers import external, helper_model, service_for
 from .quotas import cost, estimate, record, reserve
 from .services import cancellable
@@ -82,9 +84,8 @@ def source_data(c, p, b):
             not msg["text"]
             or msg["state"] != "done"
             or meta.get("omitFromContext")
-            or meta.get("memorySaved")
-            or meta.get("memorySource")
-            or meta.get("memoryOffer")
+            or account_only(meta)
+            or (meta.get("noHistory") and preference_key(msg["text"]))
         ):
             continue
         ctx = meta.get("context", [])

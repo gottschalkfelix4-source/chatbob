@@ -410,7 +410,25 @@ function Root() {
   async function logout() {
     window.dispatchEvent(new Event("bob:hangup"));
     clearTabData();
-    await post("logout");
+    const result = await post("logout");
+    if (result.display && "serviceWorker" in navigator) {
+      try {
+        const scope = new URL("./task-notifications/", document.baseURI).href;
+        const expected = new URL("./task-worker.js", document.baseURI).href;
+        const registration = await navigator.serviceWorker.getRegistration(scope);
+        if (
+          registration?.scope === scope &&
+          registration.active?.scriptURL === expected
+        ) {
+          registration.active.postMessage({
+            type: "chatbob:signout",
+            display: result.display,
+          });
+        }
+      } catch {
+        // A missing or disabled service worker must never block sign-out.
+      }
+    }
     switched();
     window.dispatchEvent(new Event("bob:exit"));
   }

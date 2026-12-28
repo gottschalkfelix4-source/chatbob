@@ -6,7 +6,7 @@ from server.quotas import consumption, record, reserve, storage_bytes
 
 from .helpers import account, ok, provider, start
 from .test_chat import finish, question
-from .test_chat import stream as stream
+from .test_chat import stream as stream  # noqa: PLC0414 - re-export the shared pytest fixture
 
 
 def test_nested_storage_is_aggregated_and_members_count_once():

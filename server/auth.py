@@ -148,16 +148,16 @@ def boot(req: Request):
         sid = session_id(req)
         if c.one("SELECT id FROM sessions WHERE id=? AND kind='browser' AND expires>?", sid, now()):
             person = current(c, sid, True).summary()
-        return dict(
-            setup=not configured,
-            user=person,
-            registration=c.setting("registration", "closed"),
-            office=os.path.exists("/bridge/office.sock"),
-            oidc=bool(c.setting("oidc")),
-            name=c.setting("name", "Chatbob"),
-            workspace=c.setting("name", "Chatbob"),
-            version="0.1.1",
-        )
+        return {
+            "setup": not configured,
+            "user": person,
+            "registration": c.setting("registration", "closed"),
+            "office": os.path.exists("/bridge/office.sock"),
+            "oidc": bool(c.setting("oidc")),
+            "name": c.setting("name", "Chatbob"),
+            "workspace": c.setting("name", "Chatbob"),
+            "version": "0.1.2",
+        }
 
 
 @router.post("/setup")
@@ -248,12 +248,18 @@ def reset(body: Login, req: Request):
     return {"ok": True}
 
 
+def notification_scope(sid: str) -> str:
+    """Opaque grouping label for already displayed notifications, never an access token."""
+    return digest("chatbob/push-display/1:" + sid)
+
+
 @router.post("/logout")
 def logout(req: Request, res: Response):
+    sid = session_id(req)
     with db(True) as c:
-        c.run("DELETE FROM sessions WHERE id=?", session_id(req))
+        c.run("DELETE FROM sessions WHERE id=?", sid)
     res.delete_cookie("chatbob", path=cookie_path())
-    return {"ok": True}
+    return {"ok": True, "display": notification_scope(sid) if sid else None}
 
 
 @router.post("/confirm")

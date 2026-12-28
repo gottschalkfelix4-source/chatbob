@@ -26,6 +26,7 @@ export interface Ref {
   name: string;
   rev: number;
   anchor?: string;
+  source?: boolean;
   ext?: string;
   proposal?: string;
 }
@@ -53,6 +54,14 @@ export interface Model extends Obj {
   target: string;
   connectionRev: number;
   rev: number;
+}
+export function acceptsImages(model?: Model) {
+  return (
+    model?.protocol === "chat" &&
+    ["tested", "manual", "reported", "documented"].includes(
+      (model.caps.vision ?? model.documentedCaps?.vision)?.state,
+    )
+  );
 }
 export interface Catalog {
   models: Model[];

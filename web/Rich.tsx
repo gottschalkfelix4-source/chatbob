@@ -1,10 +1,19 @@
-import { isValidElement, type ReactNode } from "react";
+import {
+  isValidElement,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Markdown from "react-markdown";
 import math from "remark-math";
 import gfm from "remark-gfm";
-import { Copy, Download, PanelRightOpen } from "lucide-react";
+import { Copy, Download, PanelRightOpen, ListTree } from "lucide-react";
 import { type Obj, t, saveText, run } from "./api";
-import { Icon } from "./ui";
+import { Drop, Icon } from "./ui";
+import { markdownBlocks } from "./markdownBlocks";
 import { useHub } from "./state";
 function extract(n: ReactNode): string {
   if (typeof n === "string" || typeof n === "number") return String(n);
@@ -50,49 +59,120 @@ function Code({ children }: { children?: ReactNode }) {
   );
 }
 const plugins = [gfm, math];
-export function Render({
-  text,
-  cite,
-  extra = [],
-}: {
+const none: any[] = [];
+type Props = {
   text: string;
   cite?: (i: number) => void;
   extra?: any[];
-}) {
+  streaming?: boolean;
+  outline?: boolean;
+};
+
+const Block = memo(function Block({ text, cite, extra = none }: Props) {
   return (
-    <div className="prose">
-      <Markdown
-        remarkPlugins={plugins}
-        rehypePlugins={extra}
-        components={{
-          pre: Code,
-          table: ({ children }) => (
-            <div className="tableWrap">
-              <table>{children}</table>
-            </div>
+    <Markdown
+      remarkPlugins={plugins}
+      rehypePlugins={extra}
+      components={{
+        pre: Code,
+        table: ({ children }) => (
+          <div className="tableWrap">
+            <table>{children}</table>
+          </div>
+        ),
+        img: ({ alt }) => (
+          <em>{alt || t("Bild blockiert", "Image blocked")}</em>
+        ),
+        a: ({ href, children }) =>
+          cite && href && /^#source-[1-9]\d?$/.test(href) ? (
+            <button
+              className="researchRef"
+              onClick={() => cite(Number(href.slice(8)) - 1)}
+            >
+              {children}
+            </button>
+          ) : href && /^https?:\/\//i.test(href) ? (
+            <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+              {children}
+            </a>
+          ) : (
+            <span>{children}</span>
           ),
-          img: ({ alt }) => (
-            <em>{alt || t("Bild blockiert", "Image blocked")}</em>
-          ),
-          a: ({ href, children }) =>
-            cite && href && /^#source-[1-9]\d?$/.test(href) ? (
-              <button
-                className="researchRef"
-                onClick={() => cite(Number(href.slice(8)) - 1)}
-              >
-                {children}
-              </button>
-            ) : href && /^https?:\/\//i.test(href) ? (
-              <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-                {children}
-              </a>
-            ) : (
-              <span>{children}</span>
-            ),
-        }}
-      >
-        {text}
-      </Markdown>
+      }}
+    >
+      {text}
+    </Markdown>
+  );
+});
+
+export function Render({ text, cite, streaming, outline }: Props) {
+  // Keep the same visible Markdown tree while optional syntax support loads.
+  // A late code fence should never replace the whole answer with plain text.
+  const [extensions, setExtensions] =
+    useState<typeof import("./AdvancedText")>();
+  const advanced =
+    text.includes("$") || text.includes("```") || text.includes("~~~");
+  useEffect(() => {
+    if (!advanced || extensions) return;
+    let active = true;
+    void import("./AdvancedText")
+      .then((module) => {
+        if (active) setExtensions(module);
+      })
+      .catch(() => {
+        /* Keep basic code and math readable offline. */
+      });
+    return () => {
+      active = false;
+    };
+  }, [advanced, extensions]);
+  const extra =
+    advanced && extensions
+      ? streaming || text.length > 150000
+        ? extensions.formulas
+        : extensions.syntax
+      : none;
+  const root = useRef<HTMLDivElement>(null);
+  const jump = useRef<HTMLElement | null>(null);
+  const [sections, setSections] = useState<HTMLElement[]>([]);
+  const index = !!outline && !streaming && text.length >= 800;
+  const finished = index ? text : "";
+  useLayoutEffect(() => {
+    if (!finished || !root.current) return;
+    const headings = Array.from(
+      root.current.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"),
+    ).filter((el) => el.textContent?.trim());
+    setSections(headings.length > 1 ? headings : []);
+    jump.current = null;
+  }, [finished, extra]);
+  // The actual parsed headings are the index. Hashes in code blocks are
+  // never entries and duplicate titles still select the right paragraph.
+  return (
+    <div className="prose" ref={root}>
+      {index && sections.length > 0 && (
+        <Drop
+          trigger={
+            <button type="button" className="answerSections">
+              <ListTree /> {t("Abschnitte", "Sections")}
+            </button>
+          }
+          focusTarget={() => {
+            const result = jump.current;
+            jump.current = null;
+            return result;
+          }}
+          items={sections.map((heading, i) => ({
+            label: i + 1 + ". " + heading.textContent!.trim().slice(0, 100),
+            click: () => {
+              heading.tabIndex = -1;
+              jump.current = heading;
+            },
+          }))}
+        />
+      )}
+      {(streaming ? markdownBlocks(text) : [text]).map((part, i) => (
+        <Block key={i} text={part} cite={cite} extra={extra} />
+      ))}
     </div>
   );
 }

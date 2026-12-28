@@ -2,7 +2,10 @@
 
 Selbst gehosteter KI-Arbeitsbereich für Text, Sprache und Dokumente. Die Oberfläche läuft im Browser, die Daten liegen auf deinem Server. Du entscheidest, welche Modellanbieter und Funktionen die einzelnen Konten verwenden dürfen.
 
-**Version 0.1.1 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+**Version 0.1.2 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+
+**Bestehende Installation aktualisieren**
+0.1.2 korrigiert zu kurze Antworten, unterstützt das Weiterschreiben und verbessert lange Streams, Entwürfe und Dokumentquellen. Vor dem ersten Start das bisherige Datenverzeichnis mit dem zugehörigen Tresorschlüssel in einem getrennten, geschützten Rückfallstand sichern. Der Wechsel auf Schema 2 sperrt ältere Programmversionen. [Änderungen](STATUS.md) · [Upgrade und Rückweg](docs/UPGRADE-CHECKS.md).
 
 ![Chatbob im dunklen Design](docs/screens/desktop/start-dark.png)
 
@@ -24,10 +27,10 @@ Zum Pausieren und Weiterarbeiten genügen `docker compose stop` und `docker comp
 Eine neue Installation startet über das Unraid-Terminal. Das Skript richtet zwei DockerMan-Vorlagen ein, prüft die Images und fragt nach der Bindung des Webdienstes. Prüfe [Installationsweg und Voraussetzungen](docs/UNRAID.md) und [Skript](deploy/unraid/install.sh) vor dem Ausführen.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.1.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.1.2/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
-Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.1.1` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.1.1`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.1.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.1.1).
+Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.1.2` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.1.2`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.1.2](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.1.2).
 
 ## Möglichkeiten
 

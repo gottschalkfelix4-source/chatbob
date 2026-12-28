@@ -69,7 +69,7 @@ def test_offline_cli_exact_central_target_and_fresh_preset_with_no_inference():
     before = catalog(a)
     m = before["models"][0]
     co = m["connection"]
-    assert m["context"] == 32768 and m["defaultOutput"] == 2048
+    assert m["effectiveLimits"]["context"] == 262144 and m["defaultOutput"] == 65536
     raw = {
         "data": [
             *fixture(bootstrap.CHAT),
@@ -95,9 +95,10 @@ def test_offline_cli_exact_central_target_and_fresh_preset_with_no_inference():
     m = model(a, m["id"])
     assert m["reported"]["context"] is None and m["reported"]["source"] == "offline"
     assert m["context"] == 362144 and m["separateLimits"] and m["manualLimits"] == []
-    assert m["output"] == 100000 and m["input"] == 262144 and m["defaultOutput"] == 2048
+    assert m["output"] == 100000 and m["input"] == 262144 and m["defaultOutput"] == 100000
+    assert m["effectiveLimits"]["context"] == 262144
     assert m["caps"]["text"]["state"] == "reported" and "stream" not in m["caps"]
-    assert ok(a.post("/api/plan", json=question(m["id"])))["targets"][0]["settings"]["max_tokens"] == 2048
+    assert ok(a.post("/api/plan", json=question(m["id"])))["targets"][0]["settings"]["max_tokens"] == 100000
     with db() as c:
         assert not c.one("SELECT 1 FROM usage") and not c.one("SELECT 1 FROM jobs")
         assert c.one("SELECT count(*) n FROM audit WHERE action='catalog.offline'")["n"] == 1
@@ -189,6 +190,7 @@ def test_upgrade_prior_preset_keeps_existing_services_and_recognizes_starter_bou
         old = resource(c, m["id"])["meta"]
         for key in ("manualLimits", "input", "defaultOutput", "effectiveLimits"):
             old.pop(key, None)
+        old.update(context=32768, output=2048)
         old["caps"] = {"text": {"state": "manual", "reason": "Startprofil", "at": now()}}
         c.run("UPDATE resources SET meta=? WHERE id=?", encode(old), m["id"])
         sv = c.setting("services")
@@ -355,6 +357,13 @@ def test_airouter_effort_works_without_rediscovery_and_keeps_server_defaults():
         mid = m["id"]
         automatic = ok(a.post("/api/plan", json=question(mid)))["targets"][0]
         assert "reasoning_effort" not in automatic["settings"]
+        assert automatic["settings"]["max_tokens"] == 65536
+        assert m["documentedCaps"]["vision"]["state"] == "documented"
+        assert m["documentedCaps"]["stream"]["source"] == "airouter-docs"
+        for mode, value in (("fast", "low"), ("deep", levels[-1])):
+            mode_plan = ok(a.post("/api/plan", json=question(mid, mode=mode)))["targets"][0]
+            assert mode_plan["settings"]["reasoning_effort"] == value
+            assert mode_plan["origin"]["reasoning_effort"] == "mode"
         for value in levels:
             data = question(mid, params={"reasoning_effort": value})
             selected = ok(a.post("/api/plan", json=data))["targets"][0]
@@ -374,6 +383,30 @@ def test_airouter_effort_works_without_rediscovery_and_keeps_server_defaults():
     assert (
         target["settings"]["reasoning_effort"] == "high" and target["origin"]["reasoning_effort"] == "model"
     )
+
+
+def test_documentation_never_overrides_an_explicit_limit_or_capability():
+    from server.model_catalog import PRESET_URL, documented_caps, effective_limits
+
+    cfg = {
+        "exact": "DeepSeek-V4.1-Flash",
+        "manualLimits": [],
+        "context": 8192,
+        "output": 1024,
+        "caps": {"vision": {"state": "unsupported"}, "tools": {"state": "unknown"}},
+        "reported": {"caps": {"stream": False}},
+    }
+    co = {"protocol": "chat", "url": PRESET_URL}
+    for override in ({"internal": True}, {"routes": {"chat": "other"}}, {"url": "https://example.test/v1"}):
+        elsewhere = {**co, **override}
+        assert not documented_caps(cfg, elsewhere)
+        assert effective_limits(cfg, elsewhere)["output"] == 1024
+    assert not documented_caps({**cfg, "exact": "other"}, co)
+    assert not {"vision", "tools", "stream"} & documented_caps(cfg, co).keys()
+    assert effective_limits(cfg, co) == {"input": None, "context": 1048576, "output": 65536}
+    assert effective_limits({**cfg, "runtime": 128000}, co)["context"] == 128000
+    cfg["manualLimits"] = ["context", "output"]
+    assert effective_limits(cfg, co) == {"input": None, "context": 8192, "output": 1024}
 
 
 def test_effort_documentation_is_endpoint_specific_and_yields_to_catalogue_and_denials():
@@ -474,7 +507,7 @@ def test_report_is_server_trusted_and_model_save_uses_current_catalogue(feed):
     saved = model(a, mid)
     assert saved["input"] == 1048576 and saved["output"] == 65536
     assert saved["reported"]["output"] == 65536 and saved["reported"]["source"] == "provider"
-    assert "vision" not in saved["caps"] and saved["defaultOutput"] == 1024
+    assert "vision" not in saved["caps"] and saved["defaultOutput"] == 65536
     for state in ("tested", "reported"):
         result = a.put("/api/models/" + mid, json={**body, "caps": {"vision": {"state": state}}})
         assert result.status_code == 422

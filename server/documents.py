@@ -11,7 +11,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .auth import User
 from .db import check, db, decode, digest, encode, ident, now
-from .fileguard import CONVERT, IMAGES, LIMIT, OFFICE, filename, picture
+from .document_ocr import apply_ocr, keep_native, pending, recognition, update_metadata
+from .fileguard import CONVERT, IMAGES, LIMIT, OFFICE, filename, inspect, picture
 from .formats import bridge, change, create, page_image, pdf_result, render, validate
 from .formula import addresses
 from .policy import current, info, make, policy_local, require
@@ -23,6 +24,7 @@ OPS = Annotated[str, Form()]
 
 
 def read(c, p, oid, rev=None, action="view"):
+    check(rev is None or type(rev) is int and 0 < rev < 2**53, "Versionsnummer prüfen", 422)
     f = require(c, p, oid, "file", action)
     row = c.one("SELECT * FROM versions WHERE object=? AND rev=?", oid, rev or f["rev"])
     check(row, "Dateiversion nicht verfügbar", 404)
@@ -67,6 +69,8 @@ def store(c, p, f, raw, parsed, note, base=None, origin=None):
     }
     if origin:
         meta["origin"] = origin
+    if parsed["type"] == "pdf":
+        meta["ocrPending"] = pending(parsed)
     changed = c.run(
         "UPDATE resources SET rev=?,updated=?,meta=? WHERE id=? AND rev=?",
         rev,
@@ -194,6 +198,8 @@ def restore(oid: str, body: dict, p: User):
         check(row, "Version nicht verfügbar", 404)
         if obj["kind"] == "file":
             parsed = view(row["data"], obj)
+            if parsed["type"] in ("pdf", "image"):
+                apply_ocr(parsed, decode(row["anchors"]))
             return store(c, p, obj, row["data"], parsed, f"Wiederhergestellt · v{row['rev']}", body["base"])
         from .workspace import version_item
 
@@ -221,12 +227,8 @@ def get_view(oid: str, p: User, rev: int | None = None):
     with db() as c:
         f, row = read(c, p, oid, rev)
     parsed = view(row["data"], f)
-    if parsed["type"] == "pdf":
-        pages = {a["anchor"]: a for a in decode(row["anchors"]) if a.get("ocr")}
-        for page in parsed["pages"]:
-            found = pages.get("PDF" + str(page["page"]))
-            if found:
-                page.update(text=found["text"], ocr=True, scan=False)
+    if parsed["type"] in ("pdf", "image"):
+        apply_ocr(parsed, decode(row["anchors"]))
     with db() as c:
         f = require(c, current(c, p.session), oid, "file")
         return {"file": info(c, p, f), "rev": row["rev"], "view": public_view(parsed)}
@@ -254,6 +256,7 @@ def download(oid: str, p: User, rev: int | None = None, format: str = "original"
     name = f["name"]
     if format == "pdf":
         if ext in OFFICE:
+            inspect(data, ext)
             data = bridge(data, ext)
         elif ext in ("csv", "tsv"):
             data = bridge(csv_book(data, ext, f["meta"]["options"]), "xlsx")
@@ -288,6 +291,7 @@ def preview(oid: str, p: User, rev: int | None = None, page: int = 1, scale: flo
     data = row["data"]
     check(0.1 <= scale <= 3, "Zoom prüfen", 422)
     if ext in OFFICE:
+        inspect(data, ext)
         data = bridge(data, ext)
         ext = "pdf"
     if ext == "pdf":
@@ -311,6 +315,7 @@ def conversion(oid: str, p: User):
         local = policy_local(c, f)
     ext = f["meta"]["ext"]
     check(ext in CONVERT, "Kein Konvertierungsformat", 422)
+    inspect(row["data"], ext)
     raw = bridge(row["data"], ext)
     name = f["name"].rsplit(".", 1)[0] + "." + CONVERT[ext]
     with db() as c:
@@ -321,25 +326,55 @@ def conversion(oid: str, p: User):
 @router.post("/files/{oid}/ocr")
 def ocr(oid: str, body: dict, p: User):
     p.need("knowledge")
+    page, rev = body.get("page", 1), body.get("rev")
+    check(
+        set(body) <= {"page", "rev"}
+        and type(page) is int
+        and 1 <= page <= 400
+        and (rev is None or type(rev) is int and 0 < rev < 2**53),
+        "Seite und Version prüfen",
+        422,
+    )
     with db() as c:
-        f, row = read(c, p, oid, body.get("rev"), "edit")
+        f, row = read(c, p, oid, rev, "edit")
+        check(f["rev"] == row["rev"], "Nur die aktuelle Version kann aufbereitet werden", 409)
     ext = f["meta"]["ext"]
     check(ext == "pdf" or ext in IMAGES, "Nur Bilder oder PDF", 422)
-    page = int(body.get("page", 1))
+    check(ext == "pdf" or page == 1, "Bild hat nur eine Seite", 422)
     key = f"PDF{page}" if ext == "pdf" else "Bild"
+    entries = decode(row["anchors"])
+    if existing := next((a for a in entries if a["anchor"] == key and a.get("ocr")), None):
+        return {**existing, "page": page, "rev": row["rev"], "cached": True}
+    remaining = f["meta"].get("ocrPending")
+    if ext == "pdf":
+        if remaining is None:  # Versions saved before page-level status was introduced.
+            remaining = pending(apply_ocr(view(row["data"], f), entries))
+        check(page in remaining, "Keine offene Scanseite · Seite prüfen", 422)
     data = page_image(row["data"], page, 2) if ext == "pdf" else picture(row["data"], ext, thumb=2400)
-    text = bridge(data, "png").decode("utf-8").strip()
-    check(text, "Kein Text erkannt", 422)
+    text = recognition(bridge(data, "png"))
     with db(True) as c:
         user = current(c, p.session)
         user.need("knowledge")
         obj, latest = read(c, user, oid, action="edit")
         check(obj["rev"] == row["rev"], "Datei zwischenzeitlich geändert", 409)
-        anchors = [x for x in decode(latest["anchors"]) if x["anchor"] != key]
-        anchors.append({"anchor": key, "text": text, "ocr": True})
+        anchors = decode(latest["anchors"])
+        if prior := next((a for a in anchors if a["anchor"] == key), None):
+            if prior.get("ocr"):
+                return {**prior, "page": page, "rev": row["rev"], "cached": True}
+            # A native footer can coexist with a scanned page. Keep both pieces.
+            text = keep_native(prior["text"], text)
+            anchors.remove(prior)
+        result = {"anchor": key, "text": text, "ocr": True}
+        anchors.append(result)
+        if ext == "pdf":
+            anchors.sort(key=lambda a: int(a["anchor"].removeprefix("PDF")))
+        check(sum(len(a["text"]) for a in anchors) <= 6_000_000, "Zu viel Text im Dokument", 413)
+        todo = [n for n in obj["meta"].get("ocrPending", remaining or []) if n != page]
+        meta = update_metadata(obj["meta"], anchors, todo)
         c.run("UPDATE versions SET anchors=? WHERE object=? AND rev=?", encode(anchors), oid, obj["rev"])
-        c.run("UPDATE resources SET meta=json_set(meta,'$.searchable',1),updated=? WHERE id=?", now(), oid)
-        return {"text": text, "anchor": key}
+        c.run("UPDATE resources SET meta=?,updated=? WHERE id=?", encode(meta), now(), oid)
+        c.run("DELETE FROM knowledge_index WHERE file=? AND rev=?", oid, obj["rev"])
+        return {**result, "page": page, "rev": row["rev"], "cached": False}
 
 
 def diff(original, after, ops):
@@ -449,11 +484,16 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False):
     try:
         raw = change(row["data"], f["meta"]["ext"], opts, validated)
         result = view(raw, f)
+        if result["type"] == "pdf":
+            # Existing PDF operations keep page identity (rotation and annotation only).
+            entries = decode(row["anchors"])
+            apply_ocr(original, entries)
+            apply_ocr(result, entries)
         validate(row["data"], raw, f["meta"]["ext"], original, result, ops)
         changes = diff(original, result, ops)
     except HTTPException:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 - contain third-party parser errors without exposing user data
         raise HTTPException(422, "Änderung konnte nicht sicher angewendet werden") from None
     check(changes or original != result, "Keine inhaltliche Änderung erkannt", 422)
     return raw, result, changes
@@ -548,6 +588,9 @@ def commit(oid: str, body: dict, p: User):
                 draft["id"],
             )
         note = ", ".join(dict.fromkeys(op["target"] for op in ops))
+        if result["type"] == "pdf":
+            current_page_data = c.one("SELECT anchors FROM versions WHERE object=? AND rev=?", oid, base)
+            apply_ocr(result, decode(current_page_data["anchors"]))
         out = store(
             c,
             user,
@@ -566,7 +609,10 @@ def commit(oid: str, body: dict, p: User):
 async def ai_draft(p, ref, text, guard):
     try:
         clean = re.sub(
-            r"^" + chr(96) * 3 + r"(?:json)?\s*|\s*" + chr(96) * 3 + r"$", "", text.strip(), flags=re.I
+            r"^" + chr(96) * 3 + r"(?:json)?\s*|\s*" + chr(96) * 3 + r"$",
+            "",
+            text.strip(),
+            flags=re.IGNORECASE,
         )
         decoded = json.loads(clean)
         check(

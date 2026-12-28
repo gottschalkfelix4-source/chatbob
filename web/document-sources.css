@@ -1,0 +1,33 @@
+.documentSources,
+.documentLocations {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+}
+.documentSources details {
+  max-width: 100%;
+}
+.documentSources summary {
+  font-size: 13px;
+  padding: 5px 3px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.documentSources button {
+  max-width: 100%;
+}
+.documentSources button svg {
+  flex: none;
+}
+.documentSources button:hover,
+.documentSources button:focus-visible {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.documentLocations input {
+  flex: 1 0 100%;
+  max-width: 100%;
+  font-size: 13px;
+}

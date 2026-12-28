@@ -14,7 +14,7 @@ from server.policy import grant, resource
 from .gateway import gateway
 from .helpers import PASS, account, ok, provider, start
 from .test_chat import finish, question
-from .test_chat import stream as stream
+from .test_chat import stream as stream  # noqa: PLC0414 - re-export the shared pytest fixture
 
 
 def url(gw):
@@ -304,7 +304,7 @@ def test_T25_unauthorized_busy_timeout_and_malicious_echo(caplog):
             co, mid = provider(
                 a, url(gw) + "/" + exact, name=exact, exact=exact, key=test_key, idle=1, timeout=2
             )
-            result, msg = chat(a, mid)
+            _result, msg = chat(a, mid)
             assert msg["state"] in ("failed", "interrupted") and warning in msg["meta"]["error"]
             assert "synthetic-private-diagnostic" not in str(msg) and test_key not in str(msg)
             events = a.get("/api/messages/" + msg["id"] + "/events").text

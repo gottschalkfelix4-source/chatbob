@@ -12,10 +12,12 @@ from .model_catalog import (
     LEVELS,
     cache_catalog,
     cached_report,
+    documented_caps,
     effort_profile,
     enabled_params,
     inherit_connection,
     manual_on_save,
+    output_profile,
     preset,
     refresh,
 )
@@ -192,7 +194,9 @@ def get_model(c, p, mid, local=False):
     )
     check(not local or not external(conn), "Nur lokal · dieses Modell darf Daten weiterleiten")
     # Use the same non-persistent profile in the picker and in send/plan validation.
-    return {**m, "meta": {**cfg, **effort_profile(cfg, conn["meta"])}}, conn
+    profile = {**cfg, **effort_profile(cfg, conn["meta"]), **output_profile(cfg, conn["meta"])}
+    profile["documentedCaps"] = documented_caps(cfg, conn["meta"])
+    return {**m, "meta": profile}, conn
 
 
 def guard_for(p, conn, feature=None, mid=None, service=None, extra=None):
@@ -313,7 +317,16 @@ def connections(p: User):
                     "external": external(co),
                     "effective": {k: route(cfg, k) for k in ("models", "chat")},
                     "models": [
-                        m for m in listing(c, p, "model", "manage") if m["meta"]["connection"] == co["id"]
+                        {
+                            **m,
+                            "meta": {
+                                **m["meta"],
+                                **output_profile(m["meta"], cfg),
+                                "documentedCaps": documented_caps(m["meta"], cfg),
+                            },
+                        }
+                        for m in listing(c, p, "model", "manage")
+                        if m["meta"]["connection"] == co["id"]
                     ],
                 }
             )
@@ -490,9 +503,6 @@ def save_model(mid: str, body: Model, p: User):
             else {}
         )
         trusted = cached_report(co, cfg["exact"]) or cfg["reported"] or None
-        cfg["defaultOutput"] = (
-            previous.get("defaultOutput") or previous.get("output") or min(1024, cfg["output"])
-        )
         manual = manual_on_save(body, previous, preset(c, co))
         check("input" not in manual or cfg["input"] is not None, "Manuelle Eingabegrenze fehlt", 422)
         refresh(cfg, trusted, manual)

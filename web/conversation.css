@@ -279,7 +279,7 @@ body {
   align-items: stretch;
   gap: 1px;
   margin: 0;
-  animation: openThread 0.3s ease-out;
+  animation: showSuggestions 0.3s ease-out;
 }
 .chat .starters button {
   font-weight: 420;
@@ -619,6 +619,14 @@ body {
 }
 .transfer button {
   border-radius: 25px;
+}
+@keyframes showSuggestions {
+  from {
+    transform: translateY(7px);
+  }
+  to {
+    transform: none;
+  }
 }
 @keyframes openThread {
   from {

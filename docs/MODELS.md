@@ -29,9 +29,17 @@ Der Server verknüpft Meldungen ausschließlich über die Verbindungs-ID und die
 
 ## Eingabe, Ausgabe und Kontext
 
+**Ergänzende Herstellerangaben.** Für die vier dokumentierten Chat-IDs an der öffentlichen AI-Router-Route ergänzt Chatbob fehlende Informationen aus der [Modellübersicht](https://airouter.ch/docs.html). Die Verwaltung kennzeichnet sie mit **Dokumentiert · AI Router**. Der Status unterscheidet sich von **Getestet** und **Gemeldet**. Manuelle Korrekturen, abweichende Routen und explizite Gegenangaben haben Vorrang. Ein ausgewähltes Foto kann bei dokumentierter Bildeingabe direkt mit der Nachricht übermittelt werden. Separate OCR-Dienste und Videoanalysen behalten ihre eigenen Freigabeanforderungen.
+
 **Eingabe** begrenzt die übermittelten Daten. **Ausgabe** begrenzt die maximal anforderbare Antwort. **Kontext** bezeichnet eine gemeinsame Obergrenze für Eingabe und Antwort, sofern der Anbieter sie ausdrücklich meldet. Bei getrennten Grenzen bleibt das gemeldete Kontextfenster unbekannt. Die Anwendung verwaltet für die interne Budgetrechnung zusätzlich eine technische Obergrenze. Jede Einzelgrenze wird separat geprüft.
 
-Beim Import erhöht eine große Anbietergrenze das Standardbudget einer Antwort nicht automatisch. Ein niedrigerer Anbieterwert oder eine engere Laufzeitgrenze bleibt bindend. Reicht das Budget für Kontext und geplante Ausgabe nicht aus, weist die Planung die Anfrage vor dem Versand zurück.
+Ohne eigene Vorgabe verwendet Chatbob das kleinste wirksame Ausgabelimit von Profil und Anbieter. Es begrenzt die Ausgabe zusätzlich auf den freien Kontext nach Eingabe und reserviertem Platz für Bilder oder Webquellen. Kontingente und Kostenobergrenzen bleiben bindend. Beim Modellvergleich teilen sich die Antworten das noch verfügbare Budget. Nur der tatsächliche Verbrauch wird abgerechnet, sofern der Dienst ihn meldet. Bei fehlender Messung ist die Anzeige eine Schätzung.
+
+Bis 0.1.1 konnte ein alter Startwert von 1.024 oder 2.048 Tokens im importierten Profil verbleiben. Seit 0.1.2 wird die wirksame Grenze beim Lesen berechnet. Eine erneute Einrichtung der Verbindung ist dafür nicht erforderlich. Ein absichtlich gesetztes Limit bleibt erhalten. Wenn das für einen einzelnen Auftrag angeforderte Limit den freien Kontext oder das zulässige Budget überschreitet, zeigt die Planung den Grund vor dem Senden.
+
+Die vier oben aufgelisteten Chatmodelle am offiziellen [AI-Router-Endpunkt](https://airouter.ch/docs.html) verwenden ergänzend das dokumentierte gemeinsame Kontextfenster, wenn der Katalog nur Eingabe und Ausgabe getrennt angibt. Ein ausdrücklich gemeldetes Kontextfenster geht vor. Die maximal mögliche Ausgabe ist keine Zusage für die Länge einer Antwort. Bei Denkmodellen kann sie auch unsichtbare Denktokens enthalten.
+
+Wenn der Anbieter das Ende wegen eines Limits meldet, bleibt der empfangene Text stehen. **Weiterschreiben** löst genau eine neue Anfrage für diesen Zweig aus. Die Schaltfläche verwendet das ausgewählte Modell und sendet keinen parallel geschriebenen Entwurf. Bei ausgeschöpftem Kontext oder Kontingent helfen ein kürzerer Verlauf, ein anderes freigegebenes Modell oder das nächste Budgetfenster. Eine längere Antwort kann außerdem an der Gesamtzeit der Verbindung scheitern. Die Fehlermeldung unterscheidet Verbindungsaufbau, Lesepause und Gesamtlaufzeit.
 
 Parameter mit administrativen Standardwerten lassen sich innerhalb der erlaubten Optionen pro Gruppe, Konto und Auftrag festlegen. Wenn das Modell einzelne Stufen für den Denkaufwand meldet, sind diese auch ohne Profilvorgabe pro Auftrag auswählbar. Ohne Auswahl und ohne Profilvorgabe bleibt der Parameter ungesetzt. Die Bezeichnung eines Modells allein aktiviert keinen Regler.
 

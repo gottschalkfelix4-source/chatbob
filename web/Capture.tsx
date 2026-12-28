@@ -6,7 +6,7 @@ import {
   Paperclip,
   Square,
 } from "lucide-react";
-import { size, t, type Model, type Obj } from "./api";
+import { acceptsImages, size, t, type Obj } from "./api";
 import { useHub } from "./state";
 import { Field, Issue, Modal } from "./ui";
 import "./capture.css";
@@ -47,11 +47,6 @@ function release(media: MediaStream | null) {
     track.onunmute = null;
     track.stop();
   }
-}
-function supports(m: Model) {
-  return (
-    m.protocol === "chat" && ["tested", "manual"].includes(m.caps.vision?.state)
-  );
 }
 function message(e: unknown) {
   switch ((e as Error).name) {
@@ -113,7 +108,7 @@ export default function Capture({
     h.can("upload") && h.can("chat") && initial.current === context;
   const models = h.catalog.models.filter((m) => h.models.includes(m.id));
   const compatible = h.catalog.models.filter(
-    (m) => supports(m) && !(h.local && m.external),
+    (m) => acceptsImages(m) && !(h.local && m.external),
   );
   const eligible =
     allowed &&

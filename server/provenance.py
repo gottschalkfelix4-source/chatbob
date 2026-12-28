@@ -50,7 +50,7 @@ def account_only(meta):
     )
 
 
-def source(kind, oid, *, copied=False, history=False, personal=False):
+def source(kind, oid, *, copied=False, history=False, personal=False, anchor=None):
     check(kind in ACTIONS and isinstance(oid, str) and oid, "Ungültiger Quellenbezug", 409)
     ref = {"id": oid, "kind": kind, "action": ACTIONS[kind]}
     if copied:
@@ -61,13 +61,16 @@ def source(kind, oid, *, copied=False, history=False, personal=False):
         ref["feature"] = "knowledge"
     if history:
         ref["history"] = True
+        if anchor:
+            check(isinstance(anchor, str) and len(anchor) <= 128, "Ungültiger Verlaufsbezug", 409)
+            ref["anchor"] = anchor
     if personal:
         ref["personal"] = True
     return ref
 
 
 def key(ref):
-    return tuple(ref.get(k) for k in ("id", "kind", "copied", "history", "personal"))
+    return tuple(ref.get(k) for k in ("id", "kind", "copied", "history", "personal", "anchor"))
 
 
 def references(meta):
@@ -77,7 +80,7 @@ def references(meta):
     for item in meta.get("context", ()):
         kind = item.get("kind")
         if kind == "history":
-            yield source("chat", item.get("id"), history=True)
+            yield source("chat", item.get("id"), history=True, anchor=item.get("anchor"))
         elif kind in {"file", "assistant", "project", "collection"}:
             yield source(kind, item.get("id"))
     for item in meta.get("inherited", ()):
@@ -85,7 +88,14 @@ def references(meta):
         copied, personal = bool(item.get("copied")), bool(item.get("personal"))
         # Older chat references were produced exclusively by personal history search.
         history = bool(item.get("history")) or (kind == "chat" and not copied and not personal)
-        yield source(kind, item.get("id"), copied=copied, history=history, personal=personal)
+        yield source(
+            kind,
+            item.get("id"),
+            copied=copied,
+            history=history,
+            personal=personal,
+            anchor=item.get("anchor"),
+        )
 
 
 def verify(c, p, ref, *, exporting=False):

@@ -19,6 +19,7 @@ import {
   PaintBucket,
   Pin,
   PinOff,
+  SlidersHorizontal,
 } from "lucide-react";
 import { t, lang, type Obj } from "./api";
 import { Icon, Drop, Field, Modal, Find } from "./ui";
@@ -236,8 +237,34 @@ export function Grid({
     col(i + 1 + left),
   );
   const [freezeCol, freezeRow] = coord(sheet.freeze || "A1");
+  const [tools, showTools] = useState(false);
+  const [space, measure] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      measure({ width: el.clientWidth, height: el.clientHeight });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  // Keep the active cell reachable even when a frozen pane would occupy
+  // the entire window after zooming or opening a software keyboard.
+  const pinnedRows = Math.max(
+    0,
+    Math.min(freezeRow - 1, Math.floor(space.height / height) - 3),
+  );
+  const pinnedCols = Math.max(
+    0,
+    Math.min(freezeCol - 1 - left, Math.floor((space.width - 42) / width) - 1),
+  );
+  useEffect(() => {
+    const el = wrap.current?.querySelector(".cursor");
+    if (el && !drag.current && space.height)
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [space.height, space.width, pinnedRows, pinnedCols, height, width]);
   return (
-    <div className="workGrid">
+    <div className={"workGrid" + (tools ? " toolsShown" : "")}>
       <div className="formatBar">
         {editable && !csv && (
           <>
@@ -387,6 +414,14 @@ export function Grid({
         />
       )}
       <div className="formulaBar">
+        <Icon
+          className="compactSheetTools"
+          label={t("Tabellenwerkzeuge", "Spreadsheet tools")}
+          aria-expanded={tools}
+          onClick={() => showTools(!tools)}
+        >
+          <SlidersHorizontal />
+        </Icon>
         <input
           aria-label={t("Zelladresse", "Cell address")}
           value={address}
@@ -426,7 +461,14 @@ export function Grid({
             : t("Formel nicht berechnet", "Formula not evaluated")}
         </small>
       )}
-      <div className="gridScroll scroll" ref={wrap}>
+      <div
+        className="gridScroll scroll"
+        ref={wrap}
+        style={{
+          scrollPaddingTop: (1 + pinnedRows) * height,
+          scrollPaddingLeft: 42 + pinnedCols * width,
+        }}
+      >
         <table
           className="cells"
           role="grid"
@@ -460,12 +502,12 @@ export function Grid({
                       i + 1 + left >= a &&
                       i + 1 + left <= c;
                   const fixed: React.CSSProperties = {};
-                  if (ri + 1 < freezeRow) {
+                  if (ri < pinnedRows) {
                     fixed.position = "sticky";
                     fixed.top = (ri + 1) * height;
                     fixed.zIndex = 3;
                   }
-                  if (i + 1 + left < freezeCol) {
+                  if (i < pinnedCols) {
                     fixed.position = "sticky";
                     fixed.left = 42 + i * width;
                     fixed.zIndex = fixed.top ? 5 : 2;

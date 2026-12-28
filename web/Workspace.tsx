@@ -592,7 +592,9 @@ export function Workspace({
     const prev = docs.find((f) => f.id === file.id);
     if (
       prev &&
-      (file.rev !== prev.rev || file.proposal !== prev.proposal) &&
+      (file.rev !== prev.rev ||
+        file.proposal !== prev.proposal ||
+        !!file.source !== !!prev.source) &&
       !mayClose(file.id)
     )
       return;

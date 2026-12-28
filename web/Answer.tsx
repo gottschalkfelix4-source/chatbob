@@ -37,26 +37,22 @@ import { Icon, KindIcon, Issue, Action, Drop } from "./ui";
 import { useHub, descend } from "./state";
 import { newTurn, useStreamText } from "./streamMotion";
 import { ResearchActivity } from "./Research";
+import DocumentSources from "./DocumentSources";
 import { call, del } from "./api";
 
 export async function copy(text: string) {
   await navigator.clipboard.writeText(text);
   good(t("Kopiert", "Copied"));
 }
-const Simple = lazy(() =>
+const Render = lazy(() =>
   import("./Rich").then((m) => ({ default: m.Render })),
 );
-const Advanced = lazy(() => import("./AdvancedText"));
 export const Rich = memo(function Rich(props: {
   text: string;
   cite?: (i: number) => void;
+  streaming?: boolean;
+  outline?: boolean;
 }) {
-  const Render =
-    props.text.includes("$") ||
-    props.text.includes(String.fromCharCode(96).repeat(3)) ||
-    props.text.includes("~~~")
-      ? Advanced
-      : Simple;
   return (
     <Suspense
       fallback={
@@ -101,17 +97,52 @@ export function FileTag({
     </div>
   );
 }
+function OutputNotice({ m, resume }: { m: Msg; resume?: () => void }) {
+  const { meta } = m;
+  const clipped =
+    meta.outputLimited ||
+    ["length", "max_tokens", "max_output_tokens", "MAX_TOKENS"].includes(
+      meta.finish,
+    );
+  if (!clipped || !m.text.trim() || meta.edit || m.state !== "interrupted")
+    return meta.error ? <Issue error={meta.error} /> : null;
+  const reason = meta.origin?.origin?.max_tokens;
+  const limit = meta.origin?.settings?.max_tokens;
+  return (
+    <div className="outputNotice">
+      <span role="status">
+        {reason === "quota"
+          ? t("Verfügbares Kontingent erreicht", "Available quota reached")
+          : reason === "context"
+            ? t("Kontextfenster ausgeschöpft", "Context window full")
+            : t("Ausgabelimit erreicht", "Output limit reached")}
+        {Number.isInteger(limit) &&
+          " · " +
+            limit.toLocaleString(document.documentElement.lang || "de") +
+            " Tokens"}
+      </span>
+      {resume && (
+        <button type="button" className="quiet" onClick={resume}>
+          <ArrowUpRight aria-hidden="true" />
+          {t("Weiterschreiben", "Continue writing")}
+        </button>
+      )}
+    </div>
+  );
+}
 export function Answer({
   m,
   redo,
   edit,
   stop,
+  resume,
   comparison = false,
 }: {
   m: Msg;
   redo: (m: Msg, mid?: string, exclude?: string[]) => void;
   edit: (m: Msg) => void;
   stop: (id: string) => void;
+  resume?: () => void;
   comparison?: boolean;
 }) {
   const h = useHub(),
@@ -305,9 +336,17 @@ export function Answer({
             {t("Änderungen prüfen", "Review changes")}
           </button>
         </div>
+      ) : meta.edit ? (
+        busy ? (
+          <small>
+            {t("Erstelle Änderungsvorschlag …", "Preparing suggested edits…")}
+          </small>
+        ) : null
       ) : (
         <Rich
           text={text}
+          streaming={revealing}
+          outline
           cite={
             meta.sources?.length
               ? (index) => {
@@ -318,7 +357,10 @@ export function Answer({
           }
         />
       )}
-      {meta.error && <Issue error={meta.error} />}
+      <OutputNotice
+        m={m}
+        resume={act && own && !revealing ? resume : undefined}
+      />
       {meta.heard !== undefined && (
         <small>
           {t(
@@ -334,16 +376,12 @@ export function Answer({
       )}
       {files.length > 0 && (
         <div className="sources">
-          {files.map((x: Obj) => (
-            <button
-              key={x.id}
-              onClick={() =>
-                h.show({ ...x, anchor: x.anchor || x.sources?.[0] } as Ref)
-              }
-            >
-              <KindIcon ext={x.name.split(".").at(-1)} />
-              {x.name} · v{x.rev} {x.anchor || ""} <ArrowUpRight />
-            </button>
+          {files.map((x: Obj, i: number) => (
+            <DocumentSources
+              key={x.id + "-" + x.rev + "-" + i}
+              file={x}
+              text={m.text}
+            />
           ))}
         </div>
       )}

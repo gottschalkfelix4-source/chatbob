@@ -626,6 +626,17 @@ function ModelForm({
             </small>
           </div>
         )}
+        {d.effectiveLimits && (
+          <small>
+            {t("Wirksame Grenzen", "Effective limits")} · {limitsLabel(d)}
+          </small>
+        )}
+        {Object.keys(d.documentedLimits || {}).length > 0 && (
+          <small>
+            {t("Laut AI-Router-Dokumentation", "AI Router documentation")} ·{" "}
+            {limitsLabel(d.documentedLimits)}
+          </small>
+        )}
         <details className="expand">
           <summary>{t("Grenzen anpassen", "Adjust limits")}</summary>
           <div className="cols">
@@ -712,10 +723,20 @@ function ModelForm({
                 <Field
                   key={k}
                   label={label}
-                  hint={d.caps?.[k]?.at ? date(d.caps[k].at) : undefined}
+                  hint={
+                    d.caps?.[k]?.at
+                      ? date(d.caps[k].at)
+                      : d.documentedCaps?.[k]
+                        ? date(d.documentedCaps[k].at)
+                        : undefined
+                  }
                 >
                   <select
-                    value={d.caps?.[k]?.state || "unknown"}
+                    value={
+                      d.caps?.[k]?.state ||
+                      d.documentedCaps?.[k]?.state ||
+                      "unknown"
+                    }
                     onChange={(e) =>
                       update("caps", {
                         ...d.caps,
@@ -732,11 +753,21 @@ function ModelForm({
                       unsupported: t("Nicht unterstützt", "Unsupported"),
                       tested: t("Getestet", "Tested"),
                       reported: t("Gemeldet", "Reported"),
+                      ...(d.documentedCaps?.[k]
+                        ? {
+                            documented: t(
+                              "Dokumentiert · AI Router",
+                              "Documented · AI Router",
+                            ),
+                          }
+                        : {}),
                     }).map(([v, n]) => (
                       <option
                         key={v}
                         value={v}
-                        disabled={["tested", "reported"].includes(v)}
+                        disabled={["tested", "reported", "documented"].includes(
+                          v,
+                        )}
                       >
                         {n}
                       </option>
@@ -815,9 +846,14 @@ function ModelForm({
   );
 }
 
-function limitsLabel(m: Obj) {
+function limitsLabel(profile: Obj) {
+  const m = profile.effectiveLimits || profile;
+  const showContext =
+    !profile.separateLimits ||
+    profile.documentedLimits?.context ||
+    profile.runtime;
   return [
-    m.context && !m.separateLimits
+    m.context && showContext
       ? t("Kontext ", "Context ") + m.context.toLocaleString(lang)
       : "",
     m.input ? t("Eingabe ", "Input ") + m.input.toLocaleString(lang) : "",

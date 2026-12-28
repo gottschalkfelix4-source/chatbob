@@ -19,7 +19,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
-from .db import Conn, db, decode, digest, encode, folder, now
+from .db import SCHEMA_VERSION, Conn, db, decode, digest, encode, folder, now
 
 DB = "chatbob.sqlite"
 VAULT = "vault.key"
@@ -142,9 +142,13 @@ def require_admin(c):
 
 
 def check_db(c, vault_key: bytes | None = None):
-    must(
-        c.execute("PRAGMA user_version").fetchone()[0] == 1, "Schema passt nicht zu dieser Programmversion."
-    )
+    schema = c.execute("PRAGMA user_version").fetchone()[0]
+    must(schema in (1, SCHEMA_VERSION), "Schema passt nicht zu dieser Programmversion.")
+    if schema >= 2:
+        must(
+            c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_flags'").fetchone(),
+            "Datenschutzstatus der Erinnerungen fehlt.",
+        )
     must(c.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite-Integritätsfehler.")
     must(not c.execute("PRAGMA foreign_key_check").fetchone(), "Fehlerhafte Datenverknüpfungen.")
     require_admin(c)
@@ -216,9 +220,11 @@ def scrub(c):
     c.execute("DELETE FROM grants WHERE expires<=?", (stamp,))
     retire_memories(c, "expires<=?", stamp)
     # A pending offer is never an instruction to save information after a restore.
-    c.execute(
-        "UPDATE messages SET meta=json_remove(meta,'$.memoryOffer') WHERE json_extract(meta,'$.memoryOffer') IS NOT NULL"
-    )
+    c.execute("""
+        UPDATE messages SET meta=json_set(json_remove(meta,'$.memoryOffer','$.memoryOfferBase'),
+            '$.noHistory',1,'$.accountOnly',1)
+        WHERE json_extract(meta,'$.memoryOffer') IS NOT NULL
+    """)
     c.execute(
         "DELETE FROM notifications WHERE source IS NOT NULL AND source NOT IN (SELECT id FROM resources)"
     )
@@ -227,6 +233,10 @@ def scrub(c):
     c.execute("UPDATE messages SET state='interrupted',seq=seq+1 WHERE state IN ('waiting','running')")
     c.execute("UPDATE runs SET state='unknown' WHERE state='running'")
     c.execute("DELETE FROM settings WHERE key LIKE 'ops.%'")
+    # Triggers on messages and resources may have updated membership during cleanup.
+    # Leave this derived index empty until the next regular startup.
+    if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='history_index'").fetchone():
+        c.execute("DELETE FROM history_index")
 
 
 def standalone(c):
@@ -256,6 +266,8 @@ def snapshot(source: Path, output_db: Path, policy=False) -> int:
             copy.execute("""
                 UPDATE messages SET text='',meta=json_object(
                   'omitFromContext', json_extract(meta,'$.omitFromContext'),
+                  'noHistory', json_extract(meta,'$.noHistory'),
+                  'accountOnly', json_extract(meta,'$.accountOnly'),
                   'memoryRef', coalesce(json_extract(meta,'$.memorySource'),json_extract(meta,'$.memorySaved')))
             """)
             copy.execute("UPDATE notifications SET text=''")
@@ -421,13 +433,19 @@ def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
         # In this case only the newer per-message privacy flags can witness the removal.
         c.execute("""
             UPDATE messages SET meta=json_set(json_remove(meta,'$.memorySaved','$.memorySavedBase',
-                '$.memorySource'),'$.omitFromContext',1)
+                '$.memorySource','$.memoryOffer','$.memoryOfferBase'),
+                '$.omitFromContext',1,'$.accountOnly',1,'$.noHistory',1)
             WHERE EXISTS (SELECT 1 FROM fresh.messages m WHERE m.id=messages.id AND (
                 json_extract(m.meta,'$.omitFromContext')=1 OR (
                 json_extract(m.meta,'$.memoryRef') IS NOT NULL AND
                 json_extract(m.meta,'$.memoryRef') IS NOT coalesce(
                   json_extract(messages.meta,'$.memorySource'),json_extract(messages.meta,'$.memorySaved')))))
         """)
+        for marker in ("accountOnly", "noHistory"):
+            c.execute(f"""
+                UPDATE messages SET meta=json_set(meta,'$.{marker}',1)
+                WHERE id IN (SELECT id FROM fresh.messages WHERE json_extract(meta,'$.{marker}')=1)
+            """)
         retire_memories(
             c,
             """
@@ -436,6 +454,17 @@ def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
               AND m.text=text_digest(memories.text))
         """,
         )
+        # A pause does not change content or its revision. Keep the newer decision
+        # for matching entries, with the strongest local-only restriction.
+        if c.execute(
+            "SELECT 1 FROM fresh.sqlite_schema WHERE type='table' AND name='memory_flags'"
+        ).fetchone():
+            c.execute("""
+                UPDATE memory_flags SET (paused,local,automatic)=(
+                    SELECT f.paused,max(f.local,memory_flags.local),f.automatic
+                    FROM fresh.memory_flags f WHERE f.memory=memory_flags.memory)
+                WHERE memory IN (SELECT memory FROM fresh.memory_flags)
+            """)
         c.execute("""
             DELETE FROM notifications WHERE id NOT IN (SELECT id FROM fresh.notifications)
         """)
@@ -539,12 +568,18 @@ def _restore(path, passphrase, target, *, policy, vault, vault_passphrase, rehea
             snapshot(live, authority, policy=True)
         with closing(readonly(authority)) as current:
             check_db(current, key)
+            authority_schema = current.execute("PRAGMA user_version").fetchone()[0]
             latest = setting(current, "snapshot.at")
             workspace_id = setting(current, "vault_check")
         with closing(staging(new_db)) as c:
             check_db(c, key)
-            # The first schema has gained optional tables. Apply only our bundled, idempotent DDL.
+            must(
+                c.execute("PRAGMA user_version").fetchone()[0] <= authority_schema,
+                "Der Rechtestand verwendet ein älteres Schema als die Datensicherung.",
+            )
+            # Upgrade only the isolated copy, never the source or the authenticated archive.
             c.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+            must(c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "Migration fehlt.")
             stamp = setting(c, "snapshot.at")
             must(workspace_id == setting(c, "vault_check"), "Rechtestand gehört zu einer anderen Instanz.")
             must(
@@ -601,6 +636,7 @@ def drill(path: Path, passphrase: bytes, *, policy: Path, vault: Path, vault_pas
                 "task_outbox",
                 "media_jobs",
                 "knowledge_index",
+                "history_index",
             ):
                 must(
                     not recovered.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone(),

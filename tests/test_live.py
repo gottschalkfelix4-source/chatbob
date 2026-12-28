@@ -55,7 +55,7 @@ def test_live_office():
     from .test_documents import change, upload
 
     with start() as a:
-        co, m = live_client(a)
+        _co, m = live_client(a)
         f = upload(a, "Kosten.xlsx")
         q = question(
             m,
@@ -170,7 +170,7 @@ def test_live_preset_de():
 
 def test_live_services():
     with start() as a:
-        co, m = live_client(a)
+        co, _m = live_client(a)
         for k, model in [
             ("embedding", "Qwen3-Embedding"),
             ("rerank", "Qwen3-Reranker"),

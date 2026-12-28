@@ -26,6 +26,24 @@ AI_ROUTER_ALIASES = {
     "DeepSeek-V4.1-Flash": {"medium": "high", "xhigh": "high"},
     "Muse-Glimmer-1.5-30B": {"none": "low", "max": "xhigh"},
 }
+AI_ROUTER_CONTEXT = {
+    "Qwen3.8": 262144,
+    "Qwen4-35B-A3B": 262144,
+    "DeepSeek-V4.1-Flash": 1048576,
+    "Muse-Glimmer-1.5-30B": 1048576,
+}
+AI_ROUTER_OUTPUT = 65536
+AI_ROUTER_CHECKED = 1798416000000  # 2026-12-28 UTC, https://airouter.ch/docs.html
+
+
+def airouter_chat(connection):
+    from .network import route
+
+    return (
+        connection["protocol"] == "chat"
+        and not connection.get("internal")
+        and route(connection, "chat") == PRESET_URL + "/chat/completions"
+    )
 
 
 def effort_profile(cfg, connection):
@@ -42,18 +60,35 @@ def effort_profile(cfg, connection):
     if levels:
         return {"effort": levels, "effortSource": "catalog"}
     profile = AI_ROUTER_EFFORT.get(cfg["exact"])
-    if profile and connection["protocol"] == "chat" and not connection.get("internal"):
-        from .network import route
-
-        if route(connection, "chat") == PRESET_URL + "/chat/completions":
-            levels, default = profile
-            return {
-                "effort": list(levels),
-                "effortDefault": default,
-                "effortSource": "airouter-docs",
-                "effortAliases": {"minimal": "low", **AI_ROUTER_ALIASES[cfg["exact"]]},
-            }
+    if profile and airouter_chat(connection):
+        levels, default = profile
+        return {
+            "effort": list(levels),
+            "effortDefault": default,
+            "effortSource": "airouter-docs",
+            "effortAliases": {"minimal": "low", **AI_ROUTER_ALIASES[cfg["exact"]]},
+        }
     return {"effort": []}
+
+
+def documented_caps(cfg, connection):
+    """Endpoint-specific fallbacks, distinct from discovery and local test results."""
+    if cfg["exact"] not in AI_ROUTER_CONTEXT or not airouter_chat(connection):
+        return {}
+    supported = ["text", "stream", "vision", "tools", "reasoning", "structured"]
+    if cfg["exact"] == "Muse-Glimmer-1.5-30B":
+        supported.append("video")
+    raw = cfg.get("reported") or {}
+    caps = raw.get("caps") or {}
+    params = raw.get("params") or []
+    param_for = {"tools": "tools", "reasoning": "reasoning_effort", "structured": "response_format"}
+    return {
+        k: {"state": "documented", "at": AI_ROUTER_CHECKED, "source": "airouter-docs"}
+        for k in supported
+        if k not in cfg.get("caps", {})
+        and k not in caps
+        and not (k in param_for and params and param_for[k] not in params)
+    }
 
 
 def positive(value):
@@ -64,13 +99,44 @@ def smallest(*values):
     return min((v for v in values if positive(v)), default=None)
 
 
-def effective_limits(cfg):
+def effective_limits(cfg, connection=None):
     raw = cfg.get("reported") or {}
+    context = cfg.get("context")
+    output = cfg.get("output")
+    # This endpoint reports separate ceilings. Its documented combined window
+    # is also binding for long input. A newer explicit report takes precedence.
+    if connection and cfg.get("exact") in AI_ROUTER_CONTEXT and airouter_chat(connection):
+        manual = cfg.get("manualLimits")
+        # A partial model list must not reactivate synthetic startup values.
+        # Legacy profiles lacking ownership information remain conservative.
+        if not positive(raw.get("context")):
+            window = AI_ROUTER_CONTEXT[cfg["exact"]]
+            if manual is not None and "context" not in manual:
+                context = window
+            else:
+                context = smallest(context, window)
+        if not positive(raw.get("output")) and manual is not None and "output" not in manual:
+            output = AI_ROUTER_OUTPUT
     return {
-        "context": smallest(cfg.get("context"), cfg.get("runtime"), raw.get("context")),
+        "context": smallest(context, cfg.get("runtime"), raw.get("context")),
         "input": smallest(cfg.get("input"), raw.get("input")),
-        "output": smallest(cfg.get("output"), raw.get("output")),
+        "output": smallest(output, raw.get("output")),
     }
+
+
+def output_profile(cfg, connection):
+    # Before 0.1.2 defaultOutput could retain the 1024/2048 bootstrap value
+    # indefinitely. It was never an editable preference. Derive it on read so
+    # existing installations don't need a provider refresh or database rewrite.
+    limits = effective_limits(cfg, connection)
+    documented = {}
+    if cfg.get("exact") in AI_ROUTER_CONTEXT and airouter_chat(connection):
+        raw = cfg.get("reported") or {}
+        if not positive(raw.get("context")):
+            documented["context"] = AI_ROUTER_CONTEXT[cfg["exact"]]
+        if not positive(raw.get("output")):
+            documented["output"] = AI_ROUTER_OUTPUT
+    return {"effectiveLimits": limits, "defaultOutput": limits["output"], "documentedLimits": documented}
 
 
 def enabled_params(cfg):
@@ -138,7 +204,6 @@ def manual_on_save(body, old, starter):
 def refresh(cfg, report, manual):
     """Keep author-set values and separately enforce all lower provider/runtime ceilings."""
     previous = cfg.get("reported") or {}
-    previous_output = cfg.get("defaultOutput") or cfg.get("output") or 1024
     cfg["manualLimits"] = [k for k in LIMITS if k in manual]
     cfg.setdefault("input", None)
     cfg["reported"] = report or {}
@@ -162,8 +227,7 @@ def refresh(cfg, report, manual):
         elif previous.get("context") or previous.get("input"):
             cfg["context"] = DEFAULTS["context"]
     cfg["effectiveLimits"] = effective_limits(cfg)
-    max_output = cfg["effectiveLimits"]["output"]
-    cfg["defaultOutput"] = min(max_output, cfg["output"] if "output" in manual else previous_output)
+    cfg["defaultOutput"] = cfg["effectiveLimits"]["output"]
     cfg["effort"] = [v for v in report.get("effort", []) if v in LEVELS]
     # Only the report itself can grant the "reported" state. A tested or manual
     # state survives later discovery and stays distinguishable from a negative report.

@@ -12,9 +12,9 @@ from .auth import User
 from .context import parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
 from .policy import allowed, current, dependencies, make, require
-from .protocols import stream_response
+from .protocols import LIMIT_REASONS, stream_response
 from .providers import external, get_model, secret
-from .quotas import cost, estimate, record, reserve
+from .quotas import cost, estimate, fit_chat_outputs, record, reserve
 
 router = APIRouter(prefix="/api")
 workers: dict[str, asyncio.Task] = {}
@@ -102,26 +102,31 @@ def planning(c, p, body):
 
         ctx["search"] = prepare_search(c, p, ctx, body)
         need_consent = True
+    candidates = []
     for mid in body.models:
         m, co = get_model(c, p, mid, ctx["local"])
         cfg = m["meta"]
         if body.vision:
             check(
-                cfg["caps"].get("vision", {}).get("state") in ("tested", "manual", "reported")
+                (cfg["caps"].get("vision") or cfg.get("documentedCaps", {}).get("vision", {})).get("state")
+                in ("tested", "manual", "reported", "documented")
                 and co["meta"]["protocol"] == "chat",
                 "Bildfähiges Chat-Modell erforderlich",
                 422,
             )
-        settings, origin, n = parameters(p, m, body, ctx["messages"])
-        n += (6000 if search else 0) + (2000 * len(ctx["files"]) if body.vision else 0)
-        limits = cfg.get("effectiveLimits") or cfg
-        check(
-            (not limits.get("input") or n <= limits["input"])
-            and n + settings["max_tokens"] <= min(limits["context"], cfg["runtime"] or cfg["context"]),
-            "Kontext zu klein für Quellen oder Bilddaten",
-            413,
+        overhead = (6000 if search else 0) + (2000 * len(ctx["files"]) if body.vision else 0)
+        settings, origin, n = parameters(
+            p, m, body, ctx["messages"], extra_input=overhead, connection=co["meta"]
         )
         counts = {"messages": 1, "input": n, "output": settings["max_tokens"]}
+        candidates.append((m, co, counts, settings, origin))
+    if body.output is None:
+        fit_chat_outputs(c, p, ((m, co, counts) for m, co, counts, _, _ in candidates))
+    for m, co, counts, settings, origin in candidates:
+        mid, cfg = m["id"], m["meta"]
+        if counts["output"] < settings["max_tokens"]:
+            settings["max_tokens"] = counts["output"]
+            origin["max_tokens"] = "quota"
         counts["cost"] = cost(cfg, counts)
         reservation, warnings = reserve(c, p, counts, m, co)
         dest = {
@@ -362,7 +367,7 @@ async def generate(jid, ctx, body, dest):
         ):
             if part.usage:
                 usage.update(part.usage)
-            if part.finish:
+            if part.finish and extra.get("finish") not in LIMIT_REASONS:
                 extra["finish"] = part.finish
             if part.text:
                 text += part.text
@@ -373,6 +378,19 @@ async def generate(jid, ctx, body, dest):
                 if now() - last >= 55:
                     write_part(jid, text)
                     last = now()
+        if extra.get("finish") in LIMIT_REASONS:
+            # A reasoning model can exhaust its budget before the first
+            # visible token. Do not parse truncated JSON as an Office proposal.
+            state = "interrupted" if text.strip() else "failed"
+            extra["outputLimited"] = True
+            failure = (
+                "Ausgabelimit erreicht"
+                if text.strip()
+                else "Ausgabelimit vor dem ersten Text erreicht · Denkaufwand verringern oder Ausgabelimit erhöhen."
+            )
+            if body.edit:
+                failure = "Änderungsvorschlag unvollständig · Ausgabelimit erreicht. Das Original ist unverändert."
+            return
         check(text.strip(), "Modell hat keinen sichtbaren Text geliefert", 502)
         if extra.get("sources"):
             from .research import check_citations
@@ -383,14 +401,12 @@ async def generate(jid, ctx, body, dest):
 
             guard()
             extra["proposal"] = await ai_draft(p, ctx["files"][0], text, guard)
-        if extra.get("finish") in ("length", "max_tokens", "MAX_TOKENS"):
-            state, failure = "interrupted", "Ausgabelimit erreicht"
     except asyncio.CancelledError:
         state = "stopped"
     except HTTPException as e:
         state = "failed" if not text else "interrupted"
         failure = e.detail if e.status_code != 404 else "Dokument oder Berechtigung nicht mehr verfügbar"
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - settle the reservation and expose only a correlation ID
         state = "failed"
         code = ident()[:12]
         failure = "Auftrag fehlgeschlagen · " + code
@@ -599,10 +615,32 @@ def feedback(mid: str, body: dict, p: User):
     return {"ok": True}
 
 
+def message_frame(data, previous=None):
+    """Only append visible text while every other field stays identical."""
+    seq = data["seq"]
+    if (
+        previous is not None
+        and data["state"] == "running"
+        and previous["seq"] < seq
+        and data["text"].startswith(previous["text"])
+        and data.keys() == previous.keys()
+        and all(k in ("seq", "text") or data[k] == previous[k] for k in data)
+    ):
+        part = {
+            "id": data["id"],
+            "base": previous["seq"],
+            "seq": seq,
+            "append": data["text"][len(previous["text"]) :],
+        }
+        return f"id: {seq}\nevent: delta\ndata: {encode(part)}\n\n"
+    return f"id: {seq}\ndata: {encode(data)}\n\n"
+
+
 @router.get("/messages/{mid}/events")
-async def events(mid: str, request: Request, p: User, after: int = -1):
+async def events(mid: str, request: Request, p: User, after: int = -1, delta: bool = False):
     async def stream():
         seq = after
+        previous = None
         last = now()
         while not await request.is_disconnected():
             try:
@@ -619,9 +657,14 @@ async def events(mid: str, request: Request, p: User, after: int = -1):
             except HTTPException:
                 yield "event: revoked\ndata: {}\n\n"
                 return
-            if seq != data["seq"] or data["state"] not in ACTIVE:
+            if seq != data["seq"] or data["state"] not in ACTIVE or (delta and previous is None):
                 seq = data["seq"]
-                yield f"id: {seq}\ndata: {encode(data)}\n\n"
+                # Each connection, including a native EventSource reconnect,
+                # starts from a fresh permission-checked snapshot. A final,
+                # restricted or rewritten message is always a snapshot too.
+                yield message_frame(data, previous)
+                if delta:
+                    previous = data
                 last = now()
             if data["state"] not in ACTIVE:
                 break
@@ -630,7 +673,11 @@ async def events(mid: str, request: Request, p: User, after: int = -1):
                 last = now()
             await asyncio.sleep(0.075)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store, no-transform"},
+    )
 
 
 async def shutdown():
