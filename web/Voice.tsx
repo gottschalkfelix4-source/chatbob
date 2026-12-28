@@ -1,0 +1,1041 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  PhoneOff,
+  Pause,
+  Play,
+  Square,
+  AudioLines,
+  Maximize2,
+  Minimize2,
+  X,
+} from "lucide-react";
+import {
+  AudioGate,
+  VoiceActivity,
+  readableSpeech,
+  speechBoundary,
+} from "./audioGate";
+import { t, call, type Obj, type Msg, notify } from "./api";
+import { type Hub, useHub } from "./state";
+import { Icon, Issue, Modal } from "./ui";
+import { microphoneConstraints } from "./microphone";
+import "./voice.css";
+
+export function wav(chunks: Float32Array[], rate: number) {
+  const n = chunks.reduce((a, b) => a + b.length, 0);
+  const out = new ArrayBuffer(44 + 2 * n),
+    view = new DataView(out);
+  function str(at: number, s: string) {
+    for (let i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i));
+  }
+  str(0, "RIFF");
+  view.setUint32(4, 36 + 2 * n, true);
+  str(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, 2 * rate, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  str(36, "data");
+  view.setUint32(40, 2 * n, true);
+  let i = 44;
+  for (const block of chunks)
+    for (const sample of block) {
+      view.setInt16(i, Math.max(-1, Math.min(1, sample)) * 32767, true);
+      i += 2;
+    }
+  return new Blob([out], { type: "audio/wav" });
+}
+type Props = {
+  attachments?: { id: string; rev: number }[];
+  mode: string;
+  setMode: (s: string) => void;
+  text: string;
+  change: (s: string) => void;
+  busy: boolean;
+  answer?: Msg;
+  pending: boolean;
+  speak: (s: string) => Promise<void>;
+  stop: () => void;
+};
+type Source = { kind: "chat" | "project" | "file"; id: string; rev?: number };
+type Turn = {
+  id?: string;
+  refs: Source[];
+  sent: string;
+  heard: number;
+  done: boolean;
+  queued: number;
+  marked: boolean;
+};
+type Session = {
+  mode: string;
+  target: string;
+  speaker: boolean;
+  muted: boolean;
+  held: boolean;
+  manual: boolean;
+  preview: boolean;
+  review: boolean;
+  gate: AudioGate;
+  context?: AudioContext;
+  stream?: MediaStream;
+  node?: AudioWorkletNode;
+  vad?: VoiceActivity;
+  stt?: AbortController;
+  processing: boolean;
+  scope?: Obj;
+  pendingRefs?: Source[];
+  turn?: Turn;
+  playing?: { audio: HTMLAudioElement; chars: number };
+  echoUntil: number;
+};
+
+function turn(id?: string, refs: Source[] = []): Turn {
+  return {
+    id,
+    refs,
+    sent: "",
+    heard: 0,
+    done: false,
+    queued: 0,
+    marked: false,
+  };
+}
+
+function scope(h: Hub, props: Props, service: Obj, extra: Source[] = []) {
+  const refs = new Map<string, Source>();
+  const add = (r: Source) =>
+    refs.set(r.kind + ":" + r.id + ":" + (r.rev || ""), r);
+  for (const r of extra) add(r);
+  if (h.cid) add({ kind: "chat", id: h.cid });
+  if (h.project) add({ kind: "project", id: h.project.id });
+  for (const f of [...(h.doc ? [h.doc] : []), ...(props.attachments || [])])
+    if (f.rev) add({ kind: "file", id: f.id, rev: f.rev });
+  return {
+    consent: true,
+    local: h.local,
+    connection: service.connection,
+    connectionRev: service.rev,
+    model: service.model,
+    refs: [...refs.values()],
+  };
+}
+
+function destination(h: Hub, mode: string) {
+  const { stt, tts } = h.catalog.services;
+  const models = h.catalog.models.filter((m) => h.models.includes(m.id));
+  return JSON.stringify([
+    h.user.id,
+    h.local,
+    mode !== "read" && stt,
+    mode !== "dictate" && tts,
+    mode === "talk" &&
+      models.map((m) => [m.id, m.rev, m.connectionRev, m.target, m.external]),
+  ]);
+}
+
+function explain(e: unknown) {
+  switch ((e as Error).name) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return t(
+        "Mikrofon gesperrt. Erlaube den Zugriff in den Website-Einstellungen.",
+        "Microphone denied. Allow it in site settings.",
+      );
+    case "NotReadableError":
+      return t(
+        "Mikrofon belegt. Schließe andere Aufnahmeprogramme.",
+        "Microphone busy. Close other recording applications.",
+      );
+    case "OverconstrainedError":
+    case "NotFoundError":
+      return t(
+        "Kein passendes Mikrofon gefunden. Gerät anschließen oder Systemstandard wählen.",
+        "No matching microphone found. Connect a device or choose the system default.",
+      );
+    default:
+      return (e as Error).message;
+  }
+}
+
+export default function Voice(props: Props) {
+  const h = useHub(),
+    prefs = h.user.prefs,
+    sv = h.catalog.services;
+  const [state, status] = useState(""),
+    [error, err] = useState("");
+  const [caption, sub] = useState(""),
+    [speaking, reply] = useState(false);
+  const [muted, mute] = useState(false),
+    [speaker, sound] = useState(true),
+    [paused, pause] = useState(false),
+    [full, focus] = useState(false);
+  const [language, choose] = useState(prefs.speechLang || "auto");
+  const meter = useRef<HTMLMeterElement>(null);
+  const current = useRef<Session | null>(null);
+  const latest = useRef({ props, h, language });
+  latest.current = { props, h, language };
+
+  function valid(s: Session) {
+    return (
+      current.current === s &&
+      !document.hidden &&
+      s.target === destination(latest.current.h, s.mode)
+    );
+  }
+  function updateMeter(value: number) {
+    if (meter.current) {
+      meter.current.value = value;
+      meter.current.parentElement?.style.setProperty("--volume", String(value));
+    }
+  }
+  function resetInput(s: Session) {
+    s.held = false;
+    s.scope = undefined;
+    s.vad?.reset();
+    s.stt?.abort();
+    s.stt = undefined;
+    s.processing = false;
+    updateMeter(0);
+  }
+  function mark(s: Session) {
+    const part = s.turn;
+    if (!part?.id || part.marked || (part.done && !part.queued)) return;
+    const player = s.playing;
+    const ratio = player ? player.audio.currentTime / player.audio.duration : 0;
+    const chars =
+      part.heard +
+      (player && Number.isFinite(ratio) ? Math.floor(player.chars * ratio) : 0);
+    part.marked = true;
+    queueMicrotask(() => {
+      void call("messages/" + part.id + "/heard", "POST", {
+        characters: chars,
+      }).catch(() => {});
+    });
+  }
+  function stopAudio(s: Session) {
+    s.gate.interrupt();
+    if (s.turn) s.turn.queued = 0;
+    s.playing = undefined;
+    pause(false);
+  }
+  function interrupt(s: Session, cancel = true) {
+    const part = s.turn;
+    mark(s);
+    stopAudio(s);
+    s.turn = undefined;
+    if (cancel && part?.id && !part.done && latest.current.props.busy)
+      latest.current.props.stop();
+    if (s.stream) status("listen");
+  }
+  function destroy(cancel = true) {
+    const s = current.current;
+    current.current = null;
+    if (s) {
+      resetInput(s);
+      interrupt(s, cancel);
+      if (s.node) {
+        s.node.port.onmessage = null;
+        s.node.port.close();
+        s.node.disconnect();
+      }
+      s.stream?.getTracks().forEach((x) => {
+        x.onended = null;
+        x.stop();
+      });
+      if (s.context && s.context.state !== "closed")
+        void s.context.close().catch(() => {});
+    }
+    status("");
+    sub("");
+    err("");
+    mute(false);
+    focus(false);
+    sound(true);
+  }
+  function end() {
+    window.dispatchEvent(new Event("bob:hangup"));
+    latest.current.props.setMode("");
+  }
+  function lost(s: Session, why: string) {
+    if (current.current !== s) return;
+    end();
+    status("lost");
+    err(
+      why +
+        " " +
+        t(
+          "Du kannst im Chat weiterschreiben.",
+          "You can continue typing in the chat.",
+        ),
+    );
+  }
+  function begin(which: string, m?: Msg) {
+    if (current.current) {
+      const toggle = which === current.current.mode && which !== "read";
+      end();
+      if (toggle) return;
+      if (which !== "read") latest.current.props.setMode(which);
+    }
+    const { h } = latest.current,
+      sv = h.catalog.services;
+    const missing = which === "read" ? !sv.tts : !sv.stt;
+    const models = h.catalog.models.filter((x) => h.models.includes(x.id));
+    const external =
+      which === "read"
+        ? sv.tts?.external
+        : sv.stt?.external ||
+          (which === "talk" && models.some((x) => x.external));
+    const issue =
+      h.local && external
+        ? t(
+            "Nur lokal · Externe Sprachdienste sind gesperrt.",
+            "Local only · External speech services are blocked.",
+          )
+        : missing
+          ? t(
+              "Sprachdienst fehlt. Unter Verwaltung → Dienste einrichten.",
+              "Missing speech service. Configure in Administration → Services.",
+            )
+          : which === "talk" && !h.model
+            ? t("Wähle zuerst ein Chatmodell.", "Choose a chat model first.")
+            : "";
+    if (issue) {
+      end();
+      status("missing");
+      err(issue);
+      return;
+    }
+    if (which !== "read") choose(h.user.prefs.speechLang || "auto");
+    sub("");
+    void start(which, m);
+  }
+
+  useLayoutEffect(() => {
+    function readingEvent(e: Event) {
+      begin("read", (e as CustomEvent<Msg>).detail);
+    }
+    function off() {
+      destroy();
+    }
+    function sent(e: Event) {
+      const s = current.current;
+      if (s?.mode !== "talk" || !valid(s)) return;
+      s.turn = turn((e as CustomEvent<string>).detail, s.pendingRefs);
+      s.scope = undefined;
+      s.pendingRefs = undefined;
+      status("process");
+    }
+    function hidden() {
+      if (document.hidden) end();
+    }
+    function disconnected() {
+      if (current.current)
+        lost(
+          current.current,
+          t("Keine Netzwerkverbindung.", "No network connection."),
+        );
+    }
+    function mode(e: Event) {
+      begin((e as CustomEvent<string>).detail);
+    }
+    window.addEventListener("bob:read", readingEvent);
+    window.addEventListener("bob:hangup", off);
+    window.addEventListener("bob:voice-sent", sent);
+    window.addEventListener("bob:voice-mode", mode);
+    window.addEventListener("pagehide", end);
+    window.addEventListener("offline", disconnected);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("bob:read", readingEvent);
+      window.removeEventListener("bob:hangup", off);
+      window.removeEventListener("bob:voice-sent", sent);
+      window.removeEventListener("bob:voice-mode", mode);
+      window.removeEventListener("pagehide", end);
+      window.removeEventListener("offline", disconnected);
+      document.removeEventListener("visibilitychange", hidden);
+      destroy(false);
+    };
+  }, []);
+  useEffect(() => {
+    if (props.mode && current.current?.mode !== props.mode) begin(props.mode);
+  }, [props.mode]);
+  useLayoutEffect(() => {
+    const s = current.current;
+    if (!s) return;
+    if (!valid(s) || h.page !== "chat") {
+      end();
+      return;
+    }
+    // The compact layout can hide the entire chat without unmounting it.
+    if (document.querySelector(".chatPane[hidden]")) {
+      end();
+      return;
+    }
+    if (props.pending) focus(false);
+  });
+  useLayoutEffect(() => {
+    const s = current.current;
+    if (!s?.stream) return;
+    if (props.pending || muted || s.review) resetInput(s);
+    s.stream
+      .getAudioTracks()
+      .forEach(
+        (track) => (track.enabled = !props.pending && !muted && !s.review),
+      );
+    if (
+      !props.pending &&
+      !s.review &&
+      !s.processing &&
+      !s.turn &&
+      state === "process"
+    )
+      status("listen");
+  }, [props.pending, muted, state]);
+
+  function idle(s: Session) {
+    if (!valid(s)) return;
+    if (s.mode === "read") {
+      end();
+      return;
+    }
+    if (s.turn?.done) s.turn = undefined;
+    status(s.turn ? "process" : "listen");
+  }
+  function playText(s: Session, part: Turn, text: string) {
+    const { h, props } = latest.current,
+      svc = h.catalog.services.tts;
+    if (!s.speaker || !svc || !text || !valid(s)) return;
+    const body = {
+      ...scope(h, props, svc, part.refs),
+      text,
+      speed: Number(h.user.prefs.speed || 1),
+      voice: h.user.prefs.voice || undefined,
+    };
+    const token = s.gate.current();
+    ++part.queued;
+    void s.gate
+      .enqueue(
+        (signal) => {
+          if (!valid(s)) throw new DOMException("Aborted", "AbortError");
+          return call<Blob>("voice/tts", "POST", body, signal, true);
+        },
+        async (blob, onStop) => {
+          if (!valid(s)) return;
+          const url = URL.createObjectURL(blob),
+            audio = new Audio(url),
+            chars = Array.from(text).length;
+          try {
+            await new Promise<void>((resolve, reject) => {
+              s.playing = { audio, chars };
+              onStop(() => {
+                audio.onended = null;
+                audio.onerror = null;
+                audio.pause();
+                audio.removeAttribute("src");
+                audio.load();
+                resolve();
+              });
+              audio.onended = () => {
+                part.heard += chars;
+                resolve();
+              };
+              audio.onerror = () =>
+                reject(
+                  Error(
+                    t(
+                      "Audio kann nicht abgespielt werden.",
+                      "Audio playback failed.",
+                    ),
+                  ),
+                );
+              status("speak");
+              reply(true);
+              sub(text);
+              void audio.play().catch(reject);
+            });
+          } finally {
+            audio.onended = null;
+            audio.onerror = null;
+            URL.revokeObjectURL(url);
+            if (s.playing?.audio === audio) {
+              s.playing = undefined;
+              s.echoUntil = performance.now() + 120;
+            }
+          }
+        },
+        (e) => {
+          if (!valid(s)) return;
+          if (s.mode === "read") {
+            lost(s, (e as Error).message);
+            return;
+          }
+          mark(s);
+          stopAudio(s);
+          sound(false);
+          s.speaker = false;
+          err(
+            t(
+              "Sprachausgabe pausiert. Das Gespräch läuft als Text weiter. ",
+              "Speech output paused. Replies continue as text. ",
+            ) + (e as Error).message,
+          );
+          idle(s);
+        },
+      )
+      .then(() => {
+        if (!valid(s) || token !== s.gate.current() || s.turn !== part) return;
+        if (--part.queued === 0) idle(s);
+        else status("process");
+      });
+  }
+  function respond(s: Session, part: Turn, text: string, done: boolean) {
+    part.done = done;
+    const clean = readableSpeech(text);
+    // A correction may change an already played prefix. Never repeat it.
+    if (!clean.startsWith(part.sent)) {
+      mark(s);
+      stopAudio(s);
+      part.sent = clean;
+    } else {
+      let rest = clean.slice(part.sent.length);
+      while (rest) {
+        const end = speechBoundary(rest, done);
+        if (!end) break;
+        const chunk = rest.slice(0, end);
+        part.sent += chunk;
+        rest = rest.slice(end);
+        playText(s, part, chunk.trim());
+      }
+    }
+    if (!s.playing) {
+      reply(true);
+      sub((clean || text).slice(-280));
+    }
+    if (!part.queued) idle(s);
+  }
+  useEffect(() => {
+    const s = current.current,
+      m = props.answer;
+    if (!s?.turn || s.mode !== "talk" || s.turn.id !== m?.id || !m || !valid(s))
+      return;
+    if (["failed", "stopped", "interrupted", "restricted"].includes(m.state)) {
+      interrupt(s, false);
+      if (m.meta.error) err(m.meta.error);
+      return;
+    }
+    if (m.meta.edit) {
+      if (m.state === "done") {
+        s.turn = undefined;
+        s.review = true;
+        resetInput(s);
+        focus(false);
+        status("approval");
+        reply(true);
+        sub(
+          t(
+            "Änderungen bitte am Bildschirm prüfen.",
+            "Review changes on screen.",
+          ),
+        );
+      }
+      return;
+    }
+    respond(s, s.turn, m.text, m.state === "done");
+  }, [props.answer?.text, props.answer?.state, props.answer?.id]);
+
+  async function transcribe(
+    s: Session,
+    frames: Float32Array[],
+    partial: boolean,
+    tooLong = false,
+  ) {
+    if (
+      !s.scope ||
+      !s.context ||
+      !valid(s) ||
+      s.muted ||
+      s.review ||
+      latest.current.props.pending
+    )
+      return;
+    if (partial && (!s.preview || s.stt)) return;
+    const ctrl = new AbortController(),
+      data = new FormData();
+    s.stt?.abort();
+    s.stt = ctrl;
+    data.append("scope", JSON.stringify(s.scope));
+    data.append("language", latest.current.language);
+    data.append("file", wav(frames, s.context.sampleRate), "voice.wav");
+    if (!partial) {
+      s.processing = true;
+      status("process");
+      updateMeter(0);
+    }
+    try {
+      const r = await call<{ text: string }>(
+        "voice/stt",
+        "POST",
+        data,
+        ctrl.signal,
+      );
+      if (!valid(s) || ctrl.signal.aborted || s.stt !== ctrl) return;
+      const { props, h } = latest.current;
+      if (!s.scope || s.muted || props.pending || s.review) return;
+      if (
+        JSON.stringify(s.scope) !==
+        JSON.stringify(scope(h, props, h.catalog.services.stt))
+      ) {
+        resetInput(s);
+        sub("");
+        status("listen");
+        err(
+          t(
+            "Der Gesprächskontext hat sich geändert. Bitte noch einmal sprechen.",
+            "The chat context changed. Please speak again.",
+          ),
+        );
+        return;
+      }
+      const text = r.text.trim();
+      if (!text) {
+        if (!partial) {
+          sub("");
+          status("listen");
+        }
+        return;
+      }
+      reply(false);
+      sub(text.slice(-280));
+      if (partial) return;
+      if (s.mode === "dictate" || tooLong) {
+        props.change([props.text, text].filter(Boolean).join(" "));
+        end();
+        if (tooLong)
+          notify(
+            t(
+              "Aufnahmelimit erreicht. Text vor dem Senden prüfen.",
+              "Recording limit reached. Review the text before sending.",
+            ),
+          );
+        return;
+      }
+      s.pendingRefs = s.scope.refs;
+      await props.speak(text);
+      if (valid(s) && s.stt === ctrl && !s.turn && !s.review) status("listen");
+    } catch (e) {
+      if (!partial && !ctrl.signal.aborted && s.stt === ctrl)
+        lost(s, (e as Error).message);
+    } finally {
+      if (s.stt === ctrl) {
+        s.stt = undefined;
+        s.processing = false;
+      }
+    }
+  }
+  function frame(s: Session, samples: Float32Array) {
+    if (s !== current.current || !s.vad || s.processing || s.muted || s.review)
+      return;
+    const { h, props } = latest.current;
+    if (props.pending || document.hidden) return;
+    const event = s.vad.step(
+      samples,
+      s.manual,
+      s.held,
+      !!s.playing || performance.now() < s.echoUntil,
+    );
+    updateMeter(Math.min(1, event.rms * 8));
+    if (event.onset) {
+      interrupt(s);
+      s.scope = scope(h, props, h.catalog.services.stt);
+      reply(false);
+      sub("");
+      err("");
+    }
+    if (event.preview) void transcribe(s, event.preview, true);
+    if (event.complete)
+      void transcribe(s, event.complete, false, event.tooLong);
+  }
+
+  const allowedTts = !!sv.tts && !(h.local && sv.tts.external);
+  async function start(request: string, msg?: Msg) {
+    if (!request || current.current || document.hidden) return;
+    const { h } = latest.current,
+      prefs = h.user.prefs;
+    const service = h.catalog.services.tts,
+      output = !!service && !(h.local && service.external);
+    const s: Session = {
+      mode: request,
+      target: destination(h, request),
+      speaker: output,
+      muted: false,
+      held: false,
+      manual: !!prefs.push,
+      preview: !!prefs.voicePreview,
+      processing: false,
+      review: false,
+      gate: new AudioGate(),
+      echoUntil: 0,
+    };
+    current.current = s;
+    err("");
+    status("connect");
+    sound(output);
+    try {
+      if (request === "read") {
+        if (!msg || !readableSpeech(msg.text))
+          throw Error(t("Kein vorlesbarer Text.", "No readable text."));
+        const refs: Source[] = (msg.meta.context || [])
+          .filter((x: Obj) => x.kind === "file")
+          .map((x: Obj) => ({ id: x.id, kind: "file", rev: x.rev }));
+        s.turn = turn(undefined, refs);
+        respond(s, s.turn, msg.text, true);
+        return;
+      }
+      if (!isSecureContext || !navigator.mediaDevices?.getUserMedia)
+        throw Error(
+          t(
+            "Mikrofonzugriff erfordert HTTPS oder localhost. Eine lokale IP über HTTP reicht nicht.",
+            "Microphone access requires HTTPS or localhost. A local IP over HTTP is insufficient.",
+          ),
+        );
+      if (
+        typeof AudioContext === "undefined" ||
+        typeof AudioWorkletNode === "undefined"
+      )
+        throw Error(
+          t(
+            "Dieser Browser unterstützt keine Audioaufnahme per AudioWorklet.",
+            "This browser does not support AudioWorklet capture.",
+          ),
+        );
+      const ac = new AudioContext();
+      s.context = ac;
+      await ac.resume();
+      if (!valid(s)) return;
+      await ac.audioWorklet.addModule(
+        new URL("./capture.js", document.baseURI).href,
+      );
+      if (!valid(s)) return;
+      const stream = await navigator.mediaDevices.getUserMedia(
+        microphoneConstraints(h.user.id),
+      );
+      if (!valid(s)) {
+        stream.getTracks().forEach((x) => x.stop());
+        return;
+      }
+      s.stream = stream;
+      const track = stream.getAudioTracks()[0];
+      if (!track || track.readyState === "ended")
+        throw new DOMException("No microphone", "NotFoundError");
+      track.onended = () =>
+        lost(s, t("Mikrofon getrennt.", "Microphone disconnected."));
+      // If the device cannot confirm echo cancellation, do not listen to the
+      // loudspeaker hands-free. Holding the key also cuts playback immediately.
+      if (
+        !s.manual &&
+        request === "talk" &&
+        s.speaker &&
+        !track.getSettings?.().echoCancellation
+      ) {
+        s.manual = true;
+        err(
+          t(
+            "Echounterdrückung nicht bestätigt. Bitte die Sprechtaste verwenden.",
+            "Echo cancellation unavailable. Please use push-to-talk.",
+          ),
+        );
+      }
+      const source = ac.createMediaStreamSource(stream),
+        worklet = new AudioWorkletNode(ac, "chatbob-capture");
+      s.node = worklet;
+      s.vad = new VoiceActivity(
+        ac.sampleRate,
+        Math.min(0.12, Math.max(0.005, Number(prefs.threshold) || 0.028)),
+        Math.min(2200, Math.max(250, Number(prefs.silence) || 750)),
+      );
+      worklet.port.onmessage = (e) => frame(s, e.data);
+      worklet.onprocessorerror = () =>
+        lost(s, t("Audioaufnahme angehalten.", "Audio capture stopped."));
+      source.connect(worklet);
+      worklet.connect(ac.destination);
+      status("listen");
+    } catch (e) {
+      if (current.current === s) lost(s, explain(e));
+    }
+  }
+
+  function muteMic(s: Session) {
+    s.muted = !s.muted;
+    resetInput(s);
+    mute(s.muted);
+    s.stream
+      ?.getAudioTracks()
+      .forEach((x) => (x.enabled = !s.muted && !props.pending && !s.review));
+    if (!s.playing && !s.turn && !s.review) {
+      sub("");
+      status("listen");
+    }
+  }
+  function toggleSpeaker(s: Session) {
+    s.speaker = !s.speaker;
+    sound(s.speaker);
+    if (!s.speaker) {
+      mark(s);
+      stopAudio(s);
+      if (!s.review) idle(s);
+    } else err("");
+  }
+  function pauseAudio(s: Session) {
+    const audio = s.playing?.audio;
+    if (!audio) return;
+    if (paused)
+      void audio.play().catch((e) => {
+        if (s.playing?.audio === audio) {
+          pause(true);
+          err(explain(e));
+        }
+      });
+    else audio.pause();
+    pause(!paused);
+  }
+  function pushStart(s: Session) {
+    if (s.muted || s.review || props.pending || s.processing || s.held) return;
+    s.held = true;
+    interrupt(s);
+  }
+  function stop(s: Session) {
+    if (s.mode === "read" || !s.stream) {
+      end();
+      return;
+    }
+    interrupt(s);
+    resetInput(s);
+    sub("");
+  }
+  function changeLanguage(value: string) {
+    if (current.current) resetInput(current.current);
+    choose(value);
+  }
+  const languageOptions = (
+    <>
+      <option value="auto">{t("Automatisch", "Automatic")}</option>
+      <option value="de">Deutsch</option>
+      <option value="en">English</option>
+    </>
+  );
+
+  const s = current.current;
+  if (!state) return null;
+  if (!s)
+    return (
+      <div className="voiceBox stack tight">
+        <div className="row">
+          <strong className="grow" role="status">
+            {state === "missing"
+              ? t("Sprache nicht verfügbar", "Voice unavailable")
+              : t("Verbindung verloren", "Connection lost")}
+          </strong>
+          <Icon label={t("Schließen", "Close")} onClick={end}>
+            <X />
+          </Icon>
+        </div>
+        <Issue error={error} />
+      </div>
+    );
+  const approval = props.pending || s.review;
+  const labels: Obj = {
+    connect: t("Verbinde", "Connecting"),
+    listen: t("Höre zu", "Listening"),
+    process: t("Verarbeite", "Processing"),
+    speak: t("Spreche", "Speaking"),
+    approval: t("Warte auf Freigabe", "Awaiting approval"),
+  };
+  const mic = !!s.stream;
+  const bar = (
+    <div
+      className={"voiceBox stack tight " + (full ? "focusVoice" : "")}
+      data-voice-state={muted ? "mute" : paused ? "pause" : state}
+    >
+      <div className="row wrap">
+        <div className="voiceState row">
+          <span className="voiceOrb" aria-hidden>
+            <AudioLines />
+          </span>
+          <strong role="status">
+            {approval
+              ? labels.approval
+              : paused
+                ? t("Pausiert", "Paused")
+                : muted
+                  ? t("Stumm", "Muted")
+                  : labels[state]}
+          </strong>
+          {mic && (
+            <meter
+              ref={meter}
+              min={0}
+              max={1}
+              aria-label={t("Lautstärke", "Level")}
+            />
+          )}
+          {mic && (
+            <select
+              value={language}
+              disabled={approval || s.processing}
+              aria-label={t("Spracherkennung", "Speech recognition")}
+              onChange={(e) => changeLanguage(e.target.value)}
+            >
+              {languageOptions}
+            </select>
+          )}
+        </div>
+        <div className="voiceButtons row">
+          {mic && (
+            <Icon
+              label={
+                muted
+                  ? t("Mikrofon einschalten", "Unmute microphone")
+                  : t("Mikrofon stummschalten", "Mute microphone")
+              }
+              aria-pressed={muted}
+              onClick={() => muteMic(s)}
+            >
+              {muted ? <MicOff /> : <Mic />}
+            </Icon>
+          )}
+          {s.mode === "talk" && allowedTts && (
+            <Icon
+              label={t("Lautsprecher", "Speaker")}
+              aria-pressed={speaker}
+              onClick={() => toggleSpeaker(s)}
+            >
+              {speaker ? <Volume2 /> : <VolumeX />}
+            </Icon>
+          )}
+          {s.playing && (
+            <Icon
+              label={paused ? t("Fortsetzen", "Resume") : "Pause"}
+              onClick={() => pauseAudio(s)}
+            >
+              {paused ? <Play /> : <Pause />}
+            </Icon>
+          )}
+          <Icon
+            label={
+              s.mode === "read"
+                ? t("Wiedergabe stoppen", "Stop playback")
+                : t("Unterbrechen", "Interrupt")
+            }
+            disabled={approval}
+            onClick={() => stop(s)}
+          >
+            <Square />
+          </Icon>
+          <Icon
+            label={
+              full
+                ? t("Fokusansicht schließen", "Close focus view")
+                : t("Fokusansicht", "Focus view")
+            }
+            disabled={approval}
+            onClick={() => focus(!full)}
+          >
+            {full ? <Minimize2 /> : <Maximize2 />}
+          </Icon>
+          <Icon
+            className="voiceEnd"
+            label={t("Auflegen", "Hang up")}
+            onClick={end}
+          >
+            <PhoneOff />
+          </Icon>
+        </div>
+      </div>
+      {mic && (s.manual || s.review || caption) && (
+        <div className="row wrap voiceEntry">
+          {s.manual && !s.review && (
+            <button
+              className="talkKey grow"
+              type="button"
+              disabled={muted || props.pending || s.processing}
+              onPointerDown={(e) => {
+                if (e.isPrimary && e.button === 0) {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  pushStart(s);
+                }
+              }}
+              onPointerUp={() => {
+                s.held = false;
+              }}
+              onPointerCancel={() => resetInput(s)}
+              onLostPointerCapture={() => {
+                s.held = false;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === " " || e.key === "Enter") {
+                  e.preventDefault();
+                  pushStart(s);
+                }
+              }}
+              onKeyUp={() => {
+                s.held = false;
+              }}
+              onBlur={() => {
+                s.held = false;
+              }}
+            >
+              {t("Zum Sprechen halten", "Hold to speak")}
+            </button>
+          )}
+          {s.review && (
+            <button
+              type="button"
+              onClick={() => {
+                s.review = false;
+                status("listen");
+                sub("");
+              }}
+            >
+              {t("Weiter zuhören", "Resume listening")}
+            </button>
+          )}
+          {caption && (
+            <p className="voiceCaption grow">
+              <small>{speaking ? t("Antwort", "Reply") : t("Du", "You")}</small>{" "}
+              {caption}
+            </p>
+          )}
+        </div>
+      )}
+      {!mic && caption && <p className="voiceCaption">{caption}</p>}
+      {mic && s.mode === "talk" && !allowedTts && (
+        <small>
+          {t(
+            "Sprachausgabe nicht verfügbar. Antworten erscheinen als Text.",
+            "No speech synthesis available. Replies appear as text.",
+          )}
+        </small>
+      )}
+      {error && <Issue error={error} />}
+    </div>
+  );
+  return full ? (
+    <Modal
+      title={t("Fokusansicht", "Focus view")}
+      size="wide"
+      close={() => focus(false)}
+    >
+      {bar}
+    </Modal>
+  ) : (
+    bar
+  );
+}

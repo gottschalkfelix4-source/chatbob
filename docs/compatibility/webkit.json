@@ -1,0 +1,34 @@
+{
+  "engine": "webkit",
+  "version": "27.2",
+  "sizes": [
+    [
+      1366,
+      768
+    ],
+    [
+      768,
+      1024
+    ],
+    [
+      1920,
+      1080
+    ],
+    [
+      683,
+      384
+    ],
+    [
+      360,
+      800
+    ]
+  ],
+  "keyboardViewport": [
+    360,
+    430
+  ],
+  "touchEmulation": true,
+  "stoppedAfterReload": true,
+  "spreadsheet": "3300 → 3360 → 3300",
+  "pageErrors": []
+}

@@ -1,0 +1,669 @@
+:root {
+  --font:
+    "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --display: var(--font);
+  --muted: #656565;
+  --ink: #171717;
+  --rail: #fafafa;
+  --soft: #f4f4f4;
+  --hover: #ededed;
+  --line: #e7e7e7;
+  --edge: #dbdbdb;
+  --icon: #454545;
+  --accent: #1766bb;
+  --focus: #1678e0;
+  --tint: #e5f1ff;
+  --primary: #141414;
+  --inverse: white;
+  --composer: #fff;
+  --popup: #fff;
+}
+:root[data-theme="dark"] {
+  --bg: #000;
+  --paper: #1c1c1c;
+  --composer: #1c1c1c;
+  --popup: #2b2b2b;
+  --rail: #000;
+  --soft: #212121;
+  --hover: #222;
+  --line: #262626;
+  --edge: #393939;
+  --ink: #f2f2f2;
+  --muted: #b4b4b4;
+  --icon: #ccc;
+  --primary: #f4f4f4;
+  --inverse: #111;
+  --accent: #81bcff;
+  --focus: #72b6ff;
+  --tint: #142b45;
+}
+body {
+  letter-spacing: -0.012em;
+}
+.shell:not(.slim) {
+  --nav: clamp(260px, 14vw, 336px);
+}
+.shell .sidebar {
+  padding: 0 10px 8px;
+  gap: 0;
+}
+.shell .sidebar button {
+  font-size: 14px;
+  letter-spacing: -0.02em;
+  font-weight: 450;
+  gap: 9px;
+}
+.shell .sidebar .sideHead {
+  height: 51px;
+  gap: 4px;
+  padding: 0 0 0 4px;
+}
+.sidebar .sideHead .wordmark {
+  font-size: 19px;
+  letter-spacing: -0.6px;
+  font-weight: 590;
+  min-width: 0;
+  margin-right: auto;
+  padding: 5px 3px;
+}
+.sideHead .wordmark svg {
+  width: 13px;
+}
+.sidebar .sideHead .icon {
+  margin-inline: auto;
+}
+.shell .sidebar .newChat {
+  border: none;
+  background: none;
+  height: 36px;
+  min-height: 36px;
+  margin: 6px 0 1px;
+}
+.shell .sidebar .newChat:is(:hover, .current) {
+  background: var(--hover);
+}
+.sidebar kbd {
+  display: none;
+}
+.shell .sidebar .history {
+  margin-top: 12px;
+}
+.shell .sidebar .sectionLabel {
+  font-size: 13px;
+  letter-spacing: 0;
+  font-weight: 570;
+  margin-top: 12px;
+  color: var(--muted);
+}
+.shell .sidebar .histItem > button:first-child {
+  min-height: 35px;
+  font-weight: 420;
+}
+.shell .sidebar .profile .avatar {
+  background: #198752;
+  color: white;
+}
+.shell .sidebar .sideFoot {
+  border: 0;
+}
+.chat {
+  --read: 768px;
+}
+.chat .chatHead {
+  height: 52px;
+}
+.chat.new .composeWrap {
+  margin: auto;
+  position: relative;
+  padding: 0 0 10dvh;
+  gap: 0;
+}
+.chat.new .greeting {
+  margin: 0 0 33px;
+}
+.chat .greeting h1 {
+  font-size: clamp(23px, 1.1vw, 27px);
+  letter-spacing: -0.036em;
+  font-weight: 460;
+  line-height: 1.3;
+}
+.chat .composer {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  grid-template-areas: "tags tags tags" "add text tools";
+  align-items: end;
+  column-gap: 5px;
+  row-gap: 0;
+  padding: 7px;
+  min-height: 52px;
+  background: var(--composer);
+  border-radius: 27px;
+  border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow:
+    0 2px 8px #0000000c,
+    0 1px 3px #00000008;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+  position: relative;
+}
+.chat .composer[hidden] {
+  display: none;
+}
+.chat .composer:focus-within {
+  border-color: color-mix(in srgb, var(--ink) 16%, transparent);
+  box-shadow: 0 2px 12px #0000000b;
+}
+.chat .composer textarea {
+  grid-area: text;
+  color: var(--ink);
+  background: none;
+  line-height: 24px;
+  min-height: 24px;
+  font-size: 16px;
+  letter-spacing: -0.015em;
+  padding: 0 2px !important;
+  margin-block: 6px;
+  max-height: min(200px, 28dvh);
+  width: 100%;
+  transition: none;
+  box-shadow: none;
+}
+.chat .composer textarea:placeholder-shown {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chat .composer textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.chat .composer.expanded {
+  grid-template-areas: "tags tags tags" "text text text" "add . tools";
+  row-gap: 5px;
+}
+.chat .composer.expanded textarea {
+  width: calc(100% - 20px);
+  margin: 7px 10px;
+}
+.composer .chiprow {
+  grid-area: tags;
+  margin: 5px 6px 9px;
+  min-height: 28px;
+  max-height: 120px;
+}
+.composer .addTool {
+  grid-area: add;
+  border-radius: 50%;
+  height: 36px;
+  width: 36px;
+}
+.composer .addTool svg {
+  height: 22px;
+  width: 22px;
+  stroke-width: 1.8;
+}
+.composer .composeTools {
+  grid-area: tools;
+  margin: 0;
+  gap: 7px;
+  min-width: 0;
+}
+.chat .composeTools .icon {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: 50%;
+  transition:
+    background 0.16s,
+    transform 0.15s;
+}
+.chat .composeTools .icon:active,
+.composer .addTool:active {
+  transform: scale(0.91);
+}
+.chat .composeTools .icon.talk {
+  color: #fff;
+  background: #2c68c5;
+  border: 0;
+}
+.chat .composeTools .icon.talk:hover {
+  background: #377cdd;
+}
+.chat .composeTools .icon.talk svg {
+  stroke-width: 2.1;
+  width: 20px;
+  height: 20px;
+}
+.chat .composeTools .send {
+  margin: 0;
+}
+.chat .composeTools .send svg {
+  width: 19px;
+  height: 19px;
+}
+.chat .composeTools .send[aria-label="Stoppen"] svg {
+  width: 15px;
+  height: 15px;
+}
+.chat .modelChoose {
+  max-width: clamp(115px, 23cqw, 208px);
+  display: flex;
+  align-items: center;
+  padding: 6px 12px;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 460;
+  line-height: 1.4;
+  border-radius: 22px;
+}
+.chat .modelChoose > span {
+  display: block;
+  min-width: 0;
+}
+.chat .modelChoose em {
+  color: var(--muted);
+  font-style: normal;
+}
+.chat .modelChoose:is(:hover, [aria-expanded="true"]),
+.chat .addTool:is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.chat .starters {
+  position: absolute;
+  top: calc(100% - 10dvh + 24px);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  margin: 0;
+  animation: openThread 0.3s ease-out;
+}
+.chat .starters button {
+  font-weight: 420;
+  padding: 12px 17px;
+  justify-content: flex-start;
+  gap: 15px;
+  border: none;
+  min-height: 48px;
+  color: var(--ink);
+  font-size: 15px;
+  letter-spacing: -0.015em;
+  text-align: left;
+  background: none;
+}
+.chat .starters button:hover {
+  background: var(--hover);
+}
+.starters button:nth-child(1) svg {
+  color: #289d77;
+}
+.starters button:nth-child(2) svg {
+  color: #498ad9;
+}
+.starters button:nth-child(3) svg {
+  color: #de8d42;
+}
+.chat .starters svg {
+  width: 19px;
+  height: 19px;
+}
+.chat .targetLine {
+  display: block;
+  margin: 4px 12px 0;
+  text-align: center;
+  line-height: 16px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.chat.new .targetLine {
+  position: absolute;
+  top: calc(100% - 10dvh + 4px);
+  left: 0;
+  right: 0;
+}
+.chat .bubble {
+  border-radius: 22px;
+  padding: 10px 17px;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.chat .prose {
+  font-size: 16px;
+  line-height: 1.65;
+  letter-spacing: -0.006em;
+}
+.chat .reading {
+  padding-top: 22px;
+}
+.reading .from:not(.showModel) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.msg.reply .msgActions:after {
+  font-size: 12px;
+  color: var(--muted);
+  content: attr(data-model);
+  padding-left: 6px;
+}
+.msg.reply .msgActions {
+  animation: openThread 0.18s ease-out;
+}
+.msg.question .msgActions {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.msg.question:is(:hover, :focus-within) .msgActions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .msg.question .msgActions {
+    opacity: 1;
+  }
+}
+.chat .messages {
+  overflow-anchor: none;
+}
+.arrive {
+  animation: openThread 0.25s cubic-bezier(0.16, 0.85, 0.2, 1);
+}
+.srText {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.thinking {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin: 7px 2px;
+  background: var(--ink);
+  border-radius: 50%;
+  animation: pulseText 1.15s ease-in-out infinite;
+}
+.chat .revealing .prose p:last-child:after {
+  content: "";
+  display: inline-block;
+  width: 0.54em;
+  height: 0.54em;
+  background: currentColor;
+  border-radius: 50%;
+  margin: 0 3px;
+  vertical-align: 0.04em;
+  animation: pulseText 0.9s infinite;
+}
+.composerPopup {
+  z-index: 102;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--popup);
+  padding: 7px;
+  border-radius: 19px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  box-shadow: 0 8px 26px #0002;
+  max-height: min(var(--radix-popover-content-available-height), 380px);
+  max-width: calc(100vw - 20px);
+  outline: none;
+  transform-origin: var(--radix-popover-content-transform-origin);
+  animation: openPicker 0.16s ease-out;
+  scrollbar-width: thin;
+}
+.composerPopup button.pickerLine {
+  border: 0;
+  background: transparent;
+  justify-content: flex-start;
+  gap: 10px;
+  border-radius: 12px;
+  padding: 8px 11px;
+  min-height: 36px;
+  width: 100%;
+  font-size: 14px;
+  font-weight: 490;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.composerPopup button.pickerLine:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.composerPopup button.pickerLine svg {
+  color: var(--icon);
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.composerPopup button.pickerLine.blue svg {
+  color: #498ad9;
+}
+.composerPopup button.pickerLine.green svg {
+  color: #29aa86;
+}
+.composerPopup button.pickerLine.cyan svg {
+  color: #14bdd0;
+}
+.pickerLine .tick {
+  margin-left: auto;
+}
+.pickerLine small,
+.pickHeading {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 420;
+}
+.modelPopup .pickerLine small {
+  display: block;
+  font-size: 11.5px;
+}
+.pickSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 0;
+  color: var(--muted);
+}
+.pickSearch input:not([type]) {
+  background: none;
+  border: 0;
+  padding: 2px;
+  font-size: 14px;
+}
+.pickHeading {
+  padding: 5px 11px;
+  font-weight: 550;
+}
+.modelPopup {
+  width: 280px;
+}
+.modelPopup hr {
+  border: 0;
+  border-top: 1px solid var(--edge);
+  margin: 5px 6px;
+}
+.effort > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 5px;
+}
+.effort button.quiet {
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  min-width: 0;
+}
+.effort button span {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.effort svg {
+  width: 15px;
+}
+.effort input {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 25px;
+  border-radius: 16px;
+  background: linear-gradient(
+    to right,
+    #078aff var(--progress),
+    #8884 var(--progress)
+  );
+  cursor: pointer;
+  margin: 8px 0 3px;
+}
+.effort input::-webkit-slider-thumb {
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 3px #0004;
+}
+.transfer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  gap: 10px;
+  border-radius: 22px;
+  background: var(--composer);
+  border: 1px solid var(--edge);
+  overflow: auto;
+  max-height: min(46dvh, 350px);
+}
+.transferBody {
+  flex: 1;
+  min-width: min(210px, 100%);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.transferBody small {
+  display: block;
+}
+.transferBody details {
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.transfer > .row {
+  margin-left: auto;
+}
+.transfer button {
+  border-radius: 25px;
+}
+@keyframes openThread {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes openPicker {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes pulseText {
+  0%,
+  100% {
+    transform: scale(0.78);
+    opacity: 0.73;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@container (max-width:570px) {
+  .chat .modelChoose {
+    max-width: 116px;
+    font-size: 13px;
+    gap: 3px;
+    padding: 5px 7px;
+  }
+  .chat .modelChoose em {
+    display: none;
+  }
+  .chat .composeTools {
+    gap: 1px;
+  }
+  .chat .composeTools .icon,
+  .chat .composer .addTool {
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+  }
+  .chat .composer {
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    column-gap: 2px;
+  }
+  .chat .greeting h1 {
+    font-size: 22px;
+  }
+  .chat .starters button {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .chat.new .greeting {
+    margin-bottom: 26px;
+  }
+  .chat .composer textarea {
+    margin-block: 5px;
+  }
+}
+@container (max-width:420px) {
+  .chat .modelChoose {
+    max-width: 90px;
+    padding: 5px 4px;
+  }
+}
+@media (max-width: 640px) {
+  .plusPopup .pickerLine small {
+    display: none;
+  }
+  .composerPopup {
+    max-height: min(var(--radix-popover-content-available-height), 420px);
+  }
+}
+@media (max-height: 570px) {
+  .chat.new .composeWrap {
+    padding-bottom: 0;
+  }
+  .chat.new .starters {
+    display: none;
+  }
+  .chat.new .targetLine {
+    position: static;
+  }
+}
+@media (max-height: 460px) {
+  .chat.new .greeting {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat *,
+  .composerPopup {
+    animation: none !important;
+    transition: none !important;
+  }
+}

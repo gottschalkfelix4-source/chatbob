@@ -1,0 +1,166 @@
+.analysis,
+.analysisSource,
+.analysisResults,
+.analysisPlot > * {
+  min-width: 0;
+}
+.analysis .analysisFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 10px;
+}
+.analysis .analysisSource .analysisFields {
+  grid-template-columns:
+    minmax(0, 2fr) minmax(0, 1.3fr) minmax(80px, 0.65fr)
+    minmax(110px, 0.9fr);
+}
+.analysis .analysisRule {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.analysis .analysisRule .icon {
+  grid-column: -2;
+}
+.analysis .field,
+.analysis .field select {
+  min-width: 0;
+  max-width: 100%;
+}
+.analysis .analysisChecks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.analysis .analysisScroll {
+  max-height: 295px;
+  overflow: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 8px;
+}
+.analysis table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.analysis caption {
+  text-align: left;
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+.analysis th,
+.analysis td {
+  text-align: left;
+  vertical-align: top;
+  min-width: 65px;
+  max-width: 270px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.analysis th {
+  font-weight: 550;
+}
+.analysis td small {
+  display: block;
+}
+.analysis thead th {
+  background: var(--soft);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.analysis .analysisResults {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.analysis .analysisHeadline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.analysis .analysisHeadline strong {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.analysis .analysisHeadline h3 {
+  scroll-margin-block: 24px;
+}
+.analysisPlot {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+}
+.analysisPlot svg {
+  width: 100%;
+  height: auto;
+  max-height: 260px;
+  display: block;
+}
+.analysisPlot [role="button"] {
+  cursor: pointer;
+}
+.analysisPlot [role="button"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.analysisPlot td {
+  text-align: right;
+}
+.analysisPlot tr.chosen {
+  background: var(--tint);
+}
+.analysisPlot th button {
+  min-height: 26px;
+  text-align: left;
+  justify-content: flex-start;
+  background: none;
+  padding: 0;
+  border: none;
+  font-size: 14px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.analysisPoint {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.analysisResults ol {
+  padding-left: 22px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .analysis .analysisSource .analysisFields,
+  .analysis .analysisRule {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .analysis .analysisRule .icon {
+    justify-self: end;
+  }
+  .analysis .analysisPlot {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .analysis .analysisFields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 360px) {
+  .analysis .analysisFields,
+  .analysis .analysisSource .analysisFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

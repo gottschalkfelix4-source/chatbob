@@ -1,0 +1,638 @@
+.chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  position: relative;
+  --read: 786px;
+  --gut: 26px;
+}
+.chatHead,
+.headActions,
+.from,
+.msgActions,
+.composeTools,
+.chiprow,
+.sources,
+.starters,
+.greeting {
+  display: flex;
+  align-items: center;
+}
+.chatHead {
+  height: var(--head);
+  flex-shrink: 0;
+  gap: 10px;
+  padding: 0 19px;
+  position: relative;
+}
+.modelChoose {
+  padding: 5px 8px;
+  gap: 8px;
+  text-align: left;
+  min-width: 0;
+  flex-shrink: 0;
+  max-width: 40%;
+}
+.modelChoose > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.modelChoose b {
+  font-size: 15px;
+  font-weight: 620;
+}
+.modelChoose small {
+  font-size: 12px;
+  line-height: 1.15;
+}
+.modelChoose svg,
+.mode svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.headActions {
+  gap: 3px;
+  margin-left: auto;
+}
+.headTitle {
+  color: var(--muted);
+  font-size: 14px;
+  max-width: 36%;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.path {
+  max-width: 18%;
+  color: var(--muted);
+}
+.path + .headTitle {
+  position: static;
+  transform: none;
+  margin: auto;
+}
+.notice {
+  color: var(--accent);
+  background: var(--tint);
+  font-size: 14px;
+  padding: 5px var(--gut);
+  text-align: center;
+}
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  scroll-padding: 18px;
+}
+.reading,
+.composeWrap {
+  width: min(calc(100% - var(--gut) * 2), var(--read));
+  margin: 0 auto;
+}
+.reading {
+  padding: 36px 0 26px;
+}
+.composeWrap {
+  padding: 8px 0 calc(23px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+  flex-shrink: 0;
+  max-height: 68%;
+  min-height: 0;
+}
+.new {
+  overflow: auto;
+}
+.new .composeWrap {
+  margin: auto;
+  padding: 30px 0 max(68px, 12vh);
+  max-height: none;
+  gap: 0;
+}
+.new .composeWrap > .issue {
+  margin-bottom: 10px;
+}
+.greeting {
+  flex-direction: column;
+  text-align: center;
+  gap: 14px;
+  margin-bottom: 26px;
+}
+.greeting h1 {
+  font-size: 30px;
+  font-weight: 620;
+  letter-spacing: -1.05px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.composer {
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  box-shadow: 0 2px 6px #21170d08;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 11px;
+  padding: 14px 12px 11px;
+}
+.composer:focus-within {
+  border-color: color-mix(in srgb, var(--muted) 55%, var(--edge));
+}
+.composer textarea {
+  border: 0 !important;
+  padding: 0 5px !important;
+  min-height: 26px;
+  line-height: 1.55;
+  font-size: 17px;
+  resize: none;
+  outline: none !important;
+  overflow-y: auto;
+  max-height: min(210px, 30dvh);
+  border-radius: 0;
+}
+.composeTools {
+  gap: 3px;
+  margin-top: 4px;
+}
+.composeTools .icon {
+  color: var(--ink);
+}
+.composeTools .icon svg {
+  width: 19px;
+  height: 19px;
+}
+.composeTools .icon:first-child svg {
+  width: 21px;
+  height: 21px;
+}
+.composeTools .mode {
+  padding: 6px 9px;
+  white-space: nowrap;
+  gap: 5px;
+  font-weight: 480;
+}
+.composeTools .mode span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composeTools .send,
+.composeTools .send:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--inverse);
+  border-radius: 50%;
+  margin-left: 3px;
+}
+.composeTools .send:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  opacity: 1;
+}
+.send svg {
+  stroke-width: 2;
+}
+.starters {
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+.starters button {
+  font-weight: 450;
+  font-size: 14px;
+  padding: 7px 12px;
+  gap: 8px;
+  min-height: 35px;
+  background: transparent;
+  color: var(--icon);
+  border-color: var(--line);
+}
+.starters svg {
+  width: 16px;
+  height: 16px;
+}
+.noModel {
+  margin-top: 12px;
+  font-size: 14px;
+  text-align: center;
+  color: var(--muted);
+}
+.msg {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  outline-offset: 3px;
+  overflow-wrap: anywhere;
+  padding: 4px 0;
+  margin-bottom: 18px;
+  gap: 7px;
+}
+.msg:focus:not(:focus-visible) {
+  outline: none;
+}
+.msg.question {
+  align-items: flex-end;
+}
+.bubble {
+  padding: 11px 16px;
+  max-width: 84%;
+  white-space: pre-wrap;
+  background: var(--soft);
+  border-radius: 13px;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.from {
+  gap: 7px;
+  margin: 0 0 2px;
+  font-size: 14px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.from strong {
+  color: var(--ink);
+  font-weight: 620;
+}
+.from svg {
+  width: 15px;
+}
+.msgActions {
+  gap: 1px;
+  color: var(--muted);
+  flex-wrap: wrap;
+  min-height: 30px;
+}
+.msgActions > .row {
+  gap: 0;
+}
+.msgActions .icon {
+  min-height: 29px;
+  height: 29px;
+  min-width: 29px;
+  width: 29px;
+}
+.msgActions svg {
+  width: 15.5px;
+  height: 15.5px;
+}
+.msgActions small {
+  font-size: 12px;
+}
+.msg details {
+  font-size: 14px;
+  color: var(--muted);
+}
+.msg summary {
+  cursor: pointer;
+}
+.msg .issue {
+  margin-top: 5px;
+}
+.latest {
+  position: absolute;
+  top: -35px;
+  left: calc(50% - 17px);
+  border: 1px solid var(--edge);
+  border-radius: 50%;
+  background: var(--paper);
+  z-index: 2;
+}
+.prose {
+  width: 100%;
+  font-size: 16.5px;
+  line-height: 1.66;
+  overflow-wrap: anywhere;
+}
+.prose :is(ul, ol) {
+  padding-left: 1.4em;
+}
+.prose p + p,
+.prose li + li {
+  margin-top: 0.7em;
+}
+.prose h1,
+.prose h2,
+.prose h3 {
+  margin: 1em 0 0.6em;
+  font-size: 1.18em;
+}
+.prose > :first-child {
+  margin-top: 0;
+}
+.prose > :last-child {
+  margin-bottom: 0;
+}
+.prose code:not(pre code) {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 0.84em;
+}
+.prose blockquote {
+  margin: 14px 0;
+  padding: 0 16px;
+  border-left: 3px solid var(--edge);
+  color: var(--muted);
+}
+.prose pre {
+  padding: 14px;
+  margin: 0;
+  white-space: pre;
+  line-height: 1.55;
+  font-size: 14px;
+}
+.prose pre code {
+  font-size: inherit;
+}
+.prose .katex-display {
+  overflow: auto hidden;
+  max-width: 100%;
+}
+.code {
+  border: 1px solid var(--line);
+  background: var(--rail);
+  border-radius: 9px;
+  overflow: hidden;
+  margin: 12px 0;
+}
+.code > .spread {
+  padding: 1px 6px 1px 14px;
+  background: var(--soft);
+  font-size: 13px;
+  color: var(--muted);
+}
+.code .row {
+  gap: 0;
+}
+.code .icon svg {
+  width: 15px;
+}
+.hljs-keyword,
+.hljs-type,
+.hljs-title,
+.hljs-built_in {
+  color: var(--accent);
+}
+.hljs-string,
+.hljs-literal,
+.hljs-number {
+  color: var(--good);
+}
+.hljs-comment {
+  color: var(--muted);
+}
+.tableWrap {
+  overflow: auto;
+  max-width: 100%;
+  margin: 12px 0;
+}
+.tableWrap table {
+  border-collapse: collapse;
+  font-size: 15px;
+  width: 100%;
+  text-align: left;
+}
+.tableWrap td,
+.tableWrap th {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 12px;
+  vertical-align: middle;
+}
+.tableWrap th {
+  font-weight: 600;
+  background: var(--rail);
+}
+.chiprow,
+.sources {
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 155px;
+  overflow-y: auto;
+  flex-shrink: 1;
+  min-height: 26px;
+}
+.sources {
+  max-height: 135px;
+  margin: 4px 0;
+}
+.sources button,
+.chip {
+  font-size: 13px;
+  min-height: 28px;
+  gap: 6px;
+  padding: 4px 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  background: var(--soft);
+  border-color: var(--line);
+}
+.sources svg,
+.chip svg {
+  width: 15px;
+  height: 15px;
+}
+.filetag {
+  display: flex;
+  align-items: center;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  max-width: min(100%, 290px);
+  min-width: 0;
+}
+.filetag button {
+  background: transparent;
+  border: 0;
+  text-align: left;
+  padding: 7px 10px;
+  gap: 10px;
+}
+.filetag span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.filetag .icon {
+  font-size: 19px;
+  min-width: 26px;
+  width: 26px;
+  padding: 0;
+}
+.filetag b {
+  font-size: 14px;
+  font-weight: 560;
+}
+.comparing {
+  width: calc(100% - var(--gut) * 2);
+  max-width: 1440px;
+}
+.comparison {
+  display: flex;
+  gap: 16px;
+  overflow: auto;
+  scroll-snap-type: x mandatory;
+}
+.comparison .msg {
+  flex: 1;
+  min-width: min(100%, 340px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  align-self: stretch;
+  padding: 16px;
+  scroll-snap-align: start;
+}
+.dropArea {
+  position: absolute;
+  z-index: 10;
+  inset: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: center;
+  justify-content: center;
+  background: var(--rail);
+  color: var(--accent);
+  border: 2px dashed var(--accent);
+  pointer-events: none;
+  border-radius: 10px;
+}
+@container (max-width:800px) {
+  .chat {
+    --gut: 19px;
+  }
+  .headTitle {
+    display: none;
+  }
+  .path {
+    max-width: 30%;
+  }
+  .chatHead {
+    padding: 0 10px;
+  }
+  .greeting h1 {
+    font-size: 26px;
+  }
+  .starters {
+    gap: 6px;
+  }
+  .starters button {
+    font-size: 14px;
+    padding: 6px 9px;
+  }
+  .reading {
+    padding-top: 24px;
+  }
+}
+@container (max-width:570px) {
+  .chat {
+    --gut: 12px;
+  }
+  .chatHead {
+    padding: 0 8px;
+    gap: 3px;
+  }
+  .modelChoose {
+    max-width: 52%;
+    padding: 5px 3px;
+  }
+  .composer {
+    padding: 12px 8px 9px;
+  }
+  .composer textarea {
+    font-size: 16px;
+  }
+  .composeTools {
+    gap: 0;
+  }
+  .composeTools .mode {
+    padding: 4px 6px;
+  }
+  .composeWrap {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .greeting {
+    gap: 10px;
+    margin-bottom: 22px;
+  }
+  .greeting h1 {
+    font-size: 23px;
+  }
+  .greeting img {
+    width: 36px;
+    height: 36px;
+  }
+  .starters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .starters button {
+    min-height: 39px;
+    font-size: 14px;
+  }
+  .msgActions .icon {
+    width: 32px;
+    height: 32px;
+  }
+  .prose {
+    font-size: 16px;
+  }
+  .bubble {
+    max-width: 92%;
+  }
+  .path {
+    display: none;
+  }
+  .messages {
+    scrollbar-gutter: auto;
+  }
+  .new .composeWrap {
+    padding-bottom: 9vh;
+  }
+  .new .composer {
+    margin-top: 0;
+  }
+}
+@container (max-width:392px) {
+  .composeTools .icon {
+    min-width: 33px;
+    width: 33px;
+  }
+  .composeTools .mode {
+    max-width: 76px;
+  }
+  .starters button {
+    padding: 6px;
+    gap: 6px;
+    font-size: 13.5px;
+  }
+  .headActions {
+    gap: 0;
+  }
+}
+@media (max-height: 500px) {
+  .greeting,
+  .starters {
+    display: none;
+  }
+  .new .composeWrap {
+    padding: 10px 0;
+  }
+  .chatHead {
+    height: 44px;
+  }
+  .composeWrap {
+    max-height: 65%;
+  }
+}

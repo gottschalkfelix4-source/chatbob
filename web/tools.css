@@ -1,0 +1,79 @@
+.toolsForm .toolCode {
+  font: 13px/1.5 var(--mono);
+  min-height: 110px;
+  tab-size: 2;
+}
+.toolRun {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 300px;
+  overflow: auto;
+  line-height: 1.55;
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  border-radius: 7px;
+  margin: 0;
+}
+.toolDetails {
+  display: grid;
+  grid-template-columns: minmax(84px, 128px) minmax(0, 1fr);
+  margin: 0;
+  gap: 6px 12px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.toolDetails dt {
+  color: var(--muted);
+}
+.toolDetails dd {
+  margin: 0;
+}
+.toolsForm .check {
+  font-size: 14px;
+}
+.toolsForm .matrix {
+  max-height: 220px;
+  overflow: auto;
+}
+.toolList .entryName {
+  min-width: 0;
+}
+.toolList .entryName p {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.toolList .entry small {
+  overflow-wrap: anywhere;
+}
+.toolList .entry .sheetActions {
+  max-width: 48%;
+}
+@media (max-width: 540px) {
+  .toolList .entry {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .toolList .entry .sheetActions {
+    max-width: 100%;
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .toolDetails {
+    grid-template-columns: minmax(74px, 28%) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .toolsForm .formbuttons {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}
+@media (max-width: 300px) {
+  .toolDetails {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .toolDetails dd {
+    margin-bottom: 6px;
+  }
+}

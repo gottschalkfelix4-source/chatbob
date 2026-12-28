@@ -1,0 +1,51 @@
+.knowledge,
+.knowledgeSource,
+.knowledgeHit,
+.knowledgeRoute,
+.knowledgeReview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.knowledgeSource,
+.knowledgeHit,
+.knowledgeRoute {
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+.knowledgeSource small,
+.knowledgeHit small,
+.knowledgeRoute code {
+  display: block;
+}
+.knowledgeSource select {
+  min-width: 0;
+  max-width: 100%;
+}
+.knowledgeSource .row,
+.knowledgeSource .spread,
+.knowledgeHit .row,
+.knowledge .expand .row {
+  margin-top: 8px;
+}
+.knowledgeHit p,
+.knowledgeRoute p,
+.knowledgeReview p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.knowledgeHit p {
+  max-height: 14rem;
+  overflow: auto;
+}
+.knowledgeRoute code {
+  margin-top: 4px;
+  font-size: 0.88em;
+}
+.knowledge .row,
+.knowledge .spread {
+  min-width: 0;
+}
+.knowledge .row button {
+  max-width: 100%;
+  height: auto;
+}

@@ -1,0 +1,988 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Clock,
+  CalendarClock,
+  Bell,
+  Play,
+  Pause,
+  Plus,
+  Pencil,
+  Trash2,
+  ArrowRight,
+  History,
+  Check,
+  FileText,
+  AlarmClock,
+  X,
+} from "lucide-react";
+import { useHub } from "./state";
+import {
+  type Obj,
+  type List,
+  post,
+  del,
+  put,
+  t,
+  date,
+  run,
+  readableState,
+  useData,
+  invalidate,
+  cache,
+} from "./api";
+import {
+  Action,
+  Drop,
+  Icon,
+  CheckBox,
+  Tabs,
+  Empty,
+  Busy,
+  Issue,
+  Modal,
+  Field,
+} from "./ui";
+import { zone, parseTask } from "./taskSchedule";
+import TaskChannels, { price } from "./TaskChannels";
+import "./tasks.css";
+export { zone, wallTime, parseTask } from "./taskSchedule";
+const days = () =>
+  t(
+    "Montag Dienstag Mittwoch Donnerstag Freitag Samstag Sonntag",
+    "Monday Tuesday Wednesday Thursday Friday Saturday Sunday",
+  ).split(" ");
+export function TaskNotifications() {
+  const h = useHub(),
+    { data, error } = useData<Obj[]>("notifications");
+  async function mark(id: string) {
+    await post("notifications/read", { id });
+    await invalidate("notifications");
+  }
+  return (
+    <Modal title={t("Benachrichtigungen", "Notifications")} close={h.close}>
+      {error ? (
+        <Issue error={error} />
+      ) : !data ? (
+        <Busy />
+      ) : data.length ? (
+        <>
+          <Action onRun={() => mark("all")}>
+            {t("Alle als gelesen markieren", "Mark all read")}
+          </Action>
+          {data.map((n) => (
+            <div key={n.id} className="entry">
+              <button
+                className="grow"
+                onClick={() =>
+                  run(async () => {
+                    await mark(n.id);
+                    cache.setQueryData(["task-focus", h.user.id], {
+                      id: n.task,
+                      due: n.due,
+                    });
+                    await invalidate("tasks");
+                    h.go("tasks");
+                  })
+                }
+              >
+                <div className="entryName">
+                  {n.read ? <span>{n.text}</span> : <strong>{n.text}</strong>}
+                  <small>
+                    {date(n.created)} · {t("Zum Lauf", "Open run")}
+                  </small>
+                </div>
+              </button>
+              {n.file && (
+                <Icon
+                  label={
+                    t("Bezugsdatei öffnen", "Open file") + " · " + n.file.name
+                  }
+                  onClick={() =>
+                    run(async () => {
+                      await mark(n.id);
+                      h.show({ ...n.file, rev: n.sourceRev || n.file.rev });
+                    })
+                  }
+                >
+                  <FileText />
+                </Icon>
+              )}
+            </div>
+          ))}
+        </>
+      ) : (
+        <Empty
+          icon={Check}
+          title={t("Keine Benachrichtigungen", "No notifications")}
+        />
+      )}
+    </Modal>
+  );
+}
+const frequencies = (): Obj => ({
+  once: t("Einmalig", "Once"),
+  daily: t("Täglich", "Daily"),
+  weekly: t("Wöchentlich", "Weekly"),
+  monthly: t("Monatlich", "Monthly"),
+  hourly: t("Stündlich", "Hourly"),
+  minutes: t("Minuten", "Minutes"),
+  event: t("Bei neuer Dateiversion", "On a new file version"),
+});
+const channelName = (name: string) =>
+  name === "push"
+    ? t("Browser-Push", "Browser push")
+    : name === "email"
+      ? t("E-Mail", "Email")
+      : "Chatbob";
+function status(s: string) {
+  return (
+    (
+      {
+        baseline: t("Ausgangsstand gemerkt", "Baseline recorded"),
+        unchanged: t("Unverändert", "Unchanged"),
+        skipped: t("Übersprungen", "Skipped"),
+        queued: t("Vorgemerkt", "Queued"),
+        sending: t("Übergabe läuft", "Sending"),
+        submitted: t("An Dienst übergeben", "Submitted to service"),
+        delivered: t(
+          "Anzeige vom Gerät bestätigt",
+          "Display confirmed by device",
+        ),
+        removed: t("Kanal getrennt", "Channel disconnected"),
+        unknown: t("Übergabe unklar", "Transfer uncertain"),
+      } as Obj
+    )[s] || readableState(s)
+  );
+}
+function scheduleText(s: Obj) {
+  const interval = s.interval > 1 ? " × " + s.interval : "";
+  const on =
+    s.repeat === "weekly" && s.weekdays?.length
+      ? " · " + s.weekdays.map((n: number) => days()[n]).join(", ")
+      : "";
+  return frequencies()[s.repeat] + interval + on + " · " + s.zone;
+}
+export function TaskModal({ d }: { d: Obj }) {
+  const h = useHub(),
+    o = d.o;
+  const [parsed] = useState(() =>
+    parseTask(d.text || "", h.user.prefs.zone || zone()),
+  );
+  const [task, set] = useState<Obj>(() =>
+    o
+      ? {
+          id: o.id,
+          title: o.title,
+          rev: o.rev,
+          source: o.source,
+          schedule: o.schedule,
+        }
+      : {
+          title: parsed.title,
+          source: d.relatedFile || null,
+          origin: d.source || null,
+          schedule: { ...parsed.schedule, local: !!d.local },
+        },
+  );
+  const [work, chooseWork] = useState("");
+  const [plan, preview] = useState<Obj>(),
+    fs = useData<List>("items?kind=file"),
+    channels = useData<Obj>("task-channels");
+  const [busy, disable] = useState(false),
+    [error, issue] = useState<unknown>();
+  const bottom = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (plan || error) bottom.current?.scrollIntoView({ block: "end" });
+  }, [plan, error]);
+  const s = task.schedule,
+    event = s.repeat === "event",
+    needChoice = parsed.workdays && s.repeat === "weekly" && !work;
+  const selectedFile =
+    fs.data?.items.find((f) => f.id === task.source) || o?.file;
+  const local = s.local || selectedFile?.local;
+  const options =
+    channels.data?.items.filter((x: Obj) => x.verified && x.usable) || [];
+  const missingDestination =
+    s.channel !== "internal" &&
+    (!options.some((x: Obj) => x.id === s.destination) || local);
+  function update(changes: Obj) {
+    set({ ...task, ...changes });
+    preview(undefined);
+    issue(undefined);
+  }
+  function schedule(values: Obj) {
+    update({ schedule: { ...s, ...values } });
+  }
+  async function submit() {
+    if (busy) return;
+    issue(undefined);
+    disable(true);
+    try {
+      if (!plan) {
+        preview(await post("tasks/preview", task));
+        return;
+      }
+      const saved = await put("tasks/" + (o?.id || "new"), {
+        ...task,
+        preview: plan.preview,
+      });
+      cache.setQueryData(["task-saved", h.user.id], saved.id);
+      await invalidate("tasks");
+      d.onSaved?.();
+      h.go("tasks");
+    } catch (e) {
+      issue(e);
+      preview(undefined);
+    } finally {
+      disable(false);
+    }
+  }
+  return (
+    <Modal
+      title={
+        o
+          ? t("Aufgabe bearbeiten", "Edit task")
+          : t("Erinnerung planen", "Schedule reminder")
+      }
+      close={h.close}
+      size="medium"
+    >
+      <form
+        className="taskForm stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <fieldset className="stack" disabled={busy}>
+          <Field
+            label={t(
+              "Woran möchtest du erinnert werden?",
+              "What should we remind you about?",
+            )}
+          >
+            <input
+              required
+              maxLength={350}
+              value={task.title}
+              onChange={(e) => update({ title: e.target.value })}
+            />
+          </Field>
+          {parsed.invalid && !s.start && (
+            <p role="alert">
+              {t(
+                "Die Zeitangabe ist nicht eindeutig. Bitte wähle den Beginn.",
+                "The date or time is unclear. Choose a start time.",
+              )}
+            </p>
+          )}
+          <div className="cols">
+            <Field label={t("Beginn", "Start")}>
+              <input
+                type="datetime-local"
+                value={s.start}
+                onChange={(e) => schedule({ start: e.target.value })}
+                required
+              />
+            </Field>
+            <Field label={t("Zeitzone", "Time zone")}>
+              <input
+                list="zones"
+                value={s.zone}
+                required
+                onChange={(e) => schedule({ zone: e.target.value })}
+              />
+              <datalist id="zones">
+                {Intl.supportedValuesOf("timeZone").map((z) => (
+                  <option key={z}>{z}</option>
+                ))}
+              </datalist>
+            </Field>
+            <Field label={t("Wiederholung", "Repeat")}>
+              <select
+                value={s.repeat}
+                onChange={(e) => {
+                  const repeat = e.target.value;
+                  schedule({
+                    repeat,
+                    weekdays: repeat === "weekly" ? s.weekdays : [],
+                    interval:
+                      repeat === "once" || repeat === "event" ? 1 : s.interval,
+                    changesOnly:
+                      repeat !== "once" && repeat !== "event" && s.changesOnly,
+                  });
+                  chooseWork("");
+                }}
+              >
+                {Object.entries(frequencies()).map(([v, n]) => (
+                  <option value={v} key={v}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {!event && s.repeat !== "once" && (
+              <Field label={t("Intervall", "Interval")}>
+                <input
+                  value={s.interval}
+                  min={1}
+                  max={5000}
+                  required
+                  type="number"
+                  onChange={(e) =>
+                    schedule({ interval: Number(e.target.value) })
+                  }
+                />
+              </Field>
+            )}
+          </div>
+          {parsed.workdays && s.repeat === "weekly" && (
+            <Field
+              label={t(
+                "Welche Tage zählen als Werktage?",
+                "Which days count as working days?",
+              )}
+              hint={t(
+                "Feiertage als Ausnahmen ergänzen.",
+                "Add holidays as exceptions.",
+              )}
+            >
+              <select
+                required
+                value={work}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  chooseWork(v);
+                  schedule({
+                    weekdays: Array.from({ length: Number(v) }, (_, i) => i),
+                  });
+                }}
+              >
+                <option value="">{t("Bitte auswählen", "Choose days")}</option>
+                <option value="5">
+                  {t("Montag bis Freitag", "Monday to Friday")}
+                </option>
+                <option value="6">
+                  {t("Montag bis Samstag", "Monday to Saturday")}
+                </option>
+              </select>
+            </Field>
+          )}
+          {s.repeat === "weekly" && !needChoice && (
+            <div className="row wrap">
+              {days().map((n, i) => (
+                <CheckBox
+                  label={n}
+                  key={i}
+                  value={s.weekdays.includes(i)}
+                  onChange={(x) =>
+                    schedule({
+                      weekdays: x
+                        ? [...s.weekdays, i].sort()
+                        : s.weekdays.filter((v: number) => v !== i),
+                    })
+                  }
+                />
+              ))}
+            </div>
+          )}
+          <Field
+            label={
+              event
+                ? t("Beobachtete Datei", "Watched file")
+                : t("Bezugsdatei (optional)", "Related file (optional)")
+            }
+            hint={
+              event
+                ? t(
+                    "Bei einer neuen Version dieser Datei in Chatbob. Mehrere Änderungen bis zum nächsten Prüflauf werden zusammengefasst.",
+                    "Triggers on a new Chatbob file version. Multiple edits before the next check are combined.",
+                  )
+                : undefined
+            }
+          >
+            <select
+              value={task.source || ""}
+              required={event || s.changesOnly}
+              onChange={(e) => {
+                const f = fs.data?.items.find((x) => x.id === e.target.value);
+                update({
+                  source: e.target.value || null,
+                  schedule: {
+                    ...s,
+                    changesOnly: !!e.target.value && s.changesOnly,
+                    ...(f?.local
+                      ? { channel: "internal", destination: null }
+                      : {}),
+                  },
+                });
+              }}
+            >
+              <option value="">{t("Keine Datei", "No file")}</option>
+              {task.source &&
+                !fs.data?.items.some((x) => x.id === task.source) && (
+                  <option value={task.source}>
+                    {selectedFile?.name ||
+                      t("Zugeordnete Datei", "Attached file")}
+                  </option>
+                )}
+              {fs.data?.items.map((f) => (
+                <option value={f.id} key={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {o?.unavailable && !task.source && (
+            <p role="alert">
+              {t(
+                "Bisherige Datei nicht mehr verfügbar. Wähle eine neue Datei oder speichere ohne Bezug.",
+                "Previous file unavailable. Choose a new file or save without it.",
+              )}
+            </p>
+          )}
+          {!event && s.repeat !== "once" && (
+            <CheckBox
+              label={t(
+                "Nur bei Dateiänderungen benachrichtigen. Der erste Lauf merkt den Stand.",
+                "Notify only when file content changes. The first run records a baseline.",
+              )}
+              value={s.changesOnly}
+              onChange={(changesOnly) => schedule({ changesOnly })}
+            />
+          )}
+          <Field
+            label={t("Zustellung", "Delivery")}
+            hint={
+              local
+                ? t(
+                    "Nur lokal. Externe Kanäle sind gesperrt.",
+                    "Local only. External channels are disabled.",
+                  )
+                : t(
+                    "Weitere Kanäle unter Aufgaben → Zustellwege verbinden.",
+                    "Connect more channels under Tasks → Delivery channels.",
+                  )
+            }
+          >
+            <select
+              value={s.destination || ""}
+              onChange={(e) =>
+                schedule({
+                  destination: e.target.value || null,
+                  channel:
+                    options.find((x: Obj) => x.id === e.target.value)?.kind ||
+                    "internal",
+                })
+              }
+            >
+              <option value="">Chatbob</option>
+              {missingDestination && (
+                <option disabled value={s.destination}>
+                  {t("Kanal nicht verfügbar", "Channel unavailable")}
+                </option>
+              )}
+              {!local &&
+                options.map((x: Obj) => (
+                  <option value={x.id} key={x.id}>
+                    Chatbob + {channelName(x.kind)} ·{" "}
+                    {x.kind === "email"
+                      ? h.user.email
+                      : t("Dieses Gerät", "This device")}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <details className="expand">
+            <summary>
+              {t(
+                "Ende, Ausnahmen und Zeitumstellung",
+                "End, exceptions and DST",
+              )}
+            </summary>
+            <div className="cols">
+              <Field label={t("Ende", "End")}>
+                <input
+                  type="datetime-local"
+                  value={s.until || ""}
+                  onChange={(e) => schedule({ until: e.target.value || null })}
+                />
+              </Field>
+              <Field
+                label={t(
+                  "Ausnahmen (JJJJ-MM-TT, …)",
+                  "Exceptions (YYYY-MM-DD, …)",
+                )}
+              >
+                <input
+                  value={s.exceptDates.join(",")}
+                  onChange={(e) =>
+                    schedule({
+                      exceptDates: e.target.value
+                        ? e.target.value.split(",").map((d) => d.trim())
+                        : [],
+                    })
+                  }
+                />
+              </Field>
+              <Field label={t("Doppelte Uhrzeit", "Ambiguous time")}>
+                <select
+                  value={s.fold}
+                  onChange={(e) => schedule({ fold: e.target.value })}
+                >
+                  <option value="ask">{t("Nachfragen", "Ask")}</option>
+                  <option value="first">{t("Erste", "First")}</option>
+                  <option value="second">{t("Zweite", "Second")}</option>
+                </select>
+              </Field>
+              <Field label={t("Fehlende Uhrzeit", "Missing time")}>
+                <select
+                  value={s.gap}
+                  onChange={(e) => schedule({ gap: e.target.value })}
+                >
+                  <option value="ask">{t("Nachfragen", "Ask")}</option>
+                  <option value="next">{t("Verschieben", "Shift")}</option>
+                  <option value="skip">{t("Überspringen", "Skip")}</option>
+                </select>
+              </Field>
+              <Field label={t("Verpasste Termine", "Missed runs")}>
+                <select
+                  value={s.missed}
+                  onChange={(e) => schedule({ missed: e.target.value })}
+                >
+                  <option value="once">
+                    {t("Einmal nachholen", "Catch up once")}
+                  </option>
+                  <option value="skip">{t("Überspringen", "Skip")}</option>
+                </select>
+              </Field>
+            </div>
+          </details>
+        </fieldset>
+        {plan && (
+          <div className="callout taskPreview" role="status">
+            <strong>{plan.title}</strong>
+            <p>{scheduleText(plan.schedule)}</p>
+            <p>
+              {plan.owner} · {channelName(plan.schedule.channel)}
+              {plan.schedule.channel !== "internal" &&
+                " · " +
+                  (plan.schedule.channel === "push"
+                    ? t("Dieses Gerät", "This device")
+                    : plan.target)}
+            </p>
+            <p>
+              {t("Ohne Modellaufruf", "No model call")} ·{" "}
+              {t("Je Zustellung", "Per delivery")} {price(plan.cost)}
+            </p>
+            {plan.source && (
+              <p>
+                {plan.source.name} · v{plan.source.rev}
+                {plan.local ? " · " + t("Nur lokal", "Local only") : ""}
+              </p>
+            )}
+            {plan.event ? (
+              <p>
+                {t(
+                  "Auslöser ist die nächste Dateiversion.",
+                  "The next file version triggers this task.",
+                )}
+              </p>
+            ) : (
+              <ol>
+                {plan.next.map((x: number) => (
+                  <li key={x}>{date(x, s.zone)}</li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )}
+        {error != null && <Issue error={error} />}
+        <div ref={bottom} className="formbuttons">
+          <button type="button" onClick={h.close} disabled={busy}>
+            {t("Abbrechen", "Cancel")}
+          </button>
+          <button
+            disabled={busy || needChoice || missingDestination}
+            className="primary"
+          >
+            {plan
+              ? t("Zeitplan speichern", "Save schedule")
+              : t("Vorschau", "Preview")}
+            <ArrowRight />
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function Next({ a }: { a: Obj }) {
+  return (
+    <>
+      {a.state === "active" && a.schedule.repeat === "event"
+        ? t("Bei neuer Dateiversion", "On a new file version")
+        : date(a.next, a.schedule.zone)}
+    </>
+  );
+}
+function TaskHistory({
+  a,
+  due,
+  close,
+}: {
+  a: Obj;
+  due?: number;
+  close: () => void;
+}) {
+  const h = useHub();
+  const versionNames: Obj = {
+    create: t("Erstellt", "Created"),
+    edit: t("Bearbeitet", "Edited"),
+    pause: t("Pausiert", "Paused"),
+    resume: t("Fortgesetzt", "Resumed"),
+    snooze: t("Verschoben", "Postponed"),
+    done: t("Erledigt", "Completed"),
+    prior: t("Bisherige Fassung", "Previous version"),
+  };
+  const runs =
+    due == null
+      ? a.runs
+      : [
+          ...a.runs.filter((x: Obj) => x.due === due),
+          ...a.runs.filter((x: Obj) => x.due !== due),
+        ];
+  return (
+    <Modal title={a.title} close={close} size="medium">
+      <div className="taskHistory stack">
+        <div>
+          <p>{scheduleText(a.schedule)}</p>
+          <p>
+            {t("Letzter Lauf", "Last run")} · {date(a.last, a.schedule.zone)}
+          </p>
+          <p>
+            {t("Nächster Lauf", "Next run")} · <Next a={a} />
+          </p>
+          <p>
+            {t("Zustellung", "Delivery")} · {channelName(a.schedule.channel)}
+          </p>
+        </div>
+        {a.file && (
+          <button
+            onClick={() => {
+              close();
+              h.show(a.file);
+            }}
+          >
+            <FileText />
+            {a.file.name}
+          </button>
+        )}
+        {a.unavailable && (
+          <small>
+            {t("Datei nicht mehr verfügbar", "File no longer available")}
+          </small>
+        )}
+        <details className="expand">
+          <summary>
+            {t("Änderungen", "Changes")} · {a.versions.length}
+          </summary>
+          {a.versions.map((v: Obj) => (
+            <section key={v.rev}>
+              <strong>
+                v{v.rev} · {versionNames[v.action]} ·{" "}
+                {date(v.changed, v.schedule.zone)}
+              </strong>
+              <p>
+                {v.title} · {scheduleText(v.schedule)}
+              </p>
+              <p>
+                {v.schedule.start.replace("T", " ")} ·{" "}
+                {channelName(v.schedule.channel)} · {status(v.state)}
+              </p>
+            </section>
+          ))}
+        </details>
+        <div>
+          <h3>{t("Ausführungen", "Runs")}</h3>
+          {!runs.length && <p>{t("Noch kein Lauf.", "No runs yet.")}</p>}
+          {due != null && !runs.some((x: Obj) => x.due === due) && (
+            <p>
+              {t(
+                "Dieser Lauf ist älter als die letzten 50 Einträge.",
+                "This run is older than the last 50 entries.",
+              )}
+            </p>
+          )}
+          {runs.map((r: Obj) => (
+            <section key={r.due} className={due === r.due ? "callout" : ""}>
+              <strong>
+                {date(r.executed, a.schedule.zone)} · v{r.rev} ·{" "}
+                {status(r.state)}
+              </strong>
+              <p>
+                {r.detail.manual
+                  ? t("Manuell gestartet", "Manual run")
+                  : (r.detail.event
+                      ? t("Dateiereignis", "File event")
+                      : t("Geplant", "Scheduled")) +
+                    " · " +
+                    date(r.due, a.schedule.zone)}
+                {r.detail.sourceRev
+                  ? " · " + t("Datei", "File") + " v" + r.detail.sourceRev
+                  : ""}
+              </p>
+              {r.detail.reason && <small>{r.detail.reason}</small>}
+              {r.delivery && (
+                <p>
+                  {channelName(r.detail.channel)} · {status(r.delivery.state)}
+                  {r.delivery.updated
+                    ? " · " + date(r.delivery.updated, a.schedule.zone)
+                    : ""}
+                </p>
+              )}
+              {r.delivery?.reason && <small>{r.delivery.reason}</small>}
+            </section>
+          ))}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+export function Tasks() {
+  const h = useHub(),
+    { data, error } = useData<Obj[]>("tasks", 12000),
+    [tab, show] = useState("all");
+  const [channels, manage] = useState(false);
+  const focusKey = ["task-focus", h.user.id],
+    savedKey = ["task-saved", h.user.id];
+  const { data: focus } = useQuery<Obj>({ queryKey: focusKey, enabled: false });
+  const { data: saved } = useQuery<string>({
+    queryKey: savedKey,
+    enabled: false,
+  });
+  const selected = data?.find((a) => a.id === focus?.id),
+    latest = data?.find((a) => a.id === saved);
+  const edit = (a: Obj) => h.open("task", { o: a });
+  async function send(a: Obj, k: string, minutes?: number) {
+    const external = k === "now" && a.schedule.channel !== "internal";
+    if (
+      external &&
+      !confirm(
+        t(
+          "Jetzt eine zusätzliche Zustellung auslösen? Es können Kosten entstehen.",
+          "Trigger an additional delivery now? Charges may apply.",
+        ) +
+          " · " +
+          channelName(a.schedule.channel),
+      )
+    )
+      return;
+    await post("tasks/" + a.id + "/" + k, {
+      rev: a.rev,
+      minutes,
+      confirm: external,
+    });
+    await invalidate("tasks", "notifications");
+  }
+  async function remove(a: Obj) {
+    if (
+      confirm(t("Aufgabe mit Verlauf löschen?", "Delete task and history?"))
+    ) {
+      await del("tasks/" + a.id + "?rev=" + a.rev);
+      await invalidate("tasks", "notifications");
+    }
+  }
+  const visible = data?.filter(
+    (a) =>
+      tab === "all" ||
+      a.state === tab ||
+      (tab === "soon" &&
+        a.next &&
+        a.next > Date.now() &&
+        a.next < Date.now() + 86400000) ||
+      (tab === "due" && a.next && a.next <= Date.now()) ||
+      (tab === "failed" &&
+        ["failed", "unknown"].includes(a.runs[0]?.delivery?.state)),
+  );
+  return (
+    <div className="taskPage">
+      <div className="formbar">
+        <h2>{t("Meine Erinnerungen", "My reminders")}</h2>
+        <div className="row wrap">
+          <button onClick={() => manage(true)}>
+            <Bell />
+            {t("Zustellwege", "Delivery channels")}
+          </button>
+          <button className="primary" onClick={() => h.open("task")}>
+            <Plus />
+            {t("Neue Aufgabe", "New task")}
+          </button>
+        </div>
+      </div>
+      {latest && (
+        <section
+          className="taskConfirmation callout"
+          aria-label={t("Gespeicherte Aufgabe", "Saved task")}
+        >
+          <div className="row">
+            <strong className="grow" role="status">
+              {t("Gespeichert", "Saved")} · {latest.title}
+            </strong>
+            <Icon
+              label={t("Bestätigung schließen", "Dismiss confirmation")}
+              onClick={() => cache.setQueryData(savedKey, null)}
+            >
+              <X />
+            </Icon>
+          </div>
+          <p>
+            {status(latest.state)} · <Next a={latest} /> ·{" "}
+            {latest.schedule.zone} · {channelName(latest.schedule.channel)}
+          </p>
+          <div className="row wrap">
+            <button onClick={() => edit(latest)}>
+              <Pencil />
+              {t("Bearbeiten", "Edit")}
+            </button>
+            {latest.state === "active" && (
+              <Action onRun={() => send(latest, "pause")}>
+                <Pause />
+                {t("Pausieren", "Pause")}
+              </Action>
+            )}
+            <Action onRun={() => remove(latest)}>
+              <Trash2 />
+              {t("Löschen", "Delete")}
+            </Action>
+          </div>
+        </section>
+      )}
+      <Tabs
+        tabs={{
+          all: t("Alle", "All"),
+          soon: t("Demnächst", "Upcoming"),
+          active: t("Aktiv", "Active"),
+          paused: t("Pausiert", "Paused"),
+          due: t("Fällig", "Due"),
+          done: t("Erledigt", "Done"),
+          failed: t("Fehler", "Failed"),
+        }}
+        value={tab}
+        change={show}
+      />
+      {error ? (
+        <Issue error={error} />
+      ) : !visible ? (
+        <Busy />
+      ) : visible.length ? (
+        <div className="dataList">
+          {visible.map((a) => (
+            <div key={a.id} className="entry">
+              <button className="grow" onClick={() => edit(a)}>
+                <CalendarClock />
+                <div className="entryName">
+                  <strong>{a.title}</strong>
+                  <small>
+                    <Next a={a} /> · {a.schedule.zone} · {status(a.state)}
+                  </small>
+                  {a.runs[0]?.delivery && (
+                    <small>
+                      {channelName(a.runs[0].detail.channel)} ·{" "}
+                      {status(a.runs[0].delivery.state)}
+                    </small>
+                  )}
+                </div>
+              </button>
+              {["active", "paused"].includes(a.state) && (
+                <Icon
+                  label={
+                    a.state === "active"
+                      ? t("Pausieren", "Pause")
+                      : t("Fortsetzen", "Resume")
+                  }
+                  onClick={() =>
+                    run(() =>
+                      send(a, a.state === "active" ? "pause" : "resume"),
+                    )
+                  }
+                >
+                  {a.state === "active" ? <Pause /> : <Play />}
+                </Icon>
+              )}
+              <Drop
+                align="end"
+                items={[
+                  {
+                    icon: Pencil,
+                    label: t("Bearbeiten", "Edit"),
+                    click: () => edit(a),
+                  },
+                  {
+                    icon: Play,
+                    label: t("Jetzt ausführen", "Run now"),
+                    click: () => send(a, "now"),
+                  },
+                  a.schedule.repeat !== "event" && {
+                    icon: AlarmClock,
+                    label: t("10 Minuten schlummern", "Snooze 10 min"),
+                    click: () => send(a, "snooze", 10),
+                  },
+                  a.schedule.repeat !== "event" && {
+                    icon: Clock,
+                    label: t("Verschieben", "Postpone"),
+                    click: () => {
+                      const n = Number(
+                        prompt(t("Minuten ab jetzt", "Minutes from now"), "60"),
+                      );
+                      if (n > 0) return send(a, "snooze", n);
+                    },
+                  },
+                  {
+                    icon: History,
+                    label: t("Verlauf", "History"),
+                    click: () => {
+                      cache.setQueryData(focusKey, { id: a.id });
+                    },
+                  },
+                  {
+                    icon: Check,
+                    label: t("Erledigt", "Complete"),
+                    click: () => send(a, "done"),
+                  },
+                  {
+                    icon: Trash2,
+                    label: t("Löschen", "Delete"),
+                    danger: true,
+                    click: () => remove(a),
+                  },
+                ]}
+              />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty
+          icon={Bell}
+          title={t("Keine Aufgaben in dieser Ansicht", "No tasks here")}
+        >
+          <p>
+            {t(
+              "Eine Erinnerung läuft auch bei geschlossenem Browser.",
+              "Reminders run even when your browser is closed.",
+            )}
+          </p>
+        </Empty>
+      )}
+      {selected && !h.dialog && (
+        <TaskHistory
+          a={selected}
+          due={focus?.due}
+          close={() => cache.setQueryData(focusKey, null)}
+        />
+      )}
+      {channels && <TaskChannels close={() => manage(false)} />}
+    </div>
+  );
+}

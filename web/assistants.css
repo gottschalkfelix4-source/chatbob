@@ -1,0 +1,170 @@
+.studioDialog.wide {
+  width: min(1060px, calc(100vw - 28px));
+}
+.studioDialog > .dialogHead {
+  position: sticky;
+  top: -22px;
+  z-index: 2;
+  background: var(--paper);
+  padding-block: 6px;
+  margin-bottom: 12px;
+}
+.studioGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 26px;
+  grid-template-rows: minmax(0, 1fr);
+  height: calc(100dvh - 160px);
+}
+.studioGrid .studioConfig,
+.studioGrid .studioTrial {
+  min-height: 0;
+}
+.studioGrid .studioBody,
+.studioGrid .studioTrial {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.studioGrid .studioBody {
+  min-height: 0;
+  flex: 1;
+  padding: 4px 12px 4px 4px;
+  margin-left: -4px;
+}
+.studioButtons {
+  flex: none;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.studioTrial {
+  background: var(--rail);
+  border-radius: 10px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.studioTrial .field {
+  font-weight: 550;
+}
+.studioTrial textarea {
+  min-height: 65px;
+}
+.studioHistory {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 126px;
+  flex: 1;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 15px;
+  margin-block: 5px;
+}
+.studioHistory > div {
+  max-width: 95%;
+  padding-bottom: 3px;
+}
+.studioHistory p,
+.studioConsent p,
+.studioPrompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.studioUser {
+  background: var(--soft);
+  border-radius: 8px;
+  align-self: flex-end;
+  padding: 6px 12px 10px !important;
+}
+.studioConsent {
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 12px;
+}
+.studioConsent p {
+  max-height: 96px;
+  overflow: auto;
+}
+.studioRelease {
+  border-top: 1px solid var(--edge);
+  margin-top: 7px;
+  padding-top: 12px;
+}
+.studioTokens button,
+.studioStarters button {
+  font-size: 14px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  min-height: 31px;
+}
+.studioStarters {
+  max-height: 108px;
+  overflow: auto;
+}
+.studioDialog .icon[aria-pressed="true"],
+.studioLibrary button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.studioPrompt {
+  max-height: 26dvh;
+  background: var(--rail);
+  padding: 14px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+.studioLibrary .studioOpen {
+  min-width: 0;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 9px;
+}
+.studioOpen > svg {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+.studioOpen .entryName {
+  gap: 4px;
+}
+@media (max-width: 780px), (max-height: 560px) {
+  .studioDialog > .dialogHead {
+    top: -17px;
+  }
+  .studioGrid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    height: auto;
+    gap: 18px;
+  }
+  .studioGrid .studioTrial,
+  .studioGrid .studioBody {
+    flex: auto;
+    overflow: visible;
+    margin: 0;
+  }
+  .studioGrid .studioBody {
+    padding: 0;
+  }
+  .studioTrial {
+    padding: 13px;
+  }
+  .studioHistory {
+    max-height: 44dvh;
+    flex: auto;
+  }
+  .studioDialog .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .studioLibrary .entry {
+    gap: 4px;
+  }
+  .studioLibrary .studioOpen {
+    padding-inline: 0;
+    gap: 9px;
+  }
+}

@@ -1,0 +1,99 @@
+x-restricted: &restricted
+  read_only: true
+  init: true
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 192
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  app:
+    <<: *restricted
+    image: ${CHATBOB_IMAGE:-${COMPOSE_PROJECT_NAME:-chatbob}-web:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - CHATBOB_DATA=/data/${CHATBOB_SLOT:-main}
+      - CHATBOB_PREFIX=${CHATBOB_PREFIX:-}
+      - CHATBOB_HTTPS=${CHATBOB_HTTPS:-0}
+      - CHATBOB_ORIGIN
+    ports:
+      - "127.0.0.1:${CHATBOB_PORT:-8177}:8177"
+    volumes:
+      - ${CHATBOB_STORAGE:-data}:/data
+      - bridge:/bridge:ro
+      - code-bridge:/code-bridge:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777
+    mem_limit: ${CHATBOB_MEMORY:-2g}
+    cpus: ${CHATBOB_CPUS:-3}
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  office:
+    <<: *restricted
+    image: ${CHATBOB_OFFICE_IMAGE:-${COMPOSE_PROJECT_NAME:-chatbob}-office:local}
+    build:
+      context: .
+      dockerfile: deploy/office.Dockerfile
+    network_mode: none
+    volumes:
+      - bridge:/bridge
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+    mem_limit: ${CHATBOB_OFFICE_MEMORY:-1536m}
+    cpus: ${CHATBOB_OFFICE_CPUS:-2}
+    restart: unless-stopped
+    stop_grace_period: 50s
+
+  code:
+    <<: *restricted
+    profiles: [code]
+    build:
+      context: .
+      dockerfile: deploy/code.Dockerfile
+    network_mode: none
+    volumes:
+      - code-bridge:/code-bridge
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 32
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib; assert pathlib.Path('/code-bridge/runner.sock').is_socket()"]
+      interval: 20s
+      timeout: 4s
+
+  ops:
+    <<: *restricted
+    profiles: [maintenance]
+    image: ${CHATBOB_IMAGE:-${COMPOSE_PROJECT_NAME:-chatbob}-web:local}
+    pull_policy: never
+    network_mode: none
+    environment:
+      CHATBOB_DATA: /data/${CHATBOB_SLOT:-main}
+      CHATBOB_TEMP: /data
+    volumes:
+      - ${CHATBOB_STORAGE:-data}:/data
+      - ${CHATBOB_ARCHIVES:-backups}:/backups
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    mem_limit: 1g
+    healthcheck:
+      disable: true
+    entrypoint: ["python", "-m", "server.maintenance"]
+    command: ["doctor"]
+
+volumes:
+  data:
+  backups:
+  bridge:
+  code-bridge:

@@ -1,0 +1,103 @@
+.avTimeline,
+.avReview,
+.avForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+  max-width: 860px;
+  align-self: center;
+  align-items: stretch;
+  overflow-wrap: anywhere;
+}
+.avTimeline p,
+.avTimeline figure,
+.avTimeline ol {
+  margin: 0;
+}
+.avTimeline summary {
+  cursor: pointer;
+}
+.avTimeline button {
+  white-space: normal;
+  max-width: 100%;
+}
+.avTimeline audio,
+.avTimeline video {
+  display: block;
+  width: 100%;
+  max-height: min(42vh, 520px);
+}
+.avTimeline video {
+  background: #151515;
+}
+.avTimeline .avCurrent {
+  padding: 8px 10px;
+  background: var(--paper);
+  max-height: 8em;
+  overflow: auto;
+  border-left: 3px solid var(--accent);
+}
+.avRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.avRow button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--tint);
+}
+.avForm,
+.avReview {
+  font-size: 0.94em;
+  background: var(--paper);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.avForm > button {
+  align-self: flex-start;
+}
+.avReview code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.avStamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.avFrames {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 10px;
+}
+.avFrames figcaption {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.avMarks {
+  list-style: none;
+  padding: 0;
+}
+.avMarks li {
+  padding: 10px 8px;
+  border-top: 1px solid var(--line);
+}
+.avMarks li.chosen {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.avMarks button {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--accent);
+}
+.avMarks p {
+  padding: 6px 2px 2px;
+  white-space: pre-wrap;
+}

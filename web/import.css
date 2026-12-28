@@ -1,0 +1,91 @@
+.importPicker {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 18px;
+}
+.importPicker > .stack {
+  min-height: 0;
+}
+.importPicker .find {
+  flex: none;
+}
+.importText,
+.importReport {
+  max-height: min(42dvh, 460px);
+}
+.importText {
+  padding: 16px;
+  background: var(--rail);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.importList {
+  max-height: calc(min(42dvh, 460px) - 93px);
+}
+.importItem {
+  min-width: 0;
+  padding: 4px 8px;
+  gap: 6px;
+  border-radius: 8px;
+}
+.importItem.current {
+  background: var(--soft);
+}
+.importItem button {
+  flex: 1;
+  align-items: flex-start;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 7px;
+  line-height: 1.3;
+}
+.importItem small {
+  display: block;
+  margin-top: 3px;
+}
+.importItem button svg,
+.importItem.current button {
+  color: var(--accent);
+}
+.importLine,
+.importFileLinks {
+  border-top: 1px solid var(--edge);
+  margin-top: 12px;
+  padding-top: 8px;
+}
+.importLine p {
+  white-space: pre-wrap;
+  line-height: 1.45;
+  margin-top: 3px;
+  font-size: 15px;
+}
+.importReport > .entry {
+  padding-right: 7px;
+}
+.importReport .entry:first-child {
+  padding-top: 0;
+}
+@media (max-width: 680px) {
+  .importPicker {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .importList {
+    max-height: 190px;
+  }
+  .importText {
+    max-height: 35dvh;
+  }
+  .importDialog .formbuttons {
+    gap: 7px;
+  }
+  .importDialog .formbuttons .primary {
+    flex-grow: 1;
+  }
+}
+@media (max-height: 480px) {
+  .importList,
+  .importText {
+    max-height: 220px;
+  }
+}

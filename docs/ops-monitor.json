@@ -1,0 +1,220 @@
+{
+  "timestamp": "2026-12-28T21:02:58+00:00",
+  "docker": "29.8.0 / 6.18.58.1-microsoft-standard-WSL2",
+  "compose": "5.5.1",
+  "platform": "Windows",
+  "engineCpu": 12,
+  "engineRamBytes": 33414705152,
+  "imagesBytes": {
+    "web": 408291684,
+    "office": 930666633,
+    "code": 317427676
+  },
+  "buildSeconds": 9.36,
+  "startSeconds": 22.11,
+  "officeNetwork": "lo",
+  "isolation": {
+    "uid": 10001,
+    "unexpectedAppFiles": 0
+  },
+  "libreoffice": "LibreOffice 26.8.3.1 680(Build:1)",
+  "tesseract": "tesseract 5.5.0",
+  "nginx": "nginx version: nginx/1.30.9",
+  "idle": {
+    "app": {
+      "currentBytes": 164229120,
+      "peakBytes": 175050752,
+      "cpuSeconds": 5.625
+    },
+    "office": {
+      "currentBytes": 25694208,
+      "peakBytes": 45932544,
+      "cpuSeconds": 1.373
+    },
+    "tls": {
+      "currentBytes": 18812928,
+      "peakBytes": 19955712,
+      "cpuSeconds": 0.184
+    },
+    "code": {
+      "currentBytes": 18165760,
+      "peakBytes": 24489984,
+      "cpuSeconds": 0.585
+    }
+  },
+  "browser": {
+    "chromium": "161.0.8219.4",
+    "secure": true,
+    "microphoneAPI": true,
+    "appScript": true
+  },
+  "auth": {
+    "secureCookie": true,
+    "crossOriginRejected": true,
+    "bootstrapDisabled": true
+  },
+  "workers": {
+    "office": {
+      "state": "ok",
+      "ms": 0.55
+    },
+    "code": {
+      "state": "ok",
+      "ms": 0.54
+    }
+  },
+  "voice": {
+    "pcmBytes": 32044,
+    "transport": "synthetic"
+  },
+  "transfer": {
+    "bytes": 17600044,
+    "roundtripSeconds": 0.656,
+    "oversizeStatus": 413
+  },
+  "pdf": {
+    "bytes": 29538,
+    "seconds": 0.734
+  },
+  "ocr": {
+    "expectedText": true,
+    "seconds": 0.391
+  },
+  "beforeOfficeStop": {
+    "app": {
+      "currentBytes": 190574592,
+      "peakBytes": 254304256,
+      "cpuSeconds": 9.48
+    },
+    "office": {
+      "currentBytes": 26800128,
+      "peakBytes": 67338240,
+      "cpuSeconds": 2.539
+    },
+    "tls": {
+      "currentBytes": 19107840,
+      "peakBytes": 21958656,
+      "cpuSeconds": 0.535
+    },
+    "code": {
+      "currentBytes": 18014208,
+      "peakBytes": 24621056,
+      "cpuSeconds": 0.787
+    }
+  },
+  "stoppedOffice": "offline",
+  "sse": {
+    "officeOffline": true,
+    "characters": 131072,
+    "events": 13,
+    "firstTextSeconds": 0.062,
+    "totalSeconds": 1.562
+  },
+  "timeout": {
+    "idleSeconds": 1,
+    "seconds": 1.047,
+    "state": "failed"
+  },
+  "monitor": {
+    "activity": {
+      "counts": {
+        "failed": 1,
+        "done": 1
+      },
+      "waiting": 0,
+      "running": 0,
+      "finished": 2,
+      "errors": 1,
+      "errorRate": 0.5,
+      "actions": 0,
+      "deliveries": 0
+    },
+    "timing": {
+      "queue": {
+        "count": 2,
+        "max": 5,
+        "mean": 4.5
+      },
+      "first": {
+        "count": 1,
+        "max": 24,
+        "mean": 24.0
+      },
+      "providerFirst": {
+        "count": 1,
+        "max": 19,
+        "mean": 19.0
+      },
+      "duration": {
+        "count": 2,
+        "max": 1486,
+        "mean": 1259.5
+      }
+    },
+    "process": {
+      "cpuSeconds": 5.5,
+      "aliveSeconds": 49,
+      "rss": 135741440,
+      "memoryUsed": 185958400,
+      "memoryLimit": 2147483648,
+      "memoryPeak": 254304256,
+      "memoryFree": 1961525248,
+      "cpuLimit": 3.0
+    }
+  },
+  "backup": {
+    "bytes": 18108470,
+    "allChecksSeconds": 8.5,
+    "restoreSeconds": 2.14
+  },
+  "beforeRecovery": {
+    "app": {
+      "currentBytes": 191291392,
+      "peakBytes": 254304256,
+      "cpuSeconds": 9.828
+    },
+    "tls": {
+      "currentBytes": 19644416,
+      "peakBytes": 21958656,
+      "cpuSeconds": 0.602
+    },
+    "code": {
+      "currentBytes": 18710528,
+      "peakBytes": 24621056,
+      "cpuSeconds": 1.069
+    }
+  },
+  "database": {
+    "integrity": "ok",
+    "schema": 1,
+    "sqlite": "3.46.1",
+    "references": "ok",
+    "vault": "ok",
+    "sizeBytes": 18141184,
+    "originalFileMatches": true,
+    "oldSessionRejected": true
+  },
+  "afterRecovery": {
+    "app": {
+      "currentBytes": 100016128,
+      "peakBytes": 162648064,
+      "cpuSeconds": 2.806
+    },
+    "office": {
+      "currentBytes": 18874368,
+      "peakBytes": 26771456,
+      "cpuSeconds": 0.424
+    },
+    "tls": {
+      "currentBytes": 19898368,
+      "peakBytes": 21958656,
+      "cpuSeconds": 0.672
+    },
+    "code": {
+      "currentBytes": 18640896,
+      "peakBytes": 26836992,
+      "cpuSeconds": 1.237
+    }
+  },
+  "testVolumesRemoved": true
+}

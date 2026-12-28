@@ -1,0 +1,86 @@
+.taskPage,
+.taskForm,
+.taskHistory,
+.taskConfirmation,
+.taskPreview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.taskPage .formbar {
+  flex-wrap: wrap;
+}
+.taskPage .formbar > .row {
+  gap: 6px;
+  max-width: 100%;
+}
+.taskPage .entry > .grow {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.taskPage .entryName {
+  min-width: 0;
+  text-align: left;
+}
+.taskForm fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.taskForm .expand .cols {
+  margin-top: 12px;
+}
+.taskForm input,
+.taskForm select {
+  max-width: 100%;
+  min-width: 0;
+}
+.taskConfirmation {
+  margin: 0 0 18px;
+}
+.taskConfirmation p,
+.taskPreview p,
+.taskHistory p {
+  margin: 6px 0;
+}
+.taskHistory section {
+  padding-block: 12px;
+}
+.taskHistory section + section {
+  border-top: 1px solid var(--line);
+}
+.taskHistory section p,
+.taskHistory section small,
+.taskPreview p,
+.taskPreview ol {
+  font-size: 0.92em;
+}
+.taskPreview ol {
+  padding-inline-start: 24px;
+  margin-bottom: 0;
+}
+.taskPreview ol li {
+  padding: 1px 0;
+}
+.taskForm .formbuttons {
+  padding-block: 8px;
+}
+@media (max-width: 520px) {
+  .taskPage .formbar {
+    align-items: flex-start;
+  }
+  .taskPage .formbar > .row {
+    justify-content: flex-start;
+  }
+  .taskPage .formbar > .row > button {
+    padding-inline: 7px;
+  }
+  .taskForm .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .taskForm input[type="datetime-local"] {
+    width: 100%;
+    box-sizing: border-box;
+  }
+}

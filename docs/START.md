@@ -1,0 +1,46 @@
+# Arbeiten mit Chatbob
+
+## Erster Start und Anbieter
+
+1. Starte die [Docker-Installation](../README.md#start-mit-docker-compose) oder die [Unraid-Installation](UNRAID.md). Verwende den einmaligen Code aus der lokalen Konsole für dein erstes Administratorkonto. Wähle im Zweifel die geschlossene Registrierung.
+2. Unter **Verwaltung → Verbindungen** eine Verbindung hinzufügen. Für einen OpenAI-kompatiblen Chatdienst das Profil **Chat Completions** wählen. Trage Name, Basisadresse einschließlich eines eventuell erforderlichen Pfades und den Schlüssel ein. Das angezeigte Ziel vor dem Speichern prüfen. Die Adresse darf kein Kennwort und keine Abfrageparameter enthalten.
+3. Das Speichern einer neuen Verbindung ruft den Modellkatalog ab. Chatbob übernimmt ausdrücklich als Chatmodelle gemeldete Einträge. Fehlt die Listenroute, bleibt die manuelle Eingabe der exakten Modell-ID möglich. Die Listenprüfung aktualisiert vorhandene Profile. Manuelle Grenzen bleiben wirksam. Wenn der Katalog getrennte Eingabe- und Ausgabegrenzen meldet, sind diese getrennt zu lesen. Das tatsächliche Antwortbudget kann kleiner sein.
+4. Über **Test** eine neutrale Frage, Streaming oder Abbruch prüfen. Diese Proben können Kosten verursachen. Wähle anschließend im Eingabefeld das gewünschte Modell und stelle eine erste Frage. Der Dienst erhält bei normalen externen Chats die Frage und den verwendbaren Verlauf. Ein Wechsel des Ziels oder zusätzlicher Kontext kann eine Rückfrage direkt an der Eingabe auslösen.
+5. Lege unter **Verwaltung → Gruppen** eine Gruppe mit den benötigten Rechten an. Wähle beim Bearbeiten des Modells diese Gruppe aus. Prüfe auch die Verbindungsfreigabe. Ein persönlicher Schlüssel bleibt an sein Konto gebunden. Ein allgemeines Chat-Recht allein macht ein gesperrtes Modell nicht nutzbar. Neue Konten, Sitzungen und Wiederherstellung sind im [Kontenhandbuch](ACCOUNTS.md) beschrieben.
+
+### Sprache und Dokumentensuche
+
+Bei einer zentralen Verbindung können eindeutig gemeldete Dienste für Erkennung, Ausgabe, Embeddings und Sortierung freie Dienstplätze belegen. Bereits gesetzte Ziele behalten Vorrang. Prüfe in der Verwaltung die Zuordnung und gegebenenfalls die Stimmen-ID. Die [Sprachhilfe](VOICE.md) erklärt die Gerätewahl und das zusätzliche CPU-Profil. Der Zugriff auf ein Mikrofon über eine LAN-Adresse erfordert im Browser in der Regel [HTTPS](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia). Lokales Loopback funktioniert auch ohne TLS.
+
+Für einen lokalen Erststart mit einem eigenen AI-Router-Konto ist vor der Kontoeinrichtung optional `docker compose exec app python -m server.bootstrap --airouter` verfügbar. Das Terminal fragt verdeckt nach dem Schlüssel. Die verschlüsselte Vorgabe wird nur vom ersten Administratorkonto übernommen und verfällt ungenutzt nach 90 Tagen. Der Befehl erzeugt keinen Netzaufruf. Für andere Anbieter genügt die Weboberfläche.
+
+## Tägliche Nutzung
+
+- **Fragen.** Enter sendet, Umschalt+Enter erzeugt eine neue Zeile. Die Taste mit dem Quadrat stoppt die Antwort. Beim Hochscrollen bleibt deine Leseposition erhalten. Frühere Fragen lassen sich bearbeiten. Das erzeugt einen alternativen Zweig.
+- **Modell wechseln.** Den Namen rechts im Eingabefeld anklicken. Ein Regler erscheint nur bei unterstützten Aufwandstufen. Über die Modellauswahl gelangst du zu weiteren Profilen, Favoriten und zum Vergleich. Bei mehreren Antworten mit **Hier weiterchatten** einen Zweig wählen.
+- **Dateien und Werkzeuge.** Das Plus öffnet ein durchsuchbares Menü. Dateien lassen sich auch direkt auf den Chat ziehen. Bestätige zusätzliche Datenziele erst nach Prüfung. Die globale Suche öffnet sich mit Strg+K, die übrigen Kürzel stehen im Profilmenü.
+- **Sprechen.** Die blaue Taste beginnt bei eingerichteter Sprache die Unterhaltung. Das Mikrofon daneben diktiert in die Eingabe. Die Browserfreigabe ist erforderlich. Spracheinstellungen sind im Profil erreichbar.
+- **Privat arbeiten.** Im neuen Chat schränkt das Schloss die Verarbeitung auf zulässige lokale Ziele ein. Ein temporärer Chat verbleibt für maximal eine Stunde auf dem Server, sofern du ihn nicht übernimmst. Bereits an externe Dienste übertragene Daten unterliegen deren Regeln. Persönliche Erinnerungen sind im Profil einsehbar, änderbar und löschbar.
+- **Quellen verwenden.** Eine Sammlung in der Bibliothek anlegen, Dateien hinzufügen und den [Index prüfen](KNOWLEDGE.md). Vor einer externen Vektorisierung Ziel und Umfang kontrollieren. Bei veralteten Versionen den Index aktualisieren.
+
+## Dokumente
+
+### Excel-Beispiel
+
+1. Lade [Kosten.xlsx](../tests/fixtures/Kosten.xlsx) hoch. Alternativ ein neues Excel-Dokument mit den Beispieldaten erstellen. Öffne das Blatt **Planung**. Die Summe in D5 beträgt 3.300 Euro.
+2. Wähle C3, klicke **Mit KI bearbeiten** und schreibe „Ändere ausschließlich den Einzelpreis in Planung!C3 von 150 auf 165.“ Eine vorgeschlagene Änderung ist ein Entwurf. Die Vorschau zeigt 3.360 Euro. Verwerfen lässt das Original unverändert.
+3. Prüfe Änderung, Formeln und Bericht. Bestätige die neue Version und frage im Chat „Warum genau 60 Euro mehr?“. Bei vier Einheiten steigt der Betrag um viermal 15 Euro.
+4. Ändere die Stückzahl in B3 von vier auf fünf und speichere. Die Summe ist nun 3.525 Euro. Lade die XLSX herunter und kontrolliere beide Blätter. Über die Versionen kannst du eine ältere Fassung wiederherstellen. Bei einem Konflikt beide Fassungen behalten und die Änderungen als Kopie sichern.
+
+### Grenzen
+
+| Format | Bearbeitung und Kontrolle |
+| --- | --- |
+| DOCX | Strukturierte Absätze und Tabellen, einzelne Formatierungen und gezielte Textänderungen. Die Druckansicht benötigt den Office-Dienst. |
+| XLSX | Zellbereiche, Formeln des unterstützten Teilumfangs, Blätter und Diagramme. Fremde oder komplexe Formeln im Zielprogramm nachrechnen. [openpyxl berechnet Formeln nicht selbst](https://openpyxl.readthedocs.io/en/stable/simple_formulae.html) und [kann Formen verlieren](https://openpyxl.readthedocs.io/en/stable/tutorial.html). |
+| PPTX | Folien, editierbare Textobjekte, Reihenfolge und Notizen. Animationen, Spezialformen und ungewöhnliche Schriftarten am Original prüfen. |
+| PDF und Bilder | Seitenansicht, lokale OCR für Deutsch und Englisch, Markierungen und Kommentare bei PDF. Erkannten Text vor Gebrauch prüfen. Das optionale OCR-Modell erhält nur die ausgewählte Bildseite. |
+| CSV und TSV | Import mit Vorschau, Kodierung und Feldtypen. Beim Export die Behandlung von Formeleingaben beachten. |
+| Ältere Office- und OpenDocument-Dateien | Import als separate Kopie über den netzlosen Office-Dienst, Original bleibt erhalten. |
+
+Der Dateifilter akzeptiert bis zu 32 MiB pro Original. Gruppenlimits können kleiner sein. Für Office-Pakete gelten höchstens 1.800 Einträge und insgesamt 110 MiB entpackter Inhalt. Aktive, beschädigte und verschlüsselte Dokumente werden zurückgewiesen oder eingeschränkt. Geschützte Dateien lokal entsperren. Komplexe Bearbeitungen immer im vorgesehenen Zielprogramm prüfen. Die Anwendung deckt einen Teil der Formatfunktionen ab.

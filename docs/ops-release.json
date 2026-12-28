@@ -1,0 +1,240 @@
+{
+  "timestamp": "2026-12-28T21:22:03+00:00",
+  "docker": "29.8.0 / 6.18.58.1-microsoft-standard-WSL2",
+  "compose": "5.5.1",
+  "platform": "Windows",
+  "engineCpu": 12,
+  "engineRamBytes": 33414705152,
+  "imagesBytes": {
+    "web": 408523128,
+    "office": 1487841771,
+    "code": 317427676
+  },
+  "buildSeconds": 11.3,
+  "startSeconds": 22.64,
+  "officeNetwork": "lo",
+  "isolation": {
+    "uid": 10001,
+    "unexpectedAppFiles": 0
+  },
+  "libreoffice": "LibreOffice 26.8.3.1 680(Build:1)",
+  "tesseract": "tesseract 5.5.0",
+  "nginx": "nginx version: nginx/1.30.9",
+  "idle": {
+    "app": {
+      "currentBytes": 100159488,
+      "peakBytes": 110780416,
+      "cpuSeconds": 6.442
+    },
+    "office": {
+      "currentBytes": 19275776,
+      "peakBytes": 48586752,
+      "cpuSeconds": 1.246
+    },
+    "tls": {
+      "currentBytes": 9273344,
+      "peakBytes": 11591680,
+      "cpuSeconds": 0.157
+    },
+    "code": {
+      "currentBytes": 18522112,
+      "peakBytes": 23379968,
+      "cpuSeconds": 0.861
+    }
+  },
+  "browser": {
+    "chromium": "161.0.8219.4",
+    "secure": true,
+    "microphoneAPI": true,
+    "appScript": true
+  },
+  "auth": {
+    "secureCookie": true,
+    "crossOriginRejected": true,
+    "bootstrapDisabled": true
+  },
+  "workers": {
+    "office": {
+      "state": "ok",
+      "ms": 0.49
+    },
+    "code": {
+      "state": "ok",
+      "ms": 0.45
+    }
+  },
+  "websocket": {
+    "status": 101,
+    "missingLogin": 403,
+    "crossOrigin": 403,
+    "invalidTicket": 428,
+    "regularHttp": 200
+  },
+  "voice": {
+    "pcmBytes": 32044,
+    "transport": "synthetic"
+  },
+  "transfer": {
+    "bytes": 17600044,
+    "roundtripSeconds": 1.14,
+    "oversizeStatus": 413
+  },
+  "pdf": {
+    "bytes": 29538,
+    "seconds": 1.031
+  },
+  "ocr": {
+    "expectedText": true,
+    "seconds": 0.531
+  },
+  "ffmpeg": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "ffmpegGplEnabled": true,
+  "av": {
+    "audioBytes": 96334,
+    "frameBytes": 242,
+    "pcmRate": 16000,
+    "channels": 1
+  },
+  "beforeOfficeStop": {
+    "app": {
+      "currentBytes": 126574592,
+      "peakBytes": 190279680,
+      "cpuSeconds": 12.016
+    },
+    "office": {
+      "currentBytes": 19177472,
+      "peakBytes": 59420672,
+      "cpuSeconds": 3.789
+    },
+    "tls": {
+      "currentBytes": 9428992,
+      "peakBytes": 11784192,
+      "cpuSeconds": 0.593
+    },
+    "code": {
+      "currentBytes": 17989632,
+      "peakBytes": 23379968,
+      "cpuSeconds": 1.205
+    }
+  },
+  "stoppedOffice": "offline",
+  "sse": {
+    "officeOffline": true,
+    "characters": 131072,
+    "events": 15,
+    "firstTextSeconds": 0.109,
+    "totalSeconds": 1.578
+  },
+  "timeout": {
+    "idleSeconds": 1,
+    "seconds": 1.078,
+    "state": "failed"
+  },
+  "monitor": {
+    "activity": {
+      "counts": {
+        "failed": 1,
+        "done": 1
+      },
+      "waiting": 0,
+      "running": 0,
+      "finished": 2,
+      "errors": 1,
+      "errorRate": 0.5,
+      "actions": 0,
+      "deliveries": 0
+    },
+    "timing": {
+      "queue": {
+        "count": 2,
+        "max": 6,
+        "mean": 6
+      },
+      "first": {
+        "count": 1,
+        "max": 38,
+        "mean": 38
+      },
+      "providerFirst": {
+        "count": 1,
+        "max": 32,
+        "mean": 32
+      },
+      "duration": {
+        "count": 2,
+        "max": 1503,
+        "mean": 1280
+      }
+    },
+    "process": {
+      "cpuSeconds": 7.29,
+      "aliveSeconds": 53,
+      "rss": 137244672,
+      "memoryUsed": 121716736,
+      "memoryLimit": 2147483648,
+      "memoryPeak": 190279680,
+      "memoryFree": 2025766912,
+      "cpuLimit": 3
+    }
+  },
+  "backup": {
+    "bytes": 18108470,
+    "offlineDrill": true,
+    "allChecksSeconds": 18.109,
+    "restoreSeconds": 3.171
+  },
+  "cleanup": {
+    "recent": true,
+    "durationMs": 1.46
+  },
+  "beforeRecovery": {
+    "app": {
+      "currentBytes": 126554112,
+      "peakBytes": 190279680,
+      "cpuSeconds": 12.976
+    },
+    "tls": {
+      "currentBytes": 9785344,
+      "peakBytes": 12103680,
+      "cpuSeconds": 0.733
+    },
+    "code": {
+      "currentBytes": 18530304,
+      "peakBytes": 23621632,
+      "cpuSeconds": 1.505
+    }
+  },
+  "database": {
+    "integrity": "ok",
+    "schema": 1,
+    "sqlite": "3.46.1",
+    "references": "ok",
+    "vault": "ok",
+    "sizeBytes": 18141184,
+    "originalFileMatches": true,
+    "oldSessionRejected": true
+  },
+  "afterRecovery": {
+    "app": {
+      "currentBytes": 100548608,
+      "peakBytes": 162795520,
+      "cpuSeconds": 3.694
+    },
+    "office": {
+      "currentBytes": 18350080,
+      "peakBytes": 23969792,
+      "cpuSeconds": 0.473
+    },
+    "tls": {
+      "currentBytes": 9461760,
+      "peakBytes": 12148736,
+      "cpuSeconds": 0.798
+    },
+    "code": {
+      "currentBytes": 19136512,
+      "peakBytes": 23621632,
+      "cpuSeconds": 1.806
+    }
+  },
+  "testVolumesRemoved": true
+}

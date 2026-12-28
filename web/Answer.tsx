@@ -1,0 +1,505 @@
+import { memo, lazy, Suspense } from "react";
+import {
+  Check,
+  Copy,
+  Download,
+  FileCode2,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  Volume2,
+  GitBranch,
+  Pencil,
+  ThumbsUp,
+  ThumbsDown,
+  Info,
+  Layers,
+  ExternalLink,
+  ArrowUpRight,
+  PanelRightOpen,
+  CircleStop,
+} from "lucide-react";
+import {
+  type Msg,
+  type Ref,
+  type Obj,
+  good,
+  fail,
+  post,
+  t,
+  invalidate,
+  readableState,
+  saveText,
+  date,
+  run,
+} from "./api";
+import { Icon, KindIcon, Issue, Action, Drop } from "./ui";
+import { useHub, descend } from "./state";
+import { newTurn, useStreamText } from "./streamMotion";
+import { ResearchActivity } from "./Research";
+import { call, del } from "./api";
+
+export async function copy(text: string) {
+  await navigator.clipboard.writeText(text);
+  good(t("Kopiert", "Copied"));
+}
+const Simple = lazy(() =>
+  import("./Rich").then((m) => ({ default: m.Render })),
+);
+const Advanced = lazy(() => import("./AdvancedText"));
+export const Rich = memo(function Rich(props: {
+  text: string;
+  cite?: (i: number) => void;
+}) {
+  const Render =
+    props.text.includes("$") ||
+    props.text.includes(String.fromCharCode(96).repeat(3)) ||
+    props.text.includes("~~~")
+      ? Advanced
+      : Simple;
+  return (
+    <Suspense
+      fallback={
+        <div className="prose" style={{ whiteSpace: "pre-wrap" }}>
+          {props.text}
+        </div>
+      }
+    >
+      <Render {...props} />
+    </Suspense>
+  );
+});
+export function FileTag({
+  file,
+  remove,
+  click,
+}: {
+  file: Ref;
+  remove?: () => void;
+  click?: () => void;
+}) {
+  const h = useHub();
+  return (
+    <div className="filetag">
+      <button type="button" onClick={click || (() => h.show(file))}>
+        <KindIcon ext={file.ext || file.name.split(".").at(-1)} />
+        <span>
+          <b className="ellipsis">{file.name}</b>
+          <small>
+            {file.anchor && file.anchor + " · "}v{file.rev}
+          </small>
+        </span>
+      </button>
+      {remove && (
+        <Icon
+          label={t("Entfernen", "Remove") + " " + file.name}
+          onClick={remove}
+        >
+          ×
+        </Icon>
+      )}
+    </div>
+  );
+}
+export function Answer({
+  m,
+  redo,
+  edit,
+  stop,
+  comparison = false,
+}: {
+  m: Msg;
+  redo: (m: Msg, mid?: string, exclude?: string[]) => void;
+  edit: (m: Msg) => void;
+  stop: (id: string) => void;
+  comparison?: boolean;
+}) {
+  const h = useHub(),
+    msgs = h.chat?.messages || [];
+  const siblings = msgs.filter(
+    (n) => n.parent === m.parent && n.role === m.role,
+  );
+  const idx = siblings.findIndex((x) => x.id === m.id);
+  const me = m.role === "user",
+    busy = ["waiting", "running"].includes(m.state),
+    meta = m.meta;
+  const text = useStreamText(m, busy);
+  const revealing = !me && (busy || text.length < m.text.length);
+  const own = m.owner === h.user.id;
+  const act = h.chat?.editable;
+  const f = (v: number) =>
+    run(async () => {
+      await post("messages/" + m.id + "/feedback", {
+        value: meta.feedback === v ? 0 : v,
+      });
+      await invalidate("chats");
+    });
+  const files = (meta.context || []).filter((x: Obj) => x.kind === "file");
+  return (
+    <article
+      id={"msg-" + m.id}
+      tabIndex={-1}
+      className={
+        "msg " +
+        (me ? "question" : "reply") +
+        (newTurn(m.id) ? " arrive" : "") +
+        (revealing ? " revealing" : "")
+      }
+      aria-label={
+        me
+          ? t("Frage", "Question")
+          : meta.origin?.model || t("Antwort", "Answer")
+      }
+    >
+      {meta.files?.length > 0 && (
+        <div className="row wrap end">
+          {meta.files.map((file: Ref) => (
+            <FileTag key={file.id} file={file} />
+          ))}
+        </div>
+      )}
+      {me && own && meta.omitFromContext === 1 && (
+        <small>
+          {t("Vom KI-Kontext ausgeschlossen", "Excluded from AI context")}
+        </small>
+      )}
+      {me && own && meta.memorySaved && (
+        <div className="row wrap end">
+          <small>
+            {t(
+              "Persönliche Präferenz gespeichert",
+              "Personal preference saved",
+            )}
+          </small>
+          <Action
+            className="link"
+            onRun={async () => {
+              await del(
+                "memory/" + meta.memorySaved + "?base=" + meta.memorySavedBase,
+              );
+              await invalidate("memory", "chats");
+            }}
+          >
+            {t("Rückgängig", "Undo")}
+          </Action>
+        </div>
+      )}
+      {me && own && meta.memoryOffer && (
+        <div className="row wrap end">
+          <small>
+            {t(
+              "Als persönliche Präferenz übernehmen?",
+              "Save as a personal preference?",
+            )}
+          </small>
+          <Action
+            className="link"
+            onRun={async () => {
+              const entries = await call<Obj[]>("memory");
+              const o = entries.find((x) => x.id === meta.memoryOffer);
+              h.open("memory", {
+                o,
+                text: m.text,
+                source: m.chat,
+                message: m.id,
+              });
+            }}
+          >
+            {t("Prüfen", "Review")}
+          </Action>
+          <Action
+            className="link"
+            onRun={async () => {
+              await post("memory-offers/" + m.id + "/dismiss");
+              await invalidate("chats");
+            }}
+          >
+            {t("Nein", "No")}
+          </Action>
+        </div>
+      )}
+      {!me && (
+        <div className={"from" + (comparison ? " showModel" : "")}>
+          <strong>{meta.origin?.model || "Chatbob"}</strong>
+          {meta.origin?.provider &&
+            meta.origin.provider !== meta.origin.model && (
+              <span>{meta.origin.provider}</span>
+            )}
+          {busy && (
+            <span role="status" className="srText">
+              {readableState(m.state)}
+            </span>
+          )}
+          {comparison && busy && (
+            <Icon label={t("Stoppen", "Stop")} onClick={() => stop(m.id)}>
+              <CircleStop />
+            </Icon>
+          )}
+        </div>
+      )}
+      {meta.events?.length > 0 && (
+        <details>
+          <summary>
+            {t("Aktivität", "Activity")} · {meta.events.length}
+          </summary>
+          {meta.events.map((ev: Obj, i: number) => (
+            <p key={i}>
+              {ev.text} · {ev.ms} ms
+            </p>
+          ))}
+        </details>
+      )}
+      {!me && <ResearchActivity m={m} />}
+      {revealing && !text && <span className="thinking" aria-hidden="true" />}
+      {me ? (
+        <div className="bubble">{m.text}</div>
+      ) : meta.proposalState ? (
+        <div className="stack tight">
+          {meta.proposalState === "accepted" ? (
+            <>
+              <p>
+                {t("Änderungen gespeichert", "Changes saved")} · v
+                {meta.acceptedRev}
+              </p>
+              {files[0] && (
+                <button
+                  onClick={() =>
+                    h.show({ ...files[0], rev: meta.acceptedRev } as Ref)
+                  }
+                >
+                  <Layers />
+                  {t("Version öffnen", "Open version")}
+                </button>
+              )}
+            </>
+          ) : (
+            <p>
+              {meta.proposalState === "copied"
+                ? t(
+                    "Als separate Kopie gespeichert.",
+                    "Saved as a separate copy.",
+                  )
+                : meta.proposalState === "rejected"
+                  ? t("Vorschlag verworfen.", "Proposal discarded.")
+                  : t(
+                      "Der Vorschlag ist überholt.",
+                      "The proposal is outdated.",
+                    )}
+            </p>
+          )}
+        </div>
+      ) : meta.proposal ? (
+        <div className="stack tight">
+          <p>
+            {t(
+              "Der Änderungsvorschlag liegt als Entwurf vor. Das Original ist unverändert.",
+              "The proposed edit is a draft. The original is unchanged.",
+            )}
+          </p>
+          <button
+            onClick={() =>
+              h.show({ ...files[0], proposal: meta.proposal } as Ref)
+            }
+          >
+            <Layers />
+            {t("Änderungen prüfen", "Review changes")}
+          </button>
+        </div>
+      ) : (
+        <Rich
+          text={text}
+          cite={
+            meta.sources?.length
+              ? (index) => {
+                  if (index >= 0 && meta.sources[index])
+                    h.open("sources", { m, index });
+                }
+              : undefined
+          }
+        />
+      )}
+      {meta.error && <Issue error={meta.error} />}
+      {meta.heard !== undefined && (
+        <small>
+          {t(
+            "Wiedergabe unterbrochen · ca. " +
+              meta.heard +
+              " Zeichen abgespielt",
+            "Playback interrupted · about " + meta.heard + " characters played",
+          )}
+        </small>
+      )}
+      {!meta.error && m.state !== "done" && !busy && (
+        <small>{readableState(m.state)}</small>
+      )}
+      {files.length > 0 && (
+        <div className="sources">
+          {files.map((x: Obj) => (
+            <button
+              key={x.id}
+              onClick={() =>
+                h.show({ ...x, anchor: x.anchor || x.sources?.[0] } as Ref)
+              }
+            >
+              <KindIcon ext={x.name.split(".").at(-1)} />
+              {x.name} · v{x.rev} {x.anchor || ""} <ArrowUpRight />
+            </button>
+          ))}
+        </div>
+      )}
+      {meta.sources?.length > 0 && (
+        <div className="sources">
+          {meta.sources.map((s: Obj, i: number) => (
+            <button key={i} onClick={() => h.open("sources", { m, index: i })}>
+              [{i + 1}] {s.title?.slice(0, 42)}
+              <ExternalLink />
+            </button>
+          ))}
+        </div>
+      )}
+      <div
+        className="msgActions"
+        data-model={!me && !revealing ? meta.origin?.model : undefined}
+      >
+        {siblings.length > 1 && !comparison && (
+          <div className="row">
+            <Icon
+              label={t("Vorheriger Zweig", "Previous branch")}
+              disabled={idx === 0}
+              onClick={() => h.branch(descend(msgs, siblings[idx - 1].id))}
+            >
+              <ChevronLeft />
+            </Icon>
+            <small>
+              {idx + 1} / {siblings.length}
+            </small>
+            <Icon
+              label={t("Nächster Zweig", "Next branch")}
+              disabled={idx === siblings.length - 1}
+              onClick={() => h.branch(descend(msgs, siblings[idx + 1].id))}
+            >
+              <ChevronRight />
+            </Icon>
+          </div>
+        )}
+        {!busy && !revealing && m.text && (
+          <>
+            <Icon
+              label={t("Kopieren", "Copy")}
+              onClick={() => run(() => copy(m.text))}
+            >
+              <Copy />
+            </Icon>
+            {me ? (
+              act && (
+                <Icon
+                  label={t("Frage bearbeiten", "Edit question")}
+                  onClick={() => edit(m)}
+                >
+                  <Pencil />
+                </Icon>
+              )
+            ) : (
+              <>
+                {h.can("voice") && (
+                  <Icon
+                    label={t("Vorlesen", "Read aloud")}
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent("bob:read", { detail: m }),
+                      )
+                    }
+                  >
+                    <Volume2 />
+                  </Icon>
+                )}
+                {own && (
+                  <>
+                    <Icon
+                      className={meta.feedback === 1 ? "active" : ""}
+                      label={t("Hilfreich", "Helpful")}
+                      onClick={() => f(1)}
+                    >
+                      <ThumbsUp />
+                    </Icon>
+                    <Icon
+                      className={meta.feedback === -1 ? "active" : ""}
+                      label={t("Nicht hilfreich", "Not helpful")}
+                      onClick={() => f(-1)}
+                    >
+                      <ThumbsDown />
+                    </Icon>
+                  </>
+                )}
+                {act && (
+                  <Icon
+                    label={t("Erneut erzeugen", "Regenerate")}
+                    onClick={() => redo(m)}
+                  >
+                    <RotateCcw />
+                  </Icon>
+                )}
+                <Drop
+                  items={[
+                    {
+                      icon: Info,
+                      label: t("Verwendeter Kontext", "Context used"),
+                      click: () => h.open("context", { m, redo }),
+                    },
+                    act && {
+                      icon: GitBranch,
+                      label: t("Hier fortsetzen", "Continue here"),
+                      click: () => h.branch(m.id),
+                    },
+                    ...h.catalog.models
+                      .filter((x) => x.id !== m.model && act)
+                      .map((x) => ({
+                        icon: RotateCcw,
+                        label: x.name,
+                        hint: x.provider,
+                        click: () => redo(m, x.id),
+                      })),
+                    {
+                      icon: FileCode2,
+                      label: t("Als Dokument öffnen", "Open as document"),
+                      click: () => h.open("code", { src: m.text, lang: "md" }),
+                    },
+                    {
+                      icon: Download,
+                      label: t("Als Markdown speichern", "Save Markdown"),
+                      click: () => saveText(m.text, "Chatbob.md"),
+                    },
+                  ]}
+                />
+              </>
+            )}
+          </>
+        )}
+        {!busy && !me && !m.text && act && (
+          <button className="link" onClick={() => redo(m)}>
+            <RotateCcw />
+            {t("Erneut versuchen", "Retry")}
+          </button>
+        )}
+      </div>
+      {comparison && !busy && (
+        <>
+          <small>
+            {meta.duration} ms ·{" "}
+            {meta.usage?.cost == null
+              ? t("Kosten unbekannt", "Cost unknown")
+              : meta.usage.cost + " " + meta.origin.currency}
+          </small>
+          <button
+            onClick={() => {
+              h.choose([m.model]);
+              h.branch(m.id);
+            }}
+          >
+            {t("Hier weiterchatten", "Continue here")}
+          </button>
+        </>
+      )}
+    </article>
+  );
+}

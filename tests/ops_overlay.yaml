@@ -1,0 +1,30 @@
+# Only for tests/ops_smoke.py. The app and probe have no internet route.
+services:
+  code:
+    image: ${COMPOSE_PROJECT_NAME}-code:local
+  probe:
+    networks: [private]
+    image: ${COMPOSE_PROJECT_NAME}-web:local
+    pull_policy: never
+    user: "10001:10001"
+    entrypoint: ["python", "-I", "/probe.py"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 20
+    cpus: 0.5
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18589/v1/models', timeout=2).read()"]
+      interval: 20s
+      timeout: 4s
+      start_period: 15s
+    volumes:
+      - ./tests/ops_probe.py:/probe.py:ro
+  app:
+    networks: [private]
+  tls:
+    networks: [private, default]
+networks:
+  private:
+    internal: true

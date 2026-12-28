@@ -1,0 +1,681 @@
+.docContainer,
+.editor,
+.workGrid,
+.slideDetail {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.docInstance {
+  flex: 1;
+  min-height: 0;
+}
+.editor {
+  background: var(--paper);
+  font-size: 15px;
+}
+.docTabs,
+.docHead,
+.docTools,
+.docFoot,
+.formatBar,
+.bottomSheet,
+.sheetStats,
+.formulaBar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 10px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.docTabs {
+  background: var(--rail);
+  padding: 0 6px;
+}
+.docTabs > div {
+  flex-shrink: 0;
+  gap: 0;
+}
+.docTabs .quiet {
+  max-width: 180px;
+  font-size: 13px;
+  border-radius: 0;
+}
+.docTabs .quiet[aria-pressed="true"] {
+  color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.docTabs .icon {
+  min-height: 26px;
+  height: 26px;
+  width: 26px;
+  min-width: 26px;
+  padding: 3px;
+}
+.docHead {
+  height: var(--head);
+  border: 0;
+  gap: 6px;
+  padding: 8px 14px;
+}
+.docHead .grow {
+  display: flex;
+  flex-direction: column;
+}
+.docHead small {
+  font-size: 12px;
+}
+.docHead strong {
+  font-weight: 620;
+  font-size: 16px;
+}
+.editor > .tabs {
+  padding: 0 16px;
+  gap: 20px;
+}
+.editor > .tabs button {
+  padding: 7px 1px 9px;
+  font-size: 14px;
+}
+.editor > .find {
+  flex: none;
+  margin: 6px;
+}
+.docTools,
+.formatBar {
+  min-height: 39px;
+  gap: 3px;
+  padding: 4px 10px;
+}
+.docTools .icon,
+.formatBar .icon,
+.bottomSheet .icon {
+  min-height: 29px;
+  height: 29px;
+  min-width: 29px;
+  width: 29px;
+}
+.docTools button,
+.formatBar button,
+.bottomSheet button {
+  min-height: 30px;
+  font-size: 14px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 4px 8px;
+}
+.formatBar select {
+  padding: 4px 8px;
+  min-height: 32px;
+  width: 142px;
+}
+.docTools svg,
+.formatBar svg,
+.bottomSheet svg {
+  width: 16px;
+  height: 16px;
+}
+.docTools .zoom {
+  font-size: 13px;
+  padding: 3px 4px;
+  min-width: 43px;
+}
+.docFoot {
+  margin-top: auto;
+  justify-content: flex-end;
+  min-height: 54px;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.docFoot button {
+  font-size: 14px;
+  padding: 6px 10px;
+  flex-shrink: 0;
+}
+.docFoot span {
+  margin-right: auto;
+  min-width: 0;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.docFoot button svg {
+  width: 16px;
+  height: 16px;
+}
+.editor > .notice {
+  border: 0;
+  border-radius: 0;
+  min-height: 27px;
+  font-size: 13px;
+  overflow: auto;
+  max-height: 90px;
+  flex-shrink: 0;
+}
+.editor > .issue {
+  border-radius: 0;
+}
+.editor .caption {
+  padding: 6px 14px;
+}
+.editor > .scroll {
+  flex: 1;
+}
+.workGrid {
+  flex: 1;
+}
+.formatBar {
+  background: var(--rail);
+}
+.formatBar .quiet[aria-pressed="true"] {
+  background: var(--hover);
+}
+.formulaBar {
+  padding: 1px 8px;
+  gap: 6px;
+}
+.formulaBar input:not([type="checkbox"]) {
+  min-height: 31px;
+  height: 31px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 3px;
+  font: 13px var(--mono);
+  min-width: 0;
+}
+.formulaBar input:first-child {
+  width: 100px;
+  border-right: 1px solid var(--line);
+  text-align: center;
+  flex-shrink: 0;
+}
+.formulaBar i {
+  color: var(--muted);
+  font: italic 14px var(--display);
+}
+.gridScroll {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  background: var(--paper);
+}
+.cells {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  min-width: 100%;
+  line-height: 1.28;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.cells th,
+.cells td {
+  width: var(--cw);
+  min-width: var(--cw);
+  height: var(--ch);
+  max-width: var(--cw);
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 3px 8px;
+  text-align: left;
+  background: var(--paper);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cells th {
+  background: var(--rail);
+  color: var(--muted);
+  text-align: center;
+  font-size: 0.92em;
+  font-weight: 510;
+  position: sticky;
+  z-index: 6;
+  left: 0;
+}
+.cells th:first-child {
+  width: 42px;
+  min-width: 42px;
+  max-width: 42px;
+}
+.cells thead th {
+  top: 0;
+  left: auto;
+  z-index: 7;
+}
+.cells thead th:first-child {
+  left: 0;
+  z-index: 8;
+}
+.cells td {
+  cursor: cell;
+}
+.cells td.num {
+  text-align: right;
+}
+.cells td[aria-selected="true"] {
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.cells td.cursor {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.cells td.changed,
+.paragraph.changed,
+.slideObject.changed {
+  background: var(--goodbg) !important;
+  color: var(--good) !important;
+}
+.cells td:has(input) {
+  padding: 0;
+}
+.cells td input {
+  width: 100%;
+  padding: 0 6px !important;
+  font: inherit !important;
+  height: var(--ch);
+  min-height: 0 !important;
+  border: 0 !important;
+  background: var(--paper);
+  outline: 0;
+}
+.bottomSheet {
+  border-top: 1px solid var(--line);
+  padding: 2px 7px;
+  justify-content: space-between;
+}
+.bottomSheet .row {
+  gap: 2px;
+  flex-shrink: 0;
+}
+.bottomSheet button {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.bottomSheet button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom: 2px solid var(--accent);
+  font-weight: 620;
+}
+.sheetStats {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 3px 14px;
+  background: var(--rail);
+  border-bottom: none;
+  white-space: nowrap;
+}
+.chart {
+  margin: 12px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+  background: var(--paper);
+}
+.gridScroll .chart {
+  position: absolute;
+  top: calc(7 * var(--chart-row, 32px));
+  left: 18px;
+  width: min(460px, calc(100% - 36px));
+  z-index: 1;
+}
+.gridScroll:has(.cells tr:nth-child(20)) .chart,
+.gridScroll .chart + .chart {
+  position: relative;
+  top: auto;
+}
+.chart figcaption {
+  text-align: center;
+  font-weight: 600;
+}
+.plot {
+  display: flex;
+  gap: 10px;
+  height: 170px;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--edge);
+  margin: 8px auto 28px;
+}
+.column {
+  height: 100%;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-direction: column;
+  flex: 1;
+  position: relative;
+  min-width: 34px;
+}
+.column .bar {
+  position: relative;
+  background: var(--accent);
+  width: min(63px, 70%);
+  display: flex;
+  justify-content: center;
+}
+.column b {
+  position: absolute;
+  bottom: -24px;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 480;
+}
+.bar span {
+  font-size: 13px;
+  position: absolute;
+  top: -21px;
+}
+.chart details {
+  font-size: 13px;
+  color: var(--muted);
+}
+.chart summary {
+  cursor: pointer;
+}
+.chart table {
+  width: 100%;
+}
+.chart th {
+  text-align: left;
+}
+.chart td {
+  text-align: right;
+}
+.paperScroll,
+.pdfScroll,
+.slideStage,
+.mediaView {
+  background: var(--soft);
+  padding: 16px;
+  flex: 1;
+}
+.wordPage {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: 6% 6% 9% 10%;
+  min-height: 98%;
+  max-width: 820px;
+  margin: 0 auto;
+}
+.paragraph {
+  position: relative;
+  padding: 5px 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.paragraph.selected {
+  outline: 1px solid var(--accent);
+  background: var(--tint);
+}
+.paragraph.match {
+  color: var(--accent);
+  font-weight: 600;
+}
+.paragraph small {
+  position: absolute;
+  right: calc(100% + 6px);
+  max-width: 64px;
+  overflow: hidden;
+  font: 10px var(--mono);
+  top: 9px;
+}
+.paragraph img {
+  height: auto;
+  max-width: 100%;
+}
+.paragraph .Heading1,
+.paragraph .Title {
+  font: 650 1.6em/1.35 var(--display);
+  margin-top: 0.7em;
+}
+.paragraph .Heading2 {
+  font: 620 1.25em/1.35 var(--display);
+  margin-top: 0.5em;
+}
+.paragraph .ListBullet:before {
+  content: "• ";
+}
+.paragraph.table {
+  border: 1px solid var(--edge);
+}
+.paragraph.header,
+.paragraph.footer {
+  font-size: 0.85em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.paragraph textarea {
+  font-size: inherit;
+  background: var(--paper);
+}
+.slidesLayout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.slideStrip {
+  background: var(--rail);
+  width: 105px;
+  border-right: 1px solid var(--line);
+  padding: 8px;
+  flex-shrink: 0;
+}
+.slideStrip button {
+  height: 65px;
+  font-size: 12px;
+  margin: 0 0 9px;
+  width: 100%;
+  padding: 5px;
+  line-height: 1.15;
+  overflow: hidden;
+  align-items: flex-start;
+}
+.slideStrip button.current {
+  border-color: var(--accent);
+}
+.slideStrip button b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.slideDetail {
+  flex: 1;
+}
+.slideStage {
+  overflow: auto;
+  flex-shrink: 0;
+  flex-basis: auto;
+  container-type: inline-size;
+}
+.slideCanvas {
+  position: relative;
+  background: white;
+  color: #1c1917;
+  border: 1px solid #ddd;
+}
+.slideObject {
+  position: absolute;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  border: 0;
+  padding: 0;
+  display: block;
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  white-space: pre-wrap;
+  background: none;
+  line-height: 1.22;
+  border-radius: 0;
+  color: inherit;
+}
+.slideObject:hover:not(:disabled),
+.slideObject.selected {
+  background: #ffdfca55;
+  outline: 1px solid var(--accent);
+}
+.slideObject:disabled {
+  opacity: 1;
+}
+.slideObject img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.slideObject table {
+  width: 100%;
+  border: 1px solid #888;
+}
+.slideDetail textarea {
+  min-height: 60px;
+}
+.pdfPage {
+  position: relative;
+  margin: 0 auto;
+  user-select: none;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.pdfPage img {
+  width: 100%;
+  display: block;
+}
+.pdfPage .mark {
+  position: absolute;
+  background: #fbc72d88;
+  pointer-events: none;
+}
+.textEditor {
+  flex: 1;
+  padding: 12px;
+}
+.textEditor textarea {
+  font-family: var(--mono);
+  font-size: inherit;
+  line-height: 1.6;
+  height: 100%;
+  resize: none;
+  tab-size: 2;
+}
+.mediaView img,
+.mediaView video {
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+.differences {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.diff {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.diff code {
+  display: block;
+  color: var(--muted);
+  margin: 6px 0;
+}
+.difference {
+  display: grid;
+  grid-template-columns: 1fr 20px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.difference del,
+.difference ins {
+  padding: 8px;
+  border-radius: 5px;
+}
+.difference del {
+  background: var(--badbg);
+  color: var(--bad);
+}
+.difference ins {
+  background: var(--goodbg);
+  color: var(--good);
+  text-decoration: none;
+}
+@container (max-width:540px) {
+  .editor > .tabs {
+    gap: 14px;
+  }
+  .editor > .tabs button {
+    font-size: 13px;
+  }
+  .docFoot button {
+    padding: 5px 8px;
+    font-size: 13px;
+  }
+  .docFoot svg {
+    display: none;
+  }
+  .docTools {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  .docTools .grow {
+    display: none;
+  }
+  .docTools button {
+    font-size: 13px;
+  }
+  .docHead {
+    padding: 5px 9px;
+    gap: 3px;
+  }
+  .docHead strong {
+    font-size: 14px;
+  }
+  .slideStrip {
+    width: 74px;
+    padding: 6px;
+  }
+  .paperScroll,
+  .slideStage,
+  .pdfScroll {
+    padding: 6px;
+  }
+  .slideDetail .pad {
+    padding: 12px;
+  }
+  .wordPage {
+    padding-left: 12%;
+  }
+}
+.gridScroll .chart {
+  z-index: 5;
+  left: 54px;
+  width: min(460px, calc(100% - 70px));
+}
+.gridScroll .chart + .chart {
+  position: relative;
+  margin: 0 12px;
+}
+.diffEdit {
+  display: grid;
+  grid-template-columns: minmax(78px, auto) minmax(0, 1fr) 36px;
+  gap: 12px;
+  align-items: center;
+}
+.diffEdit > span:first-child {
+  max-width: 180px;
+  overflow-wrap: anywhere;
+}
+.editor .differences {
+  font-variant-numeric: tabular-nums;
+}
+.editor > .notice {
+  display: block;
+}

@@ -1,0 +1,665 @@
+import copy
+import csv
+import io
+import math
+import re
+from datetime import date, datetime
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import openpyxl as xl
+from fastapi import HTTPException
+from lxml import etree as ET
+from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+from openpyxl.formatting.rule import CellIsRule
+from openpyxl.formula.tokenizer import TokenizerError
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .db import check
+from .fileguard import xml
+from .formula import Calculator, addresses, bounds, safe, split_ref
+
+CURRENCY = '#,##0.00 "€"'
+formats = {
+    "euro": CURRENCY,
+    "number": "#,##0.00",
+    "date": "DD.MM.YYYY",
+    "percent": "0.00%",
+    "general": "General",
+    "text": "@",
+}
+SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def new_book(example=False):
+    book = xl.Workbook()
+    s = book.active
+    s.title = "Planung" if example else "Tabelle1"
+    if example:
+        s.append(["Posten", "Menge", "Einzelpreis", "Gesamt"])
+        for i, (name, count, price) in enumerate(
+            [("Server", 2, 1200), ("Speicher", 4, 150), ("Netzwerk", 1, 300)], 2
+        ):
+            s.append([name, count, price, f"=B{i}*C{i}"])
+            s[f"C{i}"].number_format = CURRENCY
+            s[f"D{i}"].number_format = CURRENCY
+        s["A5"] = "Summe"
+        s["D5"] = "=SUM(D2:D4)"
+        s["D5"].number_format = CURRENCY
+        for co, w in zip("ABCD", [22, 13, 19, 20]):
+            s.column_dimensions[co].width = w
+        for c in s[1]:
+            c.font = Font(name="Calibri", bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="733912")
+        for c in s[5]:
+            c.font = Font(name="Calibri", bold=True, color="733912")
+            c.fill = PatternFill("solid", fgColor="FCE9DC")
+        s.freeze_panes = "B2"
+        s.row_dimensions[1].height = 20
+        s.auto_filter.ref = "A1:D4"
+        add_chart(s, "A1:D4", "bar", "Kosten je Posten", "A7")
+        report = book.create_sheet("Bericht")
+        report.append(["Gesamtkosten", "=Planung!D5"])
+        report["B1"].number_format = CURRENCY
+        report.column_dimensions["A"].width = 22
+        report.column_dimensions["B"].width = 18
+    return save(book)
+
+
+def add_chart(s, rng, kind, title, pos):
+    a, b, c, d = bounds(rng)
+    check(c > a and d > b and d - b <= 1000, "Diagrammbereich mit Kopfzeile und zwei Spalten wählen", 422)
+    chart = {"line": LineChart, "pie": PieChart, "bar": BarChart}[kind]()
+    chart.title = title
+    chart.width = 13
+    chart.height = 7
+    chart.add_data(Reference(s, min_col=c, min_row=b, max_row=d), titles_from_data=True)
+    chart.set_categories(Reference(s, min_col=a, min_row=b + 1, max_row=d))
+    chart.legend = None
+    s.add_chart(chart, pos)
+
+
+def value(v):
+    if isinstance(v, (date, datetime)):
+        return v.isoformat()
+    if v is None or isinstance(v, (str, float, int)):
+        return v
+    return str(v)
+
+
+def render_book(raw):
+    book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
+    calc = Calculator(book)
+    check(
+        0 < len(book.worksheets) <= 80 and sum(len(s._cells) for s in book.worksheets) <= 80000,
+        "Arbeitsmappe zu groß",
+        413,
+    )
+    out = {"type": "sheet", "sheets": [], "warnings": [], "anchors": []}
+    cached = None
+    for s in book.worksheets:
+        cells = {}
+        for c in list(s._cells.values()):
+            if c.value is None and not c.has_style:
+                continue
+            check(c.row <= 50000 and c.column <= 512, "Bis 50.000 Zeilen und 512 Spalten im Raster", 413)
+            rawval = value(c.value)
+            display = rawval
+            status = None
+            if c.data_type == "f":
+                check(isinstance(c.value, str), "Matrixformeln werden nicht unterstützt", 422)
+                safe(c.value)
+                try:
+                    display = value(calc.at(s.title, c.coordinate))
+                except (
+                    ValueError,
+                    TypeError,
+                    ArithmeticError,
+                    IndexError,
+                    KeyError,
+                    RecursionError,
+                    TokenizerError,
+                ):
+                    if cached is None:
+                        cached = xl.load_workbook(io.BytesIO(raw), data_only=True, keep_links=False)
+                    display = value(cached[s.title][c.coordinate].value)
+                    status = "cached" if display is not None else "unknown"
+                    out["warnings"].append("Einige Formeln benötigen Neuberechnung in Office")
+            col = c.fill.fgColor
+            color = col.rgb[-6:] if col.type == "rgb" and c.fill.patternType == "solid" else None
+            cell = {
+                "raw": rawval,
+                "value": display,
+                "format": c.number_format,
+                "bold": bool(c.font.bold),
+                "fill": color,
+                "state": status,
+                "type": c.data_type,
+            }
+            cells[c.coordinate] = cell
+            if rawval is not None:
+                title = f"{s.title}!{c.coordinate}"
+                text = f"{title} = {rawval}" + (f" → {display}" if c.data_type == "f" else "")
+                if status:
+                    text += " (nicht neu berechnet)"
+                out["anchors"].append({"anchor": title, "text": text, "raw": rawval})
+        charts = []
+        for ch in s._charts:
+            title = (
+                "".join(ch.title.tx.rich.p[0].r[0].t or "")
+                if ch.title and ch.title.tx and ch.title.tx.rich and ch.title.tx.rich.p[0].r
+                else ""
+            )
+            for serie in ch.series:
+                try:
+                    vr = serie.val.numRef.f
+                    cr = (serie.cat.numRef or serie.cat.strRef).f
+                    vals = addresses(vr, s.title)
+                    cats = addresses(cr, s.title)
+                    check(len(vals) <= 2500, "Diagramm zu groß", 413)
+                    charts.append(
+                        {
+                            "kind": type(ch).__name__,
+                            "title": title,
+                            "range": vr,
+                            "categories": cr,
+                            "data": [
+                                {"name": value(calc.at(*k)), "value": value(calc.at(*v))}
+                                for k, v in zip(cats, vals)
+                            ],
+                        }
+                    )
+                except (AttributeError, KeyError, TypeError, ValueError, IndexError, ArithmeticError):
+                    out["warnings"].append("Diagramm in der Druckansicht prüfen")
+        out["sheets"].append(
+            {
+                "name": s.title,
+                "cells": cells,
+                "rows": s.max_row,
+                "cols": s.max_column,
+                "charts": charts,
+                "freeze": s.freeze_panes,
+                "filter": s.auto_filter.ref,
+                "merged": [str(r) for r in s.merged_cells.ranges],
+            }
+        )
+    return out
+
+
+def save(book):
+    """Populate formula caches from the same calculation used by the preview."""
+    calc = Calculator(book)
+    cached = {}
+    for s in book.worksheets:
+        for cell in list(s._cells.values()):
+            if cell.data_type != "f":
+                continue
+            try:
+                v = calc.at(s.title, cell.coordinate)
+                if type(v) in (int, float) and math.isfinite(v):
+                    cached[(s.title, cell.coordinate)] = str(v)
+            except (
+                ValueError,
+                TypeError,
+                ArithmeticError,
+                IndexError,
+                KeyError,
+                RecursionError,
+                TokenizerError,
+            ):
+                continue
+    book.calculation.fullCalcOnLoad = True
+    fh = io.BytesIO()
+    book.save(fh)
+    buf = io.BytesIO()
+    with ZipFile(fh) as src, ZipFile(buf, "w", compression=ZIP_DEFLATED) as dst:
+        for path in src.namelist():
+            content = src.read(path)
+            match = re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", path)
+            if match:
+                name = book.worksheets[int(match[1]) - 1].title
+                root = xml(content)
+                for cell in root.iter(SHEET + "c"):
+                    val = cached.get((name, cell.get("r")))
+                    if val is not None:
+                        el = cell.find(SHEET + "v")
+                        if el is None:
+                            el = ET.SubElement(cell, SHEET + "v")
+                        el.text = val
+                content = ET.tostring(root, encoding="utf-8")
+            dst.writestr(path, content)
+    return buf.getvalue()
+
+
+def typed(raw, old=None):
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, (int, float)):
+        check(math.isfinite(raw) and abs(raw) < 1e305, "Ungültige Zahl", 422)
+        return raw
+    check(isinstance(raw, str) and len(raw) <= 32767, "Ungültiger Zellwert", 422)
+    if raw.startswith("="):
+        safe(raw)
+        return raw
+    if raw.startswith("'"):
+        return raw[1:]
+    if old and (old.number_format == "@" or old.data_type == "s" and old.value is not None):
+        return raw
+    s = raw.replace("€", "").replace("\u00a0", "").strip()
+    if re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", s):
+        return datetime.strptime(s, "%d.%m.%Y")
+    if re.fullmatch(r"-?0\d+", s):
+        return raw
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"[+-]?\d{1,3}(\.\d{3})+", s) and "€" in raw:
+        s = s.replace(".", "")
+    if len(s) < 17 and re.fullmatch(r"[-+]?\d+(\.\d+)?%?", s):
+        return float(s[:-1]) / 100 if s.endswith("%") else (float(s) if "." in s else int(s))
+    return raw
+
+
+def assign(c, v):
+    val = typed(v, c)
+    c.value = val
+    if isinstance(val, str) and val.startswith("=") and isinstance(v, str) and v.startswith("'"):
+        c.data_type = "s"
+    if isinstance(v, str) and "€" in v and isinstance(val, (float, int)):
+        c.number_format = CURRENCY
+    if isinstance(val, datetime):
+        c.number_format = formats["date"]
+
+
+def edit_book(raw, ops):
+    book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
+    check(not book.security or not book.security.lockStructure, "Arbeitsmappe geschützt", 422)
+    for change in ops:
+        k = change.get("op", "set")
+        name, coord = split_ref(change["target"], book.worksheets[0].title)
+        val = change.get("value")
+        if k == "addSheet":
+            check(val not in book.sheetnames and 0 < len(val) <= 31, "Blattname ungültig", 422)
+            book.create_sheet(val)
+            continue
+        check(name in book.sheetnames, "Blatt nicht gefunden", 422)
+        sheet = book[name]
+        check(not sheet.protection.sheet, "Blatt geschützt", 422)
+        a, b, c, d = bounds(coord)
+        check(c <= 512 and d <= 50000 and (d - b + 1) * (c - a + 1) <= 20000, "Bereich zu groß", 413)
+        if k == "set":
+            check(a == c and b == d, "Einzelne Zelle als Ziel wählen", 422)
+            cell = sheet[coord]
+            check(not isinstance(cell, xl.cell.cell.MergedCell), "Verbundene Zelle", 422)
+            assign(cell, val)
+        elif k in ("bold", "format", "fill"):
+            for row in sheet.iter_rows(min_row=b, max_row=d, min_col=a, max_col=c):
+                for cell in row:
+                    if k == "format":
+                        cell.number_format = formats[val]
+                    elif k == "fill":
+                        check(re.fullmatch(r"[0-9A-Fa-f]{6}", val), "Farbe prüfen", 422)
+                        cell.fill = PatternFill("solid", fgColor=val)
+                    else:
+                        font = copy.copy(cell.font)
+                        font.bold = bool(val)
+                        cell.font = font
+        elif k == "freeze":
+            sheet.freeze_panes = coord.split(":")[0] if val else None
+        elif k == "filter":
+            sheet.auto_filter.ref = coord if val else None
+        elif k == "conditional":
+            sheet.conditional_formatting.add(
+                coord,
+                CellIsRule(
+                    operator="greaterThan",
+                    formula=[str(float(val))],
+                    fill=PatternFill("solid", fgColor="FCDABC"),
+                ),
+            )
+        elif k == "chart":
+            add_chart(sheet, coord, val, "Diagramm", f"A{d + 2}")
+        elif k in ("addRow", "addColumn", "sort"):
+            # Never silently invalidate references on structural edits.
+            check(
+                not any(
+                    s._charts
+                    or s.merged_cells.ranges
+                    or s.tables
+                    or any(x.data_type == "f" for x in s._cells.values())
+                    for s in book
+                ),
+                "Formeln, Diagramme oder Verbünde vorhanden · Strukturänderung in Office vornehmen",
+                409,
+            )
+            if k == "sort":
+                rows = [
+                    [(cell.value, copy.copy(cell._style)) for cell in row]
+                    for row in sheet.iter_rows(min_row=b, max_row=d, min_col=a, max_col=c)
+                ]
+                rows.sort(key=lambda r: (isinstance(r[0][0], str), r[0][0] or 0), reverse=val == "desc")
+                for i, row in enumerate(rows, b):
+                    for j, (v, style) in enumerate(row, a):
+                        cell = sheet.cell(i, j)
+                        cell.value, cell._style = v, style
+            elif k == "addRow":
+                sheet.insert_rows(b)
+            else:
+                sheet.insert_cols(a)
+        else:
+            raise HTTPException(422, "Unbekannte Tabellenaktion")
+    return save(book)
+
+
+def csv_options(opts):
+    """The CSV dialect and type hints are supplied by the uploader, never by file contents."""
+    check(
+        isinstance(opts, dict) and set(opts) <= {"encoding", "delimiter", "decimal", "headers", "infer"},
+        "Importoptionen prüfen",
+        422,
+    )
+    encoding = opts.get("encoding", "auto")
+    delimiter = opts.get("delimiter", "auto")
+    decimal = opts.get("decimal", ",")
+    headers = opts.get("headers", True)
+    kinds = opts.get("infer", True)
+    check(encoding in ("auto", "utf-8-sig", "utf-8", "cp1252", "iso-8859-1"), "Zeichensatz prüfen", 422)
+    check(delimiter in ("auto", ";", ",", "\t", "|"), "Trennzeichen prüfen", 422)
+    check(decimal in (",", "."), "Dezimalzeichen prüfen", 422)
+    check(type(headers) is bool, "Kopfzeile prüfen", 422)
+    if type(kinds) is bool:
+        kinds = {"*": "auto" if kinds else "text"}
+    check(
+        isinstance(kinds, dict)
+        and len(kinds) <= 513
+        and all(
+            isinstance(col, str)
+            and (col == "*" or re.fullmatch(r"[A-Z]{1,2}", col))
+            and hint in ("auto", "text", "number", "date", "boolean")
+            for col, hint in kinds.items()
+        ),
+        "Datentypen prüfen",
+        422,
+    )
+    return {
+        "encoding": encoding,
+        "delimiter": delimiter,
+        "decimal": decimal,
+        "headers": headers,
+        "infer": {"*": "auto", **kinds},
+    }
+
+
+def csv_delimiter(text, ext):
+    if ext == "tsv":
+        return "\t"
+
+    # Count parsed fields instead of punctuation inside quoted text or decimal numbers.
+    def score(char):
+        counts = {}
+        try:
+            for n, row in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=char, strict=True)):
+                if row:
+                    counts[len(row)] = counts.get(len(row), 0) + 1
+                if n >= 31:
+                    break
+        except csv.Error:
+            return (-1, 0, 0)
+        matches = max((n for width, n in counts.items() if width > 1), default=0)
+        first = next(iter(counts), 0)
+        return (matches, -len(counts) if matches else 0, int(first > 1))
+
+    return max((";", ",", "\t", "|"), key=score)
+
+
+def csv_rows(raw, ext, opts):
+    config = csv_options(opts)
+    enc = config["encoding"]
+    if enc == "auto":
+        enc = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    try:
+        try:
+            text = raw.decode(enc)
+        except UnicodeDecodeError:
+            if config["encoding"] != "auto" or enc == "utf-8-sig":
+                raise
+            enc = "cp1252"
+            text = raw.decode(enc)
+    except UnicodeError:
+        raise HTTPException(422, "Zeichensatz wechseln") from None
+    check(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text), "Steuerzeichen in Texttabelle", 422)
+    delim = config["delimiter"]
+    if delim == "auto":
+        delim = csv_delimiter(text, ext)
+    rows = []
+    count = 0
+    try:
+        for row in csv.reader(io.StringIO(text, newline=""), delimiter=delim, strict=True):
+            count += len(row)
+            check(
+                len(row) <= 512 and len(rows) < 50000 and count <= 80000,
+                "Höchstens 50.000 Zeilen, 512 Spalten und 80.000 Werte",
+                413,
+            )
+            rows.append(row)
+    except csv.Error:
+        raise HTTPException(422, "Anführungszeichen, Trennzeichen oder Feldlänge prüfen") from None
+    check(count > 0, "Leere Texttabelle", 422)
+    width = max(map(len, rows))
+    check(
+        set(config["infer"]) <= {"*", *(get_column_letter(j + 1) for j in range(width))},
+        "Spaltentypen passen nicht zur Tabelle",
+        422,
+    )
+    return rows, delim, enc
+
+
+def csv_expression(v):
+    start = re.sub(r"^[\s\ufeff\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f]+", "", v)
+    return start.startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) and not re.fullmatch(
+        r"[+-]?[0-9]+(?:[.,][0-9]+)?", start.strip()
+    )
+
+
+def csv_value(v, mode, decimal):
+    """Coerce unambiguous short values only. Keep the original text for round trips."""
+    if mode == "text" or not v.strip() or csv_expression(v):
+        return "text", v
+    s = v.strip()
+    if mode in ("boolean", "auto") and s.lower() in ("true", "false", "wahr", "falsch"):
+        return "boolean", s.lower() in ("true", "wahr")
+    if mode in ("date", "auto") and re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})", s):
+        try:
+            d = date.fromisoformat(s) if "-" in s else datetime.strptime(s, "%d.%m.%Y").date()
+            if d.year >= 1900:
+                return "date", d
+        except ValueError:
+            pass
+    if mode in ("number", "auto") and len(s) <= 40:
+        sep = "." if decimal == "," else ","
+        groups = re.escape(sep)
+        pattern = (
+            r"[+-]?(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:"
+            + groups
+            + r"[0-9]{3})+)(?:"
+            + re.escape(decimal)
+            + r"[0-9]+)?"
+        )
+        if re.fullmatch(pattern, s) and sum(ch.isdigit() for ch in s) <= 15:
+            normalized = s.replace(sep, "").replace(decimal, ".")
+            return "number", float(normalized) if "." in normalized else int(normalized)
+    return "text", v
+
+
+def csv_kind(config, i, j):
+    if i == 1 and config["headers"]:
+        return "text"
+    hints = config["infer"]
+    return hints.get(get_column_letter(j), hints["*"])
+
+
+def csv_content(raw, ext, opts, preview=False):
+    rows, delim, enc = csv_rows(raw, ext, opts)
+    config = {**csv_options(opts), "delimiter": delim, "encoding": enc}
+    width = max(map(len, rows))
+    cells = {}
+    anchors = []
+    summary = [{"id": get_column_letter(j), "counts": {}, "mismatch": 0} for j in range(1, width + 1)]
+    samples = []
+    expressions = 0
+    inconsistent = 0
+    warnings = []
+    for i, row in enumerate(rows, 1):
+        if len(row) != width:
+            inconsistent += 1
+        sample = []
+        for j, v in enumerate(row, 1):
+            mode = csv_kind(config, i, j)
+            hint, parsed = csv_value(v, mode, config["decimal"])
+            if csv_expression(v):
+                expressions += 1
+            if v.strip() and not (config["headers"] and i == 1):
+                info = summary[j - 1]
+                info["counts"][hint] = info["counts"].get(hint, 0) + 1
+                info["mismatch"] += int(mode not in ("auto", hint))
+            if preview:
+                if i <= 12:
+                    sample.append(
+                        {
+                            "raw": v[:140],
+                            "type": hint,
+                            "value": str(value(parsed))[:140],
+                            "short": len(v) > 140,
+                            "expression": bool(csv_expression(v)),
+                        }
+                    )
+                continue
+            coord = get_column_letter(j) + str(i)
+            typ = {"number": "n", "boolean": "b", "date": "d", "text": "s"}[hint]
+            fmt = {"text": "@", "date": "DD.MM.YYYY"}.get(hint, "General")
+            cells[coord] = {
+                "raw": v,
+                "value": value(parsed),
+                "type": typ,
+                "format": fmt,
+                "bold": i == 1 and config["headers"],
+            }
+            anchors.append({"anchor": "Daten!" + coord, "text": f"Daten!{coord} = {v}", "raw": v})
+        if preview and i <= 12:
+            samples.append(sample)
+    mismatches = sum(x["mismatch"] for x in summary)
+    if inconsistent == 1:
+        warnings.append("Eine Zeile hat weniger Felder als die breiteste Zeile. Trennzeichen prüfen.")
+    elif inconsistent:
+        warnings.append(
+            f"{inconsistent} Zeilen haben weniger Felder als die breiteste Zeile. Trennzeichen prüfen."
+        )
+    if expressions == 1:
+        warnings.append(
+            "Eine mögliche Formel bleibt Text. Zum Öffnen in Tabellenprogrammen den sicheren Export wählen."
+        )
+    elif expressions:
+        warnings.append(
+            f"{expressions} mögliche Formeln bleiben Text. Zum Öffnen in Tabellenprogrammen den sicheren Export wählen."
+        )
+    if mismatches == 1:
+        warnings.append("Ein Wert passt nicht zum Spaltentyp und bleibt als Text erhalten.")
+    elif mismatches:
+        warnings.append(f"{mismatches} Werte passen nicht zum Spaltentyp und bleiben als Text erhalten.")
+    if preview:
+        return {
+            "rows": len(rows),
+            "width": width,
+            "columns": summary,
+            "sample": samples,
+            "options": config,
+            "warnings": warnings,
+            "expressions": expressions,
+            "mismatches": mismatches,
+            "irregular": inconsistent,
+        }
+    return {
+        "type": "sheet",
+        "sheets": [{"name": "Daten", "cells": cells, "cols": width, "rows": len(rows), "charts": []}],
+        "anchors": anchors,
+        "options": config,
+        "warnings": warnings,
+    }
+
+
+def render_csv(raw, ext, opts):
+    return csv_content(raw, ext, opts)
+
+
+def csv_serialize(rows, delim, enc):
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, delimiter=delim, lineterminator="\r\n")
+    for row in rows:
+        writer.writerow(["'" + s if csv_expression(s) else s for s in row])
+    try:
+        return out.getvalue().encode(enc)
+    except UnicodeEncodeError:
+        raise HTTPException(
+            422, "Zeichen passen nicht zum gewählten Zeichensatz. Als UTF-8 neu importieren."
+        ) from None
+
+
+def csv_export(raw, ext, opts, format):
+    rows, delim, _ = csv_rows(raw, ext, opts)
+    if format == "tsv":
+        delim = "\t"
+    elif delim == "\t":
+        delim = ";" if opts.get("decimal", ",") == "," else ","
+    return csv_serialize(rows, delim, "utf-8-sig")
+
+
+def edit_csv(raw, ext, opts, ops):
+    rows, delim, enc = csv_rows(raw, ext, opts)
+    config = csv_options(opts)
+    for op in ops:
+        name, coord = split_ref(op["target"], "Daten")
+        check(name == "Daten", "Unbekanntes Tabellenblatt", 422)
+        a, b, c, d = bounds(coord)
+        check(d <= 50000 and c <= 512, "Bereich zu groß", 413)
+        if op.get("op") == "sort":
+            check(op["value"] in ("asc", "desc"), "Sortierung prüfen", 422)
+            start = max(b - 1, int(config["headers"]))
+
+            def order(row, idx=a):
+                raw = row[idx - 1] if len(row) >= idx else ""
+                hint, v = csv_value(raw, csv_kind(config, 2, idx), config["decimal"])
+                return hint, v.casefold() if isinstance(v, str) else v
+
+            rows[start:d] = sorted(rows[start:d], key=order, reverse=op["value"] == "desc")
+            continue
+        check(op.get("op", "set") == "set" and b == d and a == c, "Ungültige CSV-Änderung", 422)
+        while len(rows) < b:
+            rows.append([])
+        while len(rows[b - 1]) < a:
+            rows[b - 1].append("")
+        rows[b - 1][a - 1] = str(op["value"])
+    return csv_serialize(rows, delim, enc)
+
+
+def csv_book(raw, ext, opts):
+    rows, _, _ = csv_rows(raw, ext, opts)
+    config = csv_options(opts)
+    book = xl.Workbook()
+    s = book.active
+    s.title = "Daten"
+    for i, row in enumerate(rows, 1):
+        for j, v in enumerate(row, 1):
+            check(len(v) <= 32767, "XLSX unterstützt hier höchstens 32.767 Zeichen je Zelle", 422)
+            cell = s.cell(i, j)
+            hint, parsed = csv_value(v, csv_kind(config, i, j), config["decimal"])
+            cell.value = parsed
+            if hint == "text":
+                cell.data_type = "s"
+                cell.number_format = "@"
+            if hint == "date":
+                cell.number_format = "DD.MM.YYYY"
+            if i == 1 and config["headers"]:
+                cell.font = Font(bold=True)
+    if config["headers"]:
+        s.freeze_panes = "A2"
+        s.auto_filter.ref = s.dimensions
+    return save(book)

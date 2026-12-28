@@ -1,0 +1,215 @@
+.mediaPage {
+  container-type: inline-size;
+}
+.mediaStudio {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(18px, 3vw, 34px);
+}
+.mediaStudio.hasRef {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.mediaPage .spread.wrap {
+  gap: 10px;
+}
+.mediaTypes {
+  gap: 4px;
+}
+.mediaTypes button[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+.mediaPage .mediaFilter {
+  width: auto;
+}
+.mediaPage .find {
+  width: min(235px, 100%);
+}
+.mediaPage .stack > .quiet {
+  align-self: flex-start;
+  padding-inline: 0;
+  color: var(--accent);
+}
+.mediaPage section {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.mediaRef {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.mediaRef img {
+  width: 37px;
+  height: 37px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+.mediaSurface {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  background: var(--rail);
+  padding: 10px;
+  border-radius: 8px;
+}
+.mediaSurface img {
+  display: block;
+  max-height: 42dvh;
+  max-width: 100%;
+  margin: auto;
+}
+.mediaDrawing {
+  position: relative;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mediaDrawing > span {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  outline: 2px solid white;
+  box-shadow: 0 0 0 3px #000b;
+  pointer-events: none;
+}
+.mediaCoordinates {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin: 9px 0;
+}
+.mediaMask summary {
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.mediaGallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 196px), 1fr));
+  gap: 18px;
+}
+.mediaGallery article {
+  min-width: 0;
+}
+.mediaGallery .mediaThumb {
+  display: flex;
+  width: 100%;
+  padding: 0;
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  background: none;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.mediaThumb span {
+  max-width: 100%;
+  font-size: 16px;
+  font-weight: 600;
+}
+.mediaThumb:hover span {
+  text-decoration: underline;
+}
+.mediaThumb img,
+.mediaThumb > svg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4/3;
+  object-fit: contain;
+  background: var(--rail);
+  border-radius: 8px;
+}
+.mediaThumb > svg {
+  padding: 28%;
+  color: var(--icon);
+}
+.mediaGallery small {
+  overflow-wrap: anywhere;
+}
+.mediaCompare.two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.mediaCompare figure {
+  margin: 0;
+  min-width: 0;
+  align-content: center;
+}
+.mediaCompare img,
+.mediaCompare video,
+.mediaCompare audio {
+  display: block;
+  width: 100%;
+  max-height: 50dvh;
+  object-fit: contain;
+  background: var(--rail);
+}
+.mediaCompare figcaption {
+  font-size: 14px;
+  color: var(--muted);
+  margin: 7px 0 0;
+  overflow-wrap: anywhere;
+}
+.mediaFull {
+  max-height: 55dvh;
+  overflow: auto;
+}
+.mediaFull img {
+  width: auto;
+  height: auto;
+  max-width: none;
+  display: block;
+  margin: auto;
+}
+.mediaApproval {
+  overflow-wrap: anywhere;
+}
+.mediaApproval .mediaDrawing {
+  cursor: default;
+  touch-action: auto;
+}
+.mediaApproval .mediaSurface img {
+  max-height: 24dvh;
+}
+.mediaApproval p {
+  white-space: pre-wrap;
+}
+@container (max-width:680px) {
+  .mediaStudio.hasRef {
+    grid-template-columns: 1fr;
+  }
+  .mediaPage .spread > .row {
+    width: 100%;
+  }
+  .mediaPage .find {
+    flex: 1 1 124px;
+  }
+  .mediaPage .mediaFilter {
+    max-width: 100px;
+  }
+  .mediaGallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .mediaGallery .spread {
+    align-items: flex-start;
+  }
+  .mediaActivity .entry {
+    gap: 8px;
+  }
+  .mediaActivity .entry > svg {
+    display: none;
+  }
+}
+@media (max-width: 620px) {
+  .mediaCompare.two {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .mediaCompare.two img {
+    max-height: 27dvh;
+  }
+}

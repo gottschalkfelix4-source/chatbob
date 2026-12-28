@@ -1,0 +1,50 @@
+[project]
+name = "chatbob"
+version = "0.1.0"
+description = "Self-hosted AI workspace with private chat and versioned documents"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "fastapi>=0.120,<1",
+  "uvicorn[standard]>=0.37,<1",
+  "python-multipart>=0.0.20",
+  "aiohttp>=3.13,<4",
+  "cryptography>=46",
+  "argon2-cffi>=25",
+  "pyotp>=2.9",
+  "openpyxl>=3.1.5",
+  "python-docx>=1.2",
+  "python-pptx>=1.0.2",
+  "pillow>=12",
+  "pypdfium2>=5",
+  "pypdf>=6.8",
+  "reportlab>=4.4",
+  "defusedxml>=0.7.1",
+  "lxml>=6",
+  "python-dateutil>=2.9",
+  "tzdata",
+  "beautifulsoup4>=4.14",
+  "jsonschema>=4.25",
+  "PyJWT[crypto]>=2.10",
+  "pyzipper>=0.3.6",
+  "qrcode>=8",
+  "httpx>=0.28",
+  "http-ece>=1.2,<2",
+]
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=1",
+    "ruff",
+    "psutil",
+    "pip-audit",
+    "websockets",
+    "httpx2>=2.18.4",
+]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+[tool.ruff]
+line-length = 108
+target-version = "py312"

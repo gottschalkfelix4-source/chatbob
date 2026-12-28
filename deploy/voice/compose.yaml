@@ -1,0 +1,29 @@
+# docker compose -f compose.yaml -f deploy/voice/compose.yaml up -d --build
+services:
+  app:
+    networks: [default, speech]
+  voice:
+    build:
+      context: ./deploy/voice
+    restart: unless-stopped
+    networks: [speech]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    pids_limit: 96
+    mem_limit: 1500m
+    cpus: 2.0
+    environment:
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8189/health',timeout=3).read()"]
+      start_period: 25s
+      interval: 30s
+      retries: 4
+      timeout: 5s
+networks:
+  speech:
+    internal: true

@@ -1,0 +1,74 @@
+{
+  "utc": "2026-12-28T20:24:54Z",
+  "host": "Windows 11",
+  "python": "3.12.14",
+  "logicalCpus": 12,
+  "memoryGiB": 31.8,
+  "workers": 1,
+  "accounts": 2,
+  "perAccountHistory": 1200,
+  "parallel": 8,
+  "rounds": 3,
+  "gatewayDelayPer9CharactersMs": 8.0,
+  "upstreamPeak": 1,
+  "errorCount": 0,
+  "errors": [],
+  "serverBaselineMiB": 121.6,
+  "serverPeakMiB": 129.5,
+  "latencyMs": {
+    "ack": {
+      "n": 24,
+      "p50": 223.8,
+      "p95": 277.6,
+      "max": 278.2
+    },
+    "queue": {
+      "n": 24,
+      "p50": 760.5,
+      "p95": 1556,
+      "max": 1607
+    },
+    "providerFirst": {
+      "n": 24,
+      "p50": 36.5,
+      "p95": 90,
+      "max": 93
+    },
+    "sseFirst": {
+      "n": 24,
+      "p50": 1070.7,
+      "p95": 1879.9,
+      "max": 1895.6
+    },
+    "complete": {
+      "n": 24,
+      "p50": 1233.6,
+      "p95": 2040.5,
+      "max": 2055.5
+    },
+    "historyPage": {
+      "n": 30,
+      "p50": 105.5,
+      "p95": 299.9,
+      "max": 315.2
+    },
+    "officePreview": {
+      "n": 24,
+      "p50": 150.4,
+      "p95": 346.0,
+      "max": 363.3
+    },
+    "stopAck": {
+      "n": 20,
+      "p50": 36.4,
+      "p95": 51.9,
+      "max": 60.1
+    },
+    "stopVisible": {
+      "n": 20,
+      "p50": 82.9,
+      "p95": 97.3,
+      "max": 117.9
+    }
+  }
+}

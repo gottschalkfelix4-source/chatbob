@@ -1,0 +1,282 @@
+"""Apply trusted provider reports to existing model profiles without granting access to new models."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+from .db import check, decode, encode, now
+
+LIMITS = ("input", "context", "output")
+PRESET_URL = "https://api.airouter.ch/v1"
+DEFAULTS = {"input": None, "context": 8192, "output": 1024}
+AUX = ("embedding", "rerank", "stt", "tts")
+LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
+
+
+def positive(value):
+    return value if type(value) is int and 0 < value <= 10**9 else None
+
+
+def smallest(*values):
+    return min((v for v in values if positive(v)), default=None)
+
+
+def effective_limits(cfg):
+    raw = cfg.get("reported") or {}
+    return {
+        "context": smallest(cfg.get("context"), cfg.get("runtime"), raw.get("context")),
+        "input": smallest(cfg.get("input"), raw.get("input")),
+        "output": smallest(cfg.get("output"), raw.get("output")),
+    }
+
+
+def enabled_params(cfg):
+    supported = (cfg.get("reported") or {}).get("params") or []
+    blocked = cfg.get("caps", {}).get("reasoning", {}).get("state") == "unsupported"
+    return {
+        k: v
+        for k, v in cfg["params"].items()
+        if (not supported or k in supported) and not (blocked and k == "reasoning_effort")
+    }
+
+
+def preset(c, co):
+    # The flag is assigned by the installer, never read from Connection request JSON.
+    cfg = co["meta"]
+    if cfg["personal"] or cfg["internal"] or cfg["protocol"] != "chat" or cfg["url"] != PRESET_URL:
+        return False
+    return bool(
+        co["meta"].get("preset") == "airouter"
+        or c.one(
+            "SELECT 1 FROM audit WHERE actor=? AND action='connection.bootstrap' AND target=?",
+            co["owner"],
+            co["id"],
+        )
+    )
+
+
+def legacy_manual(cfg, starter=False):
+    if cfg.get("manualLimits") is not None:
+        return set(cfg["manualLimits"]) & set(LIMITS)
+    previous = cfg.get("reported") or {}
+    manual = {k for k in LIMITS if positive(cfg.get(k)) and cfg[k] not in (DEFAULTS[k], previous.get(k))}
+    if (
+        starter
+        and cfg.get("context") == 32768
+        and cfg.get("output") == 2048
+        and (
+            cfg.get("description") == "Chat und Dokumente. Manuell gesetzte Kontext- und Ausgabegrenzen."
+            or any(v.get("reason") == "Startprofil" for v in cfg.get("caps", {}).values())
+        )
+    ):
+        manual.difference_update(("context", "output"))
+    return manual
+
+
+def manual_on_save(body, old, starter):
+    supplied = body.model_fields_set
+    if "manualLimits" in supplied and body.manualLimits is not None:
+        limits = set(body.manualLimits)
+        if "input" in supplied and body.input is None:
+            limits.discard("input")
+        return limits
+    if old:
+        manual = legacy_manual(old, starter)
+        for k in LIMITS:
+            if k in supplied and getattr(body, k) != old.get(k):
+                if getattr(body, k) is None:
+                    manual.discard(k)
+                else:
+                    manual.add(k)
+        return manual
+    return {k for k in LIMITS if k in supplied and getattr(body, k) is not None}
+
+
+def refresh(cfg, report, manual):
+    """Keep author-set values and separately enforce all lower provider/runtime ceilings."""
+    previous = cfg.get("reported") or {}
+    previous_output = cfg.get("defaultOutput") or cfg.get("output") or 1024
+    cfg["manualLimits"] = [k for k in LIMITS if k in manual]
+    cfg.setdefault("input", None)
+    cfg["reported"] = report or {}
+    if not report:
+        report = {}
+    for k in ("input", "output"):
+        if k not in manual:
+            if positive(report.get(k)):
+                cfg[k] = report[k]
+            elif previous.get(k):
+                cfg[k] = DEFAULTS[k]
+    cfg["separateLimits"] = False
+    if "context" not in manual:
+        if positive(report.get("context")):
+            cfg["context"] = report["context"]
+        elif positive(report.get("input")):
+            # There is no combined provider ceiling. This upper bound only combines
+            # two separately enforced limits for clients requiring a numeric budget.
+            cfg["context"] = min(10**9, report["input"] + cfg["output"])
+            cfg["separateLimits"] = True
+        elif previous.get("context") or previous.get("input"):
+            cfg["context"] = DEFAULTS["context"]
+    cfg["effectiveLimits"] = effective_limits(cfg)
+    max_output = cfg["effectiveLimits"]["output"]
+    cfg["defaultOutput"] = min(max_output, cfg["output"] if "output" in manual else previous_output)
+    cfg["effort"] = [v for v in report.get("effort", []) if v in LEVELS]
+    # Only the report itself can grant the "reported" state. A tested or manual
+    # state survives later discovery and stays distinguishable from a negative report.
+    caps = {
+        k: v
+        for k, v in cfg.get("caps", {}).items()
+        if v.get("state") != "reported" and v.get("source") != "reported"
+    }
+    for k, value in report.get("caps", {}).items():
+        if k in caps and caps[k].get("state") != "unknown":
+            continue
+        caps[k] = {
+            "state": "reported" if value else "unsupported",
+            "source": "reported",
+            "at": report["at"],
+            "connectionRev": report["connectionRev"],
+        }
+    cfg["caps"] = caps
+
+
+def cached_report(co, exact):
+    cache = co["meta"].get("modelCatalog") or {}
+    for row in cache.get("models", []):
+        if row["id"] == exact:
+            return {
+                **row,
+                "source": cache["source"],
+                "at": cache["at"],
+                "connectionRev": cache["connectionRev"],
+            }
+    return None
+
+
+def versioned_values(profile):
+    """Observing the same catalogue later must not invalidate an in-flight chat or its consent."""
+    data = dict(profile)
+    if data.get("reported"):
+        data["reported"] = {k: v for k, v in data["reported"].items() if k != "at"}
+    data["caps"] = {
+        k: {name: value for name, value in cap.items() if name != "at"}
+        if cap.get("source") == "reported"
+        else cap
+        for k, cap in data.get("caps", {}).items()
+    }
+    return data
+
+
+def cache_catalog(c, p, co, rows, *, source, stamp=None):
+    """Caller owns BEGIN IMMEDIATE and rechecks the connection and acting administrator."""
+    stamp = stamp or now()
+    cfg = co["meta"]
+    check(source in ("provider", "offline"), "Quelle prüfen", 422)
+    limited = set(cfg.get("allowedModels") or [])
+    identified = {x["id"]: x for x in rows if not limited or x["id"] in limited}
+    starter = preset(c, co)
+    if starter:
+        cfg["preset"] = "airouter"
+        cfg.setdefault("autoServices", True)
+    cache = {"at": stamp, "connectionRev": co["rev"], "source": source, "models": list(identified.values())}
+    cfg["modelCatalog"] = cache
+    updated = []
+    for row in c.all(
+        """SELECT id,meta FROM resources WHERE kind='model'
+                         AND deleted IS NULL AND json_extract(meta,'$.connection')=?""",
+        co["id"],
+    ):
+        model = decode(row["meta"])
+        evidence = identified.get(model["exact"])
+        if not evidence:
+            continue
+        previous = versioned_values(model)
+        reported = {**evidence, "source": source, "at": stamp, "connectionRev": co["rev"]}
+        refresh(model, reported, legacy_manual(model, starter))
+        if previous == versioned_values(model):
+            c.run("UPDATE resources SET meta=? WHERE id=?", encode(model), row["id"])
+        else:
+            c.run(
+                "UPDATE resources SET rev=rev+1,meta=?,updated=? WHERE id=?",
+                encode(model),
+                stamp,
+                row["id"],
+            )
+            updated.append(row["id"])
+    assigned = {}
+    if cfg.get("autoServices") is True and not cfg["personal"] and cfg["active"] and p.admin:
+        disabled = {
+            r["exact"]
+            for r in c.all(
+                """SELECT json_extract(meta,'$.exact') AS exact
+            FROM resources WHERE kind='model' AND json_extract(meta,'$.connection')=?
+            AND (deleted IS NOT NULL OR json_extract(meta,'$.active')=0)""",
+                co["id"],
+            )
+        }
+        grouped = defaultdict(list)
+        for row in rows:
+            if row["kind"] in AUX:
+                grouped[row["kind"]].append(row["id"])
+        services = c.setting("services", {})
+        for name, ids in grouped.items():
+            if (
+                name in services
+                or len(ids) != 1
+                or len(ids[0]) > 250
+                or ids[0] not in identified
+                or ids[0] in disabled
+            ):
+                continue
+            services[name] = {
+                "connection": co["id"],
+                "model": ids[0],
+                "voice": "af_heart" if starter else "alloy",
+                "unitPrice": None,
+            }
+            assigned[name] = ids[0]
+            c.audit(p.id, "service.auto." + name, co["id"])
+        if assigned:
+            c.set("services", services)
+    c.run("UPDATE resources SET meta=? WHERE id=?", encode(cfg), co["id"])
+    c.audit(p.id, "catalog." + source, co["id"])
+    return {"updated": updated, "assigned": assigned, "models": cache["models"]}
+
+
+def inherit_connection(c, co, new_config, key_changed):
+    """A changed provider target or key invalidates non-manual evidence and catalogue records."""
+    old = co["meta"]
+    same = not key_changed and all(
+        old.get(k) == new_config.get(k)
+        for k in (
+            "url",
+            "protocol",
+            "headers",
+            "header",
+            "routes",
+            "ca",
+            "internal",
+            "ips",
+            "allowedModels",
+        )
+    )
+    starter = preset(c, co)
+    if starter and old.get("url") == new_config.get("url"):
+        new_config["preset"] = "airouter"
+    if same:
+        for k in ("modelCatalog", "tests"):
+            if k in old:
+                new_config[k] = old[k]
+        return
+    for row in c.all(
+        """SELECT id,meta FROM resources WHERE kind='model' AND deleted IS NULL
+                         AND json_extract(meta,'$.connection')=?""",
+        co["id"],
+    ):
+        profile = decode(row["meta"])
+        profile["caps"] = {k: v for k, v in profile["caps"].items() if v.get("state") != "tested"}
+        refresh(profile, None, legacy_manual(profile, starter))
+        c.run(
+            "UPDATE resources SET meta=?,rev=rev+1,updated=? WHERE id=?", encode(profile), now(), row["id"]
+        )

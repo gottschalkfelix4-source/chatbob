@@ -1,0 +1,633 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Annotated
+from urllib.parse import quote
+
+from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
+
+from .auth import User
+from .db import check, db, decode, digest, encode, ident, now
+from .fileguard import CONVERT, IMAGES, LIMIT, OFFICE, filename, picture
+from .formats import bridge, change, create, page_image, pdf_result, render, validate
+from .formula import addresses
+from .policy import current, info, make, policy_local, require
+from .quotas import file_budget
+from .sheets import csv_book
+
+router = APIRouter(prefix="/api")
+OPS = Annotated[str, Form()]
+
+
+def read(c, p, oid, rev=None, action="view"):
+    f = require(c, p, oid, "file", action)
+    row = c.one("SELECT * FROM versions WHERE object=? AND rev=?", oid, rev or f["rev"])
+    check(row, "Dateiversion nicht verfügbar", 404)
+    return f, row
+
+
+def view(raw, f):
+    return render(raw, f["meta"]["ext"], f["meta"].get("options"))
+
+
+def public_view(obj):
+    return {k: v for k, v in obj.items() if k != "anchors"}
+
+
+def store(c, p, f, raw, parsed, note, base=None, origin=None):
+    if base is not None:
+        check(f["rev"] == base, "Versionskonflikt · aktuellen Stand zuerst laden", 409)
+    rev = base + 1 if base is not None else 1
+    file_budget(c, p, len(raw), f["owner"])
+    stamp = now()
+    sha = digest(raw)
+    c.run(
+        "INSERT INTO versions VALUES(?,?,?,?,?,?,?,?)",
+        f["id"],
+        rev,
+        p.id,
+        stamp,
+        note[:1000],
+        raw,
+        sha,
+        encode(parsed["anchors"]),
+    )
+    meta = {
+        **f["meta"],
+        "type": parsed["type"],
+        "size": len(raw),
+        "warnings": parsed["warnings"],
+        "searchable": bool(parsed["anchors"]),
+        "readonly": parsed.get("readonly", False),
+        "hash": sha,
+        "options": parsed.get("options", f["meta"].get("options", {})),
+    }
+    if origin:
+        meta["origin"] = origin
+    changed = c.run(
+        "UPDATE resources SET rev=?,updated=?,meta=? WHERE id=? AND rev=?",
+        rev,
+        stamp,
+        encode(meta),
+        f["id"],
+        f["rev"],
+    )
+    check(changed, "Versionskonflikt · Datei neu öffnen", 409)
+    if not f["expires"]:
+        c.audit(p.id, "file.version", f["id"])
+    return info(c, p, require(c, p, f["id"], "file"))
+
+
+def create_item(
+    p, name, raw, project=None, local=False, temporary=False, opts=None, origin="upload", parsed=None
+):
+    ext = filename(name)
+    parsed = parsed or render(raw, ext, opts)
+    with db(True) as c:
+        p = current(c, p.session)
+        p.need("upload")
+        if origin == "editor":
+            p.need("office")
+        duplicate = c.one(
+            """SELECT id FROM resources WHERE owner=? AND kind='file' AND deleted IS NULL
+           AND project IS ? AND expires IS NULL AND json_extract(meta,'$.hash')=?""",
+            p.id,
+            project,
+            digest(raw),
+        )
+        from .fileguard import media_type
+
+        f = make(
+            c,
+            p,
+            "file",
+            name,
+            {"ext": ext, "options": opts or {}, "mime": media_type(raw, ext)},
+            project,
+            local,
+            temporary,
+        )
+        out = store(c, p, f, raw, parsed, "Import" if origin == "upload" else "Neu", origin=origin)
+        if duplicate and not temporary:
+            out["duplicate"] = duplicate["id"]
+        return out
+
+
+@router.post("/files")
+def upload(
+    p: User,
+    file: UploadFile,
+    project: Annotated[str | None, Form()] = None,
+    local: Annotated[bool, Form()] = False,
+    temporary: Annotated[bool, Form()] = False,
+    options: OPS = "{}",
+):
+    p.need("upload")
+    check(file.filename, "Dateiname fehlt", 422)
+    raw = file.file.read(LIMIT + 1)
+    try:
+        opts = json.loads(options)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(422, "Ungültige Importoptionen") from None
+    check(not opts or filename(file.filename) in ("csv", "tsv"), "Importoptionen nur für CSV und TSV", 422)
+    check(
+        isinstance(opts, dict) and set(opts) <= {"encoding", "delimiter", "decimal", "headers", "infer"},
+        "Importoptionen prüfen",
+        422,
+    )
+    return create_item(p, file.filename, raw, project, local, temporary, opts)
+
+
+@router.post("/files/new")
+def generate(body: dict, p: User):
+    p.need("upload")
+    p.need("office")
+    name = body["name"]
+    ext = filename(name)
+    raw = create(ext, body.get("title", ""), body.get("text", ""), bool(body.get("example")))
+    return create_item(
+        p,
+        name,
+        raw,
+        body.get("project"),
+        bool(body.get("local")),
+        bool(body.get("temporary")),
+        origin="editor",
+    )
+
+
+@router.get("/files/{oid}/versions")
+def history(oid: str, p: User):
+    with db() as c:
+        obj = require(c, p, oid)
+        check(obj["kind"] in ("file", "project", "assistant", "collection", "template"))
+        if obj["kind"] in ("assistant", "template"):
+            p.need("chat")
+            check(obj["owner"] == p.id, "Versionen sind privat", 404)
+        return c.all(
+            """SELECT v.rev,v.created,v.note,v.hash,length(v.data) AS size,a.name AS author
+            FROM versions v JOIN accounts a ON a.id=v.author WHERE v.object=? ORDER BY v.rev DESC""",
+            oid,
+        )
+
+
+@router.post("/files/{oid}/restore")
+def restore(oid: str, body: dict, p: User):
+    with db(True) as c:
+        p = current(c, p.session)
+        obj = require(c, p, oid, action="edit")
+        check(
+            obj["kind"] in ("file", "assistant", "project", "template", "collection")
+            and body["base"] == obj["rev"],
+            "Versionskonflikt",
+            409,
+        )
+        p.need(
+            "office" if obj["kind"] == "file" else "knowledge" if obj["kind"] == "collection" else "chat"
+        )
+        if obj["kind"] in ("assistant", "template"):
+            check(obj["owner"] == p.id)
+        row = c.one("SELECT * FROM versions WHERE object=? AND rev=?", oid, body["rev"])
+        check(row, "Version nicht verfügbar", 404)
+        if obj["kind"] == "file":
+            parsed = view(row["data"], obj)
+            return store(c, p, obj, row["data"], parsed, f"Wiederhergestellt · v{row['rev']}", body["base"])
+        from .workspace import version_item
+
+        old = decode(row["data"])
+        if obj["kind"] in ("assistant", "template"):
+            from .assistants import prepare
+
+            old["meta"] = prepare(
+                c, p, obj["kind"], old["name"], old["meta"], obj["local"], obj, restoring=True
+            )
+        c.run(
+            "UPDATE resources SET name=?,meta=?,updated=?,rev=rev+1 WHERE id=?",
+            old["name"],
+            encode(old["meta"]),
+            now(),
+            oid,
+        )
+        updated = require(c, p, oid)
+        version_item(c, p, updated)
+        return updated
+
+
+@router.get("/files/{oid}/view")
+def get_view(oid: str, p: User, rev: int | None = None):
+    with db() as c:
+        f, row = read(c, p, oid, rev)
+    parsed = view(row["data"], f)
+    if parsed["type"] == "pdf":
+        pages = {a["anchor"]: a for a in decode(row["anchors"]) if a.get("ocr")}
+        for page in parsed["pages"]:
+            found = pages.get("PDF" + str(page["page"]))
+            if found:
+                page.update(text=found["text"], ocr=True, scan=False)
+    with db() as c:
+        f = require(c, current(c, p.session), oid, "file")
+        return {"file": info(c, p, f), "rev": row["rev"], "view": public_view(parsed)}
+
+
+def response(data, name, inline=False):
+    ext = filename(name)
+    disposition = "inline" if inline else "attachment"
+    from .fileguard import media_type
+
+    return Response(
+        data,
+        media_type=media_type(data, ext),
+        headers={"Content-Disposition": disposition + "; filename*=UTF-8''" + quote(name, safe="")},
+    )
+
+
+@router.get("/files/{oid}/download")
+def download(oid: str, p: User, rev: int | None = None, format: str = "original"):
+    p.need("export")
+    with db() as c:
+        f, row = read(c, p, oid, rev, "download")
+    data = row["data"]
+    ext = f["meta"]["ext"]
+    name = f["name"]
+    if format == "pdf":
+        if ext in OFFICE:
+            data = bridge(data, ext)
+        elif ext in ("csv", "tsv"):
+            data = bridge(csv_book(data, ext, f["meta"]["options"]), "xlsx")
+        elif ext != "pdf":
+            data = pdf_result("\n".join(a["text"] for a in decode(row["anchors"])), name)
+        name = name.rsplit(".", 1)[0] + ".pdf"
+    elif format == "xlsx" and ext in ("csv", "tsv"):
+        data = csv_book(data, ext, f["meta"]["options"])
+        name = name.rsplit(".", 1)[0] + ".xlsx"
+    elif format in ("csv", "tsv") and ext in ("csv", "tsv"):
+        from .sheets import csv_export
+
+        data = csv_export(data, ext, f["meta"]["options"], format)
+        name = name.rsplit(".", 1)[0] + "." + format
+    elif format == "txt":
+        data = "\n".join(a["text"] for a in decode(row["anchors"])).encode()
+        name = name.rsplit(".", 1)[0] + ".txt"
+    elif format != "original":
+        raise HTTPException(422, "Zielformat wird nicht unterstützt")
+    with db() as c:
+        user = current(c, p.session)
+        user.need("export")
+        require(c, user, oid, "file", "download")
+    return response(data, name)
+
+
+@router.get("/files/{oid}/preview")
+def preview(oid: str, p: User, rev: int | None = None, page: int = 1, scale: float = 1.35):
+    with db() as c:
+        f, row = read(c, p, oid, rev)
+    ext = f["meta"]["ext"]
+    data = row["data"]
+    check(0.1 <= scale <= 3, "Zoom prüfen", 422)
+    if ext in OFFICE:
+        data = bridge(data, ext)
+        ext = "pdf"
+    if ext == "pdf":
+        data = page_image(data, page, scale)
+        ext = "png"
+    elif ext in IMAGES:
+        data = picture(data, ext, thumb=1800)
+        ext = "png"
+    else:
+        check(f["meta"]["type"] in ("audio", "video"), "Vorschau nicht verfügbar", 422)
+    with db() as c:
+        require(c, current(c, p.session), oid, "file")
+    return response(data, "view." + ext, True)
+
+
+@router.post("/files/{oid}/convert")
+def conversion(oid: str, p: User):
+    p.need("office")
+    with db() as c:
+        f, row = read(c, p, oid, action="use")
+        local = policy_local(c, f)
+    ext = f["meta"]["ext"]
+    check(ext in CONVERT, "Kein Konvertierungsformat", 422)
+    raw = bridge(row["data"], ext)
+    name = f["name"].rsplit(".", 1)[0] + "." + CONVERT[ext]
+    with db() as c:
+        require(c, current(c, p.session), oid, "file", "use")
+    return create_item(p, name, raw, f["project"], local, bool(f["expires"]), origin="conversion")
+
+
+@router.post("/files/{oid}/ocr")
+def ocr(oid: str, body: dict, p: User):
+    p.need("knowledge")
+    with db() as c:
+        f, row = read(c, p, oid, body.get("rev"), "edit")
+    ext = f["meta"]["ext"]
+    check(ext == "pdf" or ext in IMAGES, "Nur Bilder oder PDF", 422)
+    page = int(body.get("page", 1))
+    key = f"PDF{page}" if ext == "pdf" else "Bild"
+    data = page_image(row["data"], page, 2) if ext == "pdf" else picture(row["data"], ext, thumb=2400)
+    text = bridge(data, "png").decode("utf-8").strip()
+    check(text, "Kein Text erkannt", 422)
+    with db(True) as c:
+        user = current(c, p.session)
+        user.need("knowledge")
+        obj, latest = read(c, user, oid, action="edit")
+        check(obj["rev"] == row["rev"], "Datei zwischenzeitlich geändert", 409)
+        anchors = [x for x in decode(latest["anchors"]) if x["anchor"] != key]
+        anchors.append({"anchor": key, "text": text, "ocr": True})
+        c.run("UPDATE versions SET anchors=? WHERE object=? AND rev=?", encode(anchors), oid, obj["rev"])
+        c.run("UPDATE resources SET meta=json_set(meta,'$.searchable',1),updated=? WHERE id=?", now(), oid)
+        return {"text": text, "anchor": key}
+
+
+def diff(original, after, ops):
+    direct = {c["target"] for c in ops}
+    output = []
+    if original["type"] == "sheet":
+        prev = {s["name"]: s for s in original["sheets"]}
+        for sheet in after["sheets"]:
+            old = prev.get(sheet["name"], {}).get("cells", {})
+            for k, cell in sheet["cells"].items():
+                before = old.get(k, {})
+                if cell != before:
+                    target = sheet["name"] + "!" + k
+                    output.append(
+                        {
+                            "target": target,
+                            "before": before.get("raw"),
+                            "value": cell["raw"],
+                            "old": before.get("value"),
+                            "new": cell["value"],
+                            "direct": cell["type"] != "f" or target in direct,
+                        }
+                    )
+    else:
+        before = {r["anchor"]: r.get("raw", r["text"]) for r in original["anchors"]}
+        for a in after["anchors"]:
+            k = a["anchor"]
+            value = a.get("raw", a["text"])
+            if before.get(k) != value:
+                output.append({"target": k, "before": before.get(k), "value": value, "direct": True})
+    for op in ops:
+        if op.get("op", "set") != "set":
+            output.append(
+                {"target": op["target"], "before": op.get("op"), "value": op.get("value"), "direct": True}
+            )
+    return output
+
+
+def equal(v, expected):
+    return v == expected or (
+        isinstance(v, (float, int)) and isinstance(expected, str) and str(v) == expected
+    )
+
+
+def prepare(p, oid, base, ops, anchor="", ai=False, copying=False):
+    p.need("office")
+    check(type(base) is int and 0 < base < 2**53, "Versionsnummer prüfen", 422)
+    check(
+        isinstance(ops, list) and 0 < len(ops) <= 250 and len(encode(ops)) <= 2000000,
+        "Änderungsliste prüfen",
+        422,
+    )
+    with db() as c:
+        f, row = read(c, p, oid, base, "edit")
+        check(copying or f["rev"] == base, "Versionskonflikt · neu laden oder separate Kopie anlegen", 409)
+        if copying:
+            p.need("export")
+            p.need("upload")
+            require(c, p, oid, "file", "download")
+        opts = f["meta"].get("options", {})
+    original = view(row["data"], f)
+    check(not original["readonly"], "Geschützte Leseansicht")
+    starts = {a["anchor"]: a.get("raw", a["text"]) for a in original["anchors"]}
+    choices = {anchor}
+    if anchor and original["type"] == "sheet":
+        choices = {s + "!" + a for s, a in addresses(anchor, original["sheets"][0]["name"])}
+    seen = set()
+    validated = []
+    for op in ops:
+        check(isinstance(op, dict) and isinstance(op.get("target"), str), "Ungültiges Änderungsziel", 422)
+        target = op["target"]
+        if ai:
+            check(
+                set(op) == {"target", "before", "value"}
+                and target in starts
+                and (not anchor or target in choices)
+                and target not in seen
+                and isinstance(op["value"], (str, int, float)),
+                "KI-Vorschlag außerhalb der Auswahl oder ungültig",
+                422,
+            )
+            check(equal(starts[target], op["before"]), "KI-Ausgangswert stimmt nicht", 409)
+            check(
+                not isinstance(op["value"], str)
+                or not op["value"].startswith("=")
+                or str(starts[target]).startswith("="),
+                "Neue Formeln manuell eintragen",
+                422,
+            )
+            seen.add(target)
+        elif "before" in op and target not in seen:
+            check(equal(starts.get(target), op["before"]), "Ausgangswert stimmt nicht", 409)
+            seen.add(target)
+        entry = dict(op)
+        if op.get("op") in ("image", "addPicture", "picture"):
+            with db() as c:
+                pic, r = read(c, p, op["value"], action="use")
+                check(
+                    pic["meta"]["ext"] in IMAGES
+                    and not pic["expires"]
+                    and pic["owner"] == p.id
+                    and pic["project"] == f["project"]
+                    and (not policy_local(c, pic) or policy_local(c, f))
+                )
+                entry["image"] = picture(r["data"], thumb=2400)
+        validated.append(entry)
+    try:
+        raw = change(row["data"], f["meta"]["ext"], opts, validated)
+        result = view(raw, f)
+        validate(row["data"], raw, f["meta"]["ext"], original, result, ops)
+        changes = diff(original, result, ops)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422, "Änderung konnte nicht sicher angewendet werden") from None
+    check(changes or original != result, "Keine inhaltliche Änderung erkannt", 422)
+    return raw, result, changes
+
+
+def result_view(raw, result, changes, base):
+    return {"base": base, "view": public_view(result), "changes": changes, "hash": digest(raw)}
+
+
+@router.post("/files/{oid}/preview")
+def preview_changes(oid: str, body: dict, p: User):
+    raw, result, changes = prepare(
+        p, oid, body["base"], body["changes"], copying=body.get("asCopy") is True
+    )
+    with db() as c:
+        require(c, current(c, p.session), oid, "file", "edit")
+    return result_view(raw, result, changes, body["base"])
+
+
+@router.post("/files/{oid}/commit")
+def commit(oid: str, body: dict, p: User):
+    base = body["base"]
+    ops = body["changes"]
+    copying = body.get("asCopy") is True
+    raw, result, changes = prepare(p, oid, base, ops, copying=copying)
+    check(
+        not result["warnings"] or body.get("ack") is True,
+        "Formathinweise vor dem Speichern bestätigen",
+        428,
+    )
+    with db(True) as c:
+        user = current(c, p.session)
+        user.need("office")
+        f = require(c, user, oid, "file", "edit")
+        tag = body.get("_ifMatch")
+        row = c.one("SELECT data FROM drafts WHERE owner=? AND slot=?", p.id, "edit:" + oid)
+        saved = decode(row["data"]) if row else {}
+        same_draft = saved.get("_etag") == tag and (not row or saved.get("base") == base)
+        if "_ifMatch" in body and not copying and not body.get("proposal"):
+            check(
+                same_draft,
+                "Entwurf in einem anderen Fenster geändert · neu laden oder separate Kopie anlegen",
+                409,
+            )
+        target = None
+        if copying:
+            user.need("export")
+            user.need("upload")
+            require(c, user, oid, "file", "download")
+            check(
+                body.get("decision") is True and "project" in body and f["project"] == body["project"],
+                "Zielbereich der Kopie erneut bestätigen",
+                428,
+            )
+            ext = f["meta"]["ext"]
+            name = f["name"].rsplit(".", 1)[0][:155] + " · Kopie v" + str(base) + "." + ext
+            target = make(
+                c,
+                user,
+                "file",
+                name,
+                {"ext": ext, "options": f["meta"].get("options", {}), "mime": f["meta"]["mime"]},
+                f["project"],
+                policy_local(c, f),
+                bool(f["expires"]),
+            )
+            if f["expires"]:
+                c.run("UPDATE resources SET expires=? WHERE id=?", f["expires"], target["id"])
+        if body.get("proposal"):
+            draft = c.one(
+                "SELECT * FROM edits WHERE id=? AND owner=? AND object=? AND state='pending' AND base=?",
+                body["proposal"],
+                p.id,
+                oid,
+                base,
+            )
+            check(draft, "Entwurf nicht mehr gültig", 409)
+            check(body.get("decision") is True, "Vorschlag ausdrücklich bestätigen", 428)
+            targets = {op["target"] for op in decode(draft["changes"])}
+            check(
+                all(op["target"] in targets and op.get("op", "set") == "set" for op in ops),
+                "Manuelle Änderungen außerhalb der Auswahl getrennt speichern",
+                422,
+            )
+            c.run("UPDATE edits SET state='accepted',updated=? WHERE id=?", now(), draft["id"])
+            c.run(
+                """UPDATE messages SET meta=json_set(meta,'$.proposalState',?,'$.acceptedRev',?),seq=seq+1
+                  WHERE owner=? AND json_extract(meta,'$.proposal')=?""",
+                "copied" if copying else "accepted",
+                1 if copying else base + 1,
+                p.id,
+                draft["id"],
+            )
+        note = ", ".join(dict.fromkeys(op["target"] for op in ops))
+        out = store(
+            c,
+            user,
+            target or f,
+            raw,
+            result,
+            note,
+            None if copying else base,
+            origin="copy" if copying else None,
+        )
+        if same_draft and saved.get("proposal") == body.get("proposal") and saved.get("changes") == ops:
+            c.run("DELETE FROM drafts WHERE owner=? AND slot=?", p.id, "edit:" + oid)
+        return {"file": out, "changes": changes, "view": public_view(result), "rev": out["rev"]}
+
+
+async def ai_draft(p, ref, text, guard):
+    try:
+        clean = re.sub(
+            r"^" + chr(96) * 3 + r"(?:json)?\s*|\s*" + chr(96) * 3 + r"$", "", text.strip(), flags=re.I
+        )
+        decoded = json.loads(clean)
+        check(
+            isinstance(decoded, dict) and set(decoded) == {"changes"},
+            "KI-Ausgabe ist keine Änderungsliste",
+            422,
+        )
+        ops = decoded["changes"]
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Modell lieferte keinen gültigen Änderungsvorschlag") from None
+    await run_in_threadpool(prepare, p, ref["id"], ref["rev"], ops, ref.get("anchor", ""), True)
+    guard()
+    with db(True) as c:
+        f = require(c, current(c, p.session), ref["id"], "file", "edit")
+        check(f["rev"] == ref["rev"], "Die Basisversion hat sich geändert", 409)
+        key = ident()
+        c.run(
+            "INSERT INTO edits VALUES(?,?,?,?,?,'pending',?)",
+            key,
+            f["id"],
+            p.id,
+            f["rev"],
+            encode(ops),
+            now(),
+        )
+        return key
+
+
+@router.get("/edits/{eid}")
+def proposal(eid: str, p: User):
+    with db() as c:
+        draft = c.one("SELECT * FROM edits WHERE owner=? AND id=?", p.id, eid)
+        check(draft, "Vorschlag nicht verfügbar", 404)
+        f = require(c, p, draft["object"], "file", "edit")
+        check(
+            draft["state"] == "pending" and draft["base"] == f["rev"],
+            "Vorschlag erledigt oder überholt",
+            409,
+        )
+        return {**draft, "changes": decode(draft["changes"])}
+
+
+@router.delete("/edits/{eid}")
+def reject(eid: str, p: User):
+    with db(True) as c:
+        p = current(c, p.session)
+        check(
+            c.run("DELETE FROM edits WHERE owner=? AND id=? AND state='pending'", p.id, eid),
+            "Vorschlag nicht verfügbar",
+            404,
+        )
+        c.run(
+            """DELETE FROM drafts WHERE owner=? AND slot LIKE 'edit:%' AND
+                 json_extract(data,'$.proposal')=?""",
+            p.id,
+            eid,
+        )
+        c.run(
+            """UPDATE messages SET meta=json_set(meta,'$.proposalState','rejected'),seq=seq+1
+                  WHERE owner=? AND json_extract(meta,'$.proposal')=?""",
+            p.id,
+            eid,
+        )
+    return {"ok": True}

@@ -1,0 +1,53 @@
+.dialog.captureDialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.captureDialog > .dialogHead {
+  flex-shrink: 0;
+}
+.captureDialog .captureStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 0 0 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.captureDialog .captureStatus button {
+  min-height: 44px;
+  background: var(--badbg);
+  border-color: transparent;
+}
+.captureDialog .captureContent {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+.captureDialog .captureContent video,
+.captureDialog .captureContent img {
+  width: 100%;
+  max-height: 42dvh;
+  object-fit: contain;
+  background: var(--rail);
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.captureDialog .captureLabel {
+  overflow-wrap: anywhere;
+}
+@media (max-height: 420px) {
+  .dialog.captureDialog {
+    max-height: calc(100dvh - 12px);
+    padding: 10px 14px;
+  }
+  .captureDialog > .dialogHead {
+    margin-bottom: 4px;
+  }
+  .captureDialog .captureStatus {
+    margin-bottom: 4px;
+    padding-bottom: 4px;
+  }
+}

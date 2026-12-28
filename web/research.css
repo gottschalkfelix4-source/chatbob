@@ -1,0 +1,84 @@
+.researchList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.researchCitation {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.researchCitation.selected {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+}
+.researchCitation p {
+  white-space: pre-wrap;
+  max-height: 230px;
+  overflow: auto;
+}
+.researchCitation a {
+  display: inline-flex;
+  gap: 6px;
+  align-items: flex-start;
+  max-width: 100%;
+}
+.researchCitation a > svg {
+  margin-top: 3px;
+}
+.researchList .searchText {
+  min-height: 56px;
+}
+.researchStage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.researchStage button {
+  min-height: 30px;
+  font-size: 14px;
+}
+.prose button.researchRef {
+  padding: 0 3px;
+  min-height: 24px;
+  min-width: 24px;
+  font-size: 0.95em;
+  vertical-align: baseline;
+  line-height: 1.2;
+  color: var(--accent);
+  border: 0;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.researchHeading {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 15px;
+  max-height: 90px;
+  overflow: auto;
+}
+.researchText {
+  font-size: 15px;
+  line-height: 1.45;
+}
+.researchList .researchInfo {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+@media (max-width: 520px) {
+  .researchList .formbuttons {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .researchCitation strong {
+    font-size: 15px;
+  }
+}

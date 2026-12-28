@@ -1,0 +1,50 @@
+"""Static DockerMan checks. The installer itself runs only in tests.ops_unraid's isolated Linux fixture."""
+
+import hashlib
+import re
+from pathlib import Path
+from xml.etree import ElementTree
+
+import pytest
+
+DEPLOY = Path(__file__).resolve().parents[1] / "deploy" / "unraid"
+
+
+@pytest.mark.parametrize("name", ["chatbob", "chatbob-office"])
+def test_xml_and_install_script_agree(name):
+    script = (DEPLOY / "install.sh").read_text(encoding="utf-8")
+    payload = (DEPLOY / (name + ".xml")).read_bytes().replace(b"\r\n", b"\n")
+    root = ElementTree.fromstring(payload)
+    assert root.tag == "Container" and root.get("version") == "2"
+    assert root.findtext("Name") == name and root.findtext("Privileged") == "false"
+    assert root.findtext("Repository") == f"ghcr.io/gottschalkfelix4-source/{name}:0.1.0"
+    assert root.findtext("TemplateURL").endswith("/v0.1.0/deploy/unraid/" + name + ".xml")
+    assert root.findtext("Icon").endswith("/v0.1.0/public/bob.png")
+    assert f'verify_file "$stage/{name}.xml" {hashlib.sha256(payload).hexdigest()}' in script
+    assert script.rstrip().endswith('install_chatbob "$@"')
+    assert not re.search(r"\b(?:eval|sudo)\b|--privileged|--network=host", script)
+    assert not re.search(r"CHATBOB_(MASTER_KEY|SETUP_CODE)|\bsk-[a-zA-Z0-9_]{8}", script + payload.decode())
+    extra = root.findtext("ExtraParams").split()
+    assert {
+        "--user=10001:10001",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--init",
+        "--security-opt=no-new-privileges:true",
+        "--pids-limit=192",
+    } <= set(extra)
+    assert any(p.startswith("--tmpfs=/tmp:rw,noexec,nosuid,nodev,") for p in extra)
+    if name == "chatbob":
+        assert root.findtext("Network") == "bridge"
+        assert "--volume=chatbob-office-socket:/bridge:ro" in extra
+        assert "--publish=127.0.0.1:8177:8177/tcp" in extra
+        config = {row.attrib["Target"]: row.text for row in root.findall("Config")}
+        assert config["/data"] == "/mnt/user/appdata/chatbob/data"
+        assert config["CHATBOB_DATA"] == "/data/main"
+        assert config["CHATBOB_ORIGIN"] == root.findtext("WebUI").rstrip("/")
+    else:
+        assert root.findtext("Network") == "none"
+        assert "--volume=chatbob-office-socket:/bridge:rw" in extra
+        assert not any(p.startswith("--publish") for p in extra)
+        assert not root.findall("Config") and not root.findtext("WebUI")
+        assert "/data" not in root.findtext("ExtraParams")
