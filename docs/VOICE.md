@@ -9,6 +9,10 @@
 
 [Desktop mit Arbeitsmappe](screens/desktop/voice.png) · [360 px breiter Bildschirm](screens/mobile/voice.png)
 
+Im klassischen Sprachchat öffnet „Öffne die Datei Kosten“ eine eindeutig passende angehängte oder bereits geöffnete Datei. „Öffne einen Entwurf namens Prüfliste“ öffnet ein vorausgefülltes Formular für ein neues Dokument. Beide Befehle beenden die Aufnahme, bevor der Kontext wechselt. Sie übermitteln keine Chatfrage und speichern nichts. Bei einem Diktat bleiben diese Sätze normaler Eingabetext. Nur die endgültige Transkription kann einen solchen Befehl auslösen.
+
+Unter einer unterbrochenen Antwort lässt sich aufklappen, was ungefähr abgespielt wurde und was nur als Text vorlag. Die Grenze ist eine Schätzung aus Laufzeit und Textlänge. Die [integrierte Messreihe](VOICE-CHECKS.md) trennt die lokale Pause der Ausgabe von der endgültigen Unterbrechung und dem Start der Erkennung.
+
 ## Eigener CPU-Sprachdienst
 
 Das optionale Compose-Overlay ergänzt die Anwendung um einen von außen nicht veröffentlichten Container. Nur der App-Server und `voice` teilen das interne Netzwerk `speech`. Die Webanwendung und ein separat gewähltes Textmodell bleiben unabhängig. Dieser Dienst enthält ausschließlich Spracherkennung und Synthese.

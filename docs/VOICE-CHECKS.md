@@ -1,6 +1,6 @@
 # Gemeinsame Browserprüfung für Sprachchat und Kontowechsel
 
-Die [drei Playwright-Fälle](../tests/voice/checks.spec.ts) verbinden Datei- und Sprachverarbeitung, Unterbrechung und Kontowechsel in der tatsächlich ausgelieferten React-Anwendung über einen eigenen Vite-Testserver. Der letzte vollständige Lauf bestand unter Windows in Headless Chromium mit einer Bildschirmgröße von 1512 × 960.
+Die [Playwright-Fälle](../tests/voice/checks.spec.ts) verbinden Datei- und Sprachverarbeitung, Unterbrechung und Kontowechsel in der React-Anwendung über einen eigenen Vite-Testserver. Der Aufbau verwendet Headless Chromium unter Windows bei einer Bildschirmgröße von 1512 × 960.
 
 | Fall | Geprüftes Verhalten |
 | --- | --- |
@@ -20,10 +20,30 @@ Das Szenario deckte auch einen Entwurfsverlust auf. Der bisherige Zeitfilter nac
 ## Messung und Grenzen
 
 - [eSpeak NG und Vosk](VOICE.md) laufen lokal. Der Test erzeugt „Wie hoch ist der Betrag?“ und „Wie hoch ist der Preis?“ mit eSpeak NG. Im Browser speist ein virtueller Audiostream den normalen Aufnahmepfad. Das Mikrofon des Rechners wird nie geöffnet. Der Browser ist stummgeschaltet. Web Audio misst dekodierte PCM-Daten an einer virtuellen Senke ohne Lautsprecheranschluss.
-- In einem vollständigen Lauf vergingen **395 ms** vom Start der zweiten Testaufnahme bis zur bestätigten Pause des Audioelements. Diese Einzelmessung umfasst die Spracherkennungsschwelle im Browser. Die [separate Messreihe](VOICE.md) unterscheidet den Beginn des Eingangssignals und den erkannten Spracheinsatz. Ein Hörtest mit physischem Mikrofon, Echo und tatsächlichem Lautsprecher bleibt offen.
+- Der [Test-Worklet](../tests/voice/checks-meter.js) markiert den ersten Eingangssample ab einem absoluten Pegel von 0,001 (−60 dBFS). Er beobachtet den Ausgang nach der Pause mindestens 100 ms lang und prüft, dass in den letzten 50 ms alle Samples null sind. Die Zeit bis zur Stille kann frühestens mit der Pause enden. Web Audio und die Browseruhr laufen in unterschiedlichen Takten, dadurch bleibt eine Messunsicherheit im Millisekundenbereich. Ein Hörtest mit physischem Mikrofon, Echo und tatsächlichem Lautsprecher bleibt offen.
 - Das kleine Vosk-Modell erkannte die Schlüsselwörter „Betrag“ und „Preis“. Beim zweiten Satz traten unterschiedliche Wortfehler auf. Der Test prüft die unveränderte Weitergabe des jeweiligen Transkripts. Die Erkennungsqualität im Alltag lässt sich daraus nicht ableiten.
 - Tesseract liest das synthetische PNG über den [isolierten OCR-Worker](../tests/document_checks_worker.py). Der [Textadapter](../tests/voice/checks_gateway.py) prüft die übergebenen Werte und erzeugt deterministische Antworten. Pro Sprachfrage werden nacheinander genau eine Transkription, eine Chatantwort und eine Sprachausgabe angefordert. Die gemessene höchste Zahl gleichzeitiger Modellanfragen betrug eins.
 - Ein externer KI-Anbieter, eine native Push-Zustellung, ein echtes Betriebssystembanner und mobile Berechtigungsdialoge sind hier nicht beteiligt.
+
+### T15 im vollständigen Sprachweg
+
+Im ursprünglichen Lauf dauerte es vom Start der zweiten Testaufnahme bis zur Pause 395 ms. Die dekodierte Aufnahme beginnt mit etwa 13 ms Stille. Auf das erste „Wie“ folgt beim Wort „hoch“ eine kurze Passage unterhalb der Ansprechschwelle. Die 140 ms für die bestätigte Unterbrechung zählten dadurch erst bei der zweiten Silbe vollständig.
+
+Der Sprachchat kann die Wiedergabe nun schon im Browser vorläufig anhalten. Die Auswertung nutzt ausschließlich den vorhandenen Vorlauf. Die Schwellen für das tatsächliche Aufnehmen und Senden eines Satzes bleiben gleich. Ohne Bestätigung läuft dieselbe Antwort nach 420 ms Ruhe weiter, spätestens nach 940 ms. Auflegen, manuelles Pausieren und Abbruch haben Vorrang. Ein bestätigter Einsatz verwirft die Ausgabe samt Warteschlange.
+
+Die folgende Vergleichsreihe entstand während der Optimierung vor der Verfeinerung für unterschiedliche Satzanfänge. Jede Runde verwendete lokale Erkennung und Synthese, eine über sieben Sekunden lange Antwort sowie die Rückfrage „Wie hoch ist der Preis?“. Lautstärkefaktoren zwischen 0,85 und 1,05 sowie Startversätze zwischen 0 und 19 ms variierten die Eingabe. Gemessen wurde bei 96 kHz. Die Tabellenwerte sind Millisekunden, p95 ist der aufgerundete Rang der sortierten Messungen.
+
+| Vom Eingangssignal bis zum stillen Ausgang | Anzahl | Median | p95 | Maximum |
+|---|---:|---:|---:|---:|
+| Vorher, Schwelle 0,020 | 5 | 384,9 | 392,6 | 392,6 |
+| Mit lokaler Pause, Schwelle 0,020 | 20 | 145,3 | 157,1 | 159,3 |
+| Mit lokaler Pause, Standard 0,028 | 20 | 150,4 | 169,9 | 172,5 |
+
+Beim Standardprofil betrug p95 bis zum ersten Eingangsblock 45,9 ms, von diesem Block bis zur Pause 121,2 ms und vom Pausieren bis zum leeren Audiopuffer 11,0 ms. Die jeweiligen Perzentile lassen sich nicht addieren. Die endgültige Verwerfung der alten Quelle erfolgte bei p95 405,9 ms. [Laufzeiten der Sprachdienste](VOICE.md) werden getrennt erfasst.
+
+Als Gegenproben speist der Browser Klicks, kurze Rausch- und Tonfolgen, ein Brummen und eine um rund 26 dB gedämpfte Kopie der Antwort ein. Sie sollen keine Pause auslösen. Eine einzelne kurze Sprachsilbe darf nur lokal pausieren. Die Tests prüfen, dass dabei weder eine neue Nachricht noch eine Transkription oder eine Abspielmarkierung verschickt wird. Reale Raumakustik, leise Sprache und abweichende Satzanfänge können andere Latenzen ergeben.
+
+Im anschließenden Einzellauf mit dem verfeinerten Verfahren lagen zwischen Signal und Stille 155 ms. Die Ausgabe blieb während der Störgeräusche aktiv. Nach einem simulierten TTS-Ausfall nahm das gleiche Gespräch die nächste gesprochene Frage entgegen und zeigte die Antwort als Text. Ein gesonderter Test mit vorgegebenen Erkennungsergebnissen prüft die Korrektur des Diktats und die Befehle für Datei und Entwurf. Er überprüft die Steuerung unabhängig von der Erkennungsqualität.
 
 ## Lokal wiederholen
 
@@ -31,6 +51,15 @@ Vorausgesetzt sind die installierten Projektabhängigkeiten, der Playwright-Brow
 
 ```powershell
 .\node_modules\.bin\playwright.cmd test --config tests/voice/checks.config.ts --output .local/voice-checks/results
+
+$env:CHATBOB_VOICE_SERIES = "20"
+try {
+  .\node_modules\.bin\playwright.cmd test --config tests/voice/checks.config.ts --output .local/voice-latency/default -g T03
+} finally {
+  Remove-Item Env:\CHATBOB_VOICE_SERIES
+}
 ```
+
+Die Messreihe schreibt `latency.json` in den jeweiligen Ergebnisordner. Die Werte unter `coldMs` für Erkennung und Ausgabe enthalten pro Aufruf den Start eines isolierten Containers. `VOICE_CHECKS_SENSITIVE=1` wählt das empfindlichere Profil. Mit `VOICE_CHECKS_VARIETY=1` wechseln die weiteren Rückfragen zwischen zehn Aufnahmen mit drei unterschiedlichen Stimmen. Ab 20 Unterbrechungen prüft der Lauf p95 unter 300 ms.
 
 Der [Testserver](../tests/voice/checks_server.py) verwirft geerbte Chatbob-Einstellungen und richtet eine eigene temporäre Datenbank ein. Er nutzt nur die Loopback-Ports 18460, 18461 und 18462. Bereits laufende Instanzen werden nicht wiederverwendet. Der reguläre Abschluss wartet, bis der Testserver seine Datenbank entfernt hat. Ein Bildschirmfoto des aktiven Sprachchats liegt nach dem Lauf als `ocr-workbook-speech.png` im fallbezogenen Unterordner von `.local/voice-checks/results`.

@@ -2,7 +2,13 @@
 
 Stand 28. Dezember 2026. Dieser Bericht ordnet die Nachweise den Abnahmefällen T01 bis T28 zu. Er gilt für die geprüfte Vorabversion. **Eine uneingeschränkte Produktionsfreigabe steht aus.** Physische Mobilgeräte, akustische Hörproben und die einsatzspezifische Abnahme auf einem echten Unraid-Host stehen aus.
 
-## Testumfang
+## Ergänzung für 0.2.0
+
+Der lokale Prüflauf mit Python ergab 363 bestandene Fälle und einen ausgelassenen optionalen Test. Die externen KI-Dienstetests waren ausgenommen. Im Frontend bestanden 38 Unit-Tests, für die Installation 21 simulierte Unraid-Fälle. Für die [Suche und den Browser](BROWSER.md) bestanden vier Browserabläufe mit synthetischen Inhalten. Die bisherigen Messwerte unten bleiben als Vergleich erhalten.
+
+Weitere Nachweise für [Gruppenräume](TEAM.md), [Ereignisquellen](EVENTS.md), [Whiteboards und 3D](CANVAS.md), [Erweiterungen](EXTENSIONS.md), [Sprachunterbrechung](VOICE-CHECKS.md) und [Wiederherstellung](UPGRADE-CHECKS.md).
+
+## Testumfang bis 0.1.2
 
 | Prüfung | Umfang und Ergebnis |
 |---|---|

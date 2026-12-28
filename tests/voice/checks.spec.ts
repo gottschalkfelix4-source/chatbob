@@ -278,17 +278,6 @@ test("T03 + T15 · XLSX und Beleg per OCR, echte lokale Sprachkette, Unterbrechu
   await login(p, "admin");
   const sends: any[] = [],
     responses: any[] = [];
-  p.on("requestfailed", (r) => {
-    if (r.failure()?.errorText !== "net::ERR_ABORTED")
-      console.warn(
-        "Local test request",
-        new URL(r.url()).pathname,
-        r.failure()?.errorText,
-      );
-  });
-  p.on("pageerror", (e) =>
-    console.warn("Local test page", e.message.slice(0, 100)),
-  );
   p.on("request", (r) => {
     if (r.url().endsWith("/api/send")) sends.push(r.postDataJSON());
   });
@@ -898,19 +887,23 @@ test("§09 · Teiltranskript, korrigiertes Diktat und lokale Sprachbefehle ohne 
   await expect(message(p)).toHaveValue("Notiz");
   await expect(message(p)).toHaveValue("Notiz Korrigierte Zahl dreizehn");
   expect((await state(p)).active).toBe(0);
+  await message(p).fill("");
   await upload(p, "Kosten.xlsx");
+  await button(p, "Datei schließen").click();
+  await expect(p.locator('[data-cell="D5"]')).toHaveCount(0);
   await start(p);
   await phrase(p);
   await expect(p.locator('[data-cell="D5"]')).toContainText("3.300");
   expect((await state(p)).active).toBe(0);
   await start(p);
+  await message(p).fill("Eigene Notiz");
   await phrase(p);
   await expect(p.getByLabel("Dateiname", { exact: true })).toHaveValue(
     "Prüfliste",
   );
   expect((await state(p)).active).toBe(0);
   await p.keyboard.press("Escape");
-  await expect(message(p)).toHaveValue("Notiz Korrigierte Zahl dreizehn");
+  await expect(message(p)).toHaveValue("Eigene Notiz");
   expect(segments).toEqual([]);
   expect(posts).toEqual([]);
   expect((await trace(p)).calls).toHaveLength(base);
