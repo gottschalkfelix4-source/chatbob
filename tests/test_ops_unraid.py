@@ -17,9 +17,9 @@ def test_xml_and_install_script_agree(name):
     root = ElementTree.fromstring(payload)
     assert root.tag == "Container" and root.get("version") == "2"
     assert root.findtext("Name") == name and root.findtext("Privileged") == "false"
-    assert root.findtext("Repository") == f"ghcr.io/gottschalkfelix4-source/{name}:0.1.0"
-    assert root.findtext("TemplateURL").endswith("/v0.1.0/deploy/unraid/" + name + ".xml")
-    assert root.findtext("Icon").endswith("/v0.1.0/public/bob.png")
+    assert root.findtext("Repository") == f"ghcr.io/gottschalkfelix4-source/{name}:0.1.1"
+    assert root.findtext("TemplateURL").endswith("/v0.1.1/deploy/unraid/" + name + ".xml")
+    assert root.findtext("Icon").endswith("/v0.1.1/public/bob.png")
     assert f'verify_file "$stage/{name}.xml" {hashlib.sha256(payload).hexdigest()}' in script
     assert script.rstrip().endswith('install_chatbob "$@"')
     assert not re.search(r"\b(?:eval|sudo)\b|--privileged|--network=host", script)

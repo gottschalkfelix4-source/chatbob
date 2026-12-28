@@ -334,6 +334,69 @@ def test_manual_caps_and_limits_survive_refresh_and_runtime_stays_binding(feed):
     assert model(a, m)["input"] == 800 and model(a, m)["output"] == 600
 
 
+def test_airouter_effort_works_without_rediscovery_and_keeps_server_defaults():
+    bootstrap.stage("synthetic-offline-bootstrap-test")
+    a = start()
+    initial = catalog(a)["models"][0]
+    assert initial["effortDefault"] == "high"
+    expected = {
+        "Qwen4-35B-A3B": (["none", "low", "high", "xhigh"], "high"),
+        "Qwen3.8": (["none", "low", "medium", "xhigh"], "medium"),
+        "DeepSeek-V4.1-Flash": (["none", "low", "high", "max"], "high"),
+        "Muse-Glimmer-1.5-30B": (["low", "medium", "high", "xhigh"], "medium"),
+    }
+    bootstrap.import_airouter({"data": [{"id": name, "mode": "chat"} for name in expected]})
+    models = catalog(a)["models"]
+    assert {m["exact"] for m in models} == set(expected)
+    for m in models:
+        levels, default = expected[m["exact"]]
+        assert m["effort"] == levels and m["effortDefault"] == default
+        assert m["effortSource"] == "airouter-docs" and not m["reported"]["effort"]
+        mid = m["id"]
+        automatic = ok(a.post("/api/plan", json=question(mid)))["targets"][0]
+        assert "reasoning_effort" not in automatic["settings"]
+        for value in levels:
+            data = question(mid, params={"reasoning_effort": value})
+            selected = ok(a.post("/api/plan", json=data))["targets"][0]
+            assert selected["origin"]["reasoning_effort"] == "request"
+            assert (
+                protocols.payload("chat", m["exact"], [], selected["settings"])["reasoning_effort"] == value
+            )
+        invalid = question(mid, params={"reasoning_effort": "minimal"})
+        assert a.post("/api/plan", json=invalid).status_code == 422
+    with db(True) as c:
+        c.run(
+            """UPDATE resources SET meta=json_set(meta,'$.params.reasoning_effort','medium')
+               WHERE id=?""",
+            initial["id"],
+        )
+    target = ok(a.post("/api/plan", json=question(initial["id"])))["targets"][0]
+    assert (
+        target["settings"]["reasoning_effort"] == "high" and target["origin"]["reasoning_effort"] == "model"
+    )
+
+
+def test_effort_documentation_is_endpoint_specific_and_yields_to_catalogue_and_denials():
+    from server.model_catalog import PRESET_URL, effort_profile
+
+    cfg = {"exact": "DeepSeek-V4.1-Flash"}
+    co = {"protocol": "chat", "url": PRESET_URL}
+    for changes in (
+        {"url": "https://example.test/v1"},
+        {"routes": {"chat": "other"}},
+        {"protocol": "responses"},
+    ):
+        assert not effort_profile(cfg, {**co, **changes})["effort"]
+    assert not effort_profile({"exact": "unknown"}, co)["effort"]
+    assert effort_profile({**cfg, "effort": ["max", "medium"]}, co)["effort"] == ["medium", "max"]
+    for changes in (
+        {"caps": {"reasoning": {"state": "unsupported"}}},
+        {"reported": {"params": ["temperature"]}},
+        {"reported": {"caps": {"reasoning": False}}},
+    ):
+        assert effort_profile({**cfg, **changes}, co)["effortSource"] == "unsupported"
+
+
 def test_reported_effort_without_an_admin_default_is_explicit_only(feed):
     rows, _ = feed
     a = start()

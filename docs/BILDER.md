@@ -7,6 +7,7 @@ Diese Aufnahmen stammen aus isolierten Testarbeitsbereichen. Die schmale Ansicht
 | Neuer Chat | [Hell](screens/desktop/chat.png) · [Dunkel](screens/desktop/start-dark.png) | [Hell](screens/mobile/chat.png) · [Dunkel](screens/mobile/start-dark.png) |
 | Werkzeuge im Eingabefeld | [Plus](screens/desktop/plus-dark.png) | [Plus](screens/mobile/plus-dark.png) |
 | Modellwahl | [Modelle](screens/desktop/models.png) | [Modelle](screens/mobile/models.png) |
+| Denkaufwand | [Regler](screens/desktop/effort-dark.png) | [Regler](screens/mobile/effort-dark.png) |
 | Laufende Antwort | [Chat](screens/desktop/response-dark.png) | [Chat](screens/mobile/response-dark.png) |
 | Dokumentvergleich | [Excel](screens/desktop/office.png) | [Excel](screens/mobile/office.png) |
 | Sprachchat | [Sprache](screens/desktop/voice.png) | [Sprache](screens/mobile/voice.png) |

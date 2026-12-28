@@ -511,7 +511,7 @@ export function ChatView() {
   }, [working, next, ready]);
   useEffect(() => {
     options((v) => ({ noPersonal: v.noPersonal }));
-  }, [h.model]);
+  }, [h.model, h.models.length, selected?.rev, selected?.connectionRev]);
   useEffect(() => {
     options((v) => ({ ...v, noPersonal: !!h.chat?.meta.noPersonal }));
   }, [h.chat?.id, h.chat?.meta.noPersonal]);
@@ -621,6 +621,9 @@ export function ChatView() {
       });
       return;
     }
+    const settings = { ...params.settings };
+    if (h.models.length !== 1 || (opts.model && opts.model !== h.model))
+      delete settings.reasoning_effort;
     const body = {
       request: id(),
       text: value,
@@ -640,7 +643,7 @@ export function ChatView() {
       mode: currentMode,
       web,
       noPersonal: !!params.noPersonal,
-      params: params.settings || {},
+      params: settings,
       output: params.output,
       vision:
         fs.some((f) => /\.(webp|png|jpe?g)$/i.test(f.name)) &&
@@ -1151,7 +1154,12 @@ export function ChatView() {
                 }}
               />
               <div className="composeTools">
-                <ModelMenu model={selected} params={params} options={options} />
+                <ModelMenu
+                  model={selected}
+                  mode={mode}
+                  params={params}
+                  options={options}
+                />
                 {traditional && (
                   <Icon
                     label={t("Diktieren", "Dictate")}

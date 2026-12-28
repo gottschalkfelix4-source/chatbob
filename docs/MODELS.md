@@ -2,6 +2,21 @@
 
 **Modellliste abrufen** fragt die konfigurierte Katalogroute einmal ab. Dieser Schritt prüft die Anmeldung am Katalog und übernimmt gemeldete Eigenschaften der bereits eingerichteten Modelle. Eine Chatantwort, Bilderkennung oder Werkzeugausführung wird dabei nicht getestet. Eine gesonderte Modellprüfung kann Kosten auslösen.
 
+## Denkaufwand
+
+Im Eingabefeld auf den Modellnamen klicken und den Regler verschieben. Ein Klick auf den Namen direkt über dem Regler öffnet die Modellliste. Der runde Pfeil entfernt die Auswahl und stellt die Vorgabe wieder her. Ein Modellwechsel oder ein Vergleich verwirft die Auswahl. Der Regler schaltet weder Websuche noch Recherche ein.
+
+Ausdrückliche Angaben aus dem Modellkatalog und Sperren haben Vorrang. Fehlen die Stufen am Chat-Completions-Endpunkt von AI Router, berücksichtigt Chatbob die [Dokumentation des Anbieters](https://airouter.ch/docs.html) für die exakte Modell-ID. Bestehende Installationen brauchen dafür keine neue Modellabfrage. Gleichwertige Stufen sind zusammengefasst.
+
+| Modell | Positionen am Regler | Anbietervorgabe |
+|---|---|---|
+| Qwen3.8 | Aus, Gering, Mittel, Sehr hoch | Mittel |
+| Qwen4-35B-A3B | Aus, Gering, Hoch, Sehr hoch | Hoch |
+| DeepSeek-V4.1-Flash | Aus, Gering, Hoch, Maximal | Hoch |
+| Muse-Glimmer-1.5-30B | Gering, Mittel, Hoch, Sehr hoch | Mittel |
+
+Die Auswahl wird als `reasoning_effort` übermittelt. Ohne explizite Auswahl oder wirksame Profilvorgabe bleibt der Parameter ungesetzt. Bei anderen Zieladressen gelten deren eigene Modellprofile. Die dokumentierten Angaben erscheinen im Katalog mit der Herkunft `airouter-docs`.
+
 ## Übernahme
 
 Der Server verknüpft Meldungen ausschließlich über die Verbindungs-ID und die exakte Anbieter-ID. Groß- und Kleinschreibung bleiben erhalten. Modellnamen, Aliase und Beschreibungstexte liefern keine Hinweise auf Fähigkeiten. Der Katalog darf höchstens 2.000 Einträge enthalten.

@@ -388,14 +388,18 @@ const effortLabel = (v: string) =>
       medium: t("Mittel", "Medium"),
       high: t("Hoch", "High"),
       xhigh: t("Sehr hoch", "Extra high"),
+      max: t("Maximal", "Maximum"),
+      auto: "Auto",
     }) as Obj
   )[v] || v;
 export function ModelMenu({
   model,
+  mode,
   params,
   options,
 }: {
   model?: Model;
+  mode: string;
   params: Obj;
   options: (v: Obj) => void;
 }) {
@@ -403,17 +407,38 @@ export function ModelMenu({
   const [open, toggle] = useState(false),
     [page, view] = useState("models");
   const available = h.catalog.models.filter((x) => !h.local || !x.external);
-  const levels: string[] = model?.effort?.length
+  const manual = model?.params?.reasoning_effort;
+  const offered: string[] = model?.effort?.length
     ? model.effort
-    : model?.params?.reasoning_effort
+    : manual && model?.effortSource !== "unsupported"
       ? ["low", "medium", "high"]
       : [];
-  const supported = levels.length > 0 && h.models.length === 1;
-  const value =
-    params.settings?.reasoning_effort ||
-    model?.params.reasoning_effort ||
-    "medium";
-  const index = Math.max(0, levels.indexOf(value));
+  const active = offered.filter((v) => v !== "auto" && v !== "none");
+  const configured = manual
+    ? (model?.effort?.length && mode === "fast" && active[0]) ||
+      (model?.effort?.length && mode === "deep" && active.at(-1)) ||
+      h.user.prefs.params?.reasoning_effort ||
+      h.user.defaults?.params?.reasoning_effort ||
+      manual
+    : model?.effortDefault;
+  const preset =
+    model?.effortAliases?.[configured] ??
+    (configured === "auto" && model?.effortDefault
+      ? model.effortDefault
+      : configured);
+  // Keep the provider's unspecified default distinct from explicit levels.
+  const implicit = !offered.includes(preset) && !offered.includes("auto");
+  const levels = implicit ? ["auto", ...offered] : offered;
+  const supported = levels.length > 1 && h.models.length === 1;
+  const requested = params.settings?.reasoning_effort;
+  const value = offered.includes(requested)
+    ? requested
+    : offered.includes(preset)
+      ? preset
+      : "auto";
+  const index = levels.indexOf(value);
+  const effortTitle = t("Denkaufwand", "Reasoning effort");
+  const slider = useRef<HTMLInputElement>(null);
   const recent: string[] = h.user.prefs.recent || [];
   const label = model
     ? h.models.length > 1
@@ -429,7 +454,8 @@ export function ModelMenu({
       model.target;
   function setEffort(next?: string) {
     const settings = { ...params.settings };
-    if (next) settings.reasoning_effort = next;
+    if (next && !(implicit && next === "auto"))
+      settings.reasoning_effort = next;
     else delete settings.reasoning_effort;
     options({ ...params, settings });
   }
@@ -459,9 +485,13 @@ export function ModelMenu({
       <Popover.Trigger asChild>
         <button
           type="button"
-          title={dest}
+          title={supported ? effortTitle + " · " + dest : dest}
           className="quiet modelChoose"
-          aria-label={label + (dest ? " · " + dest : "")}
+          aria-label={
+            label +
+            (supported ? " · " + effortTitle + " " + effortLabel(value) : "") +
+            (dest ? " · " + dest : "")
+          }
         >
           <span className="ellipsis">{label}</span>
           {supported && <em>{effortLabel(value)}</em>}
@@ -475,13 +505,28 @@ export function ModelMenu({
           collisionPadding={9}
           className="composerPopup modelPopup"
           onKeyDown={keys}
-          aria-label={t("Modell wählen", "Select model")}
+          aria-label={
+            page === "effort" && supported
+              ? effortTitle
+              : t("Modell wählen", "Select model")
+          }
+          onOpenAutoFocus={(event) => {
+            if (!slider.current) return;
+            event.preventDefault();
+            slider.current.focus({ preventScroll: true });
+          }}
         >
           {page === "effort" && supported ? (
             <div className="effort">
-              <div>
+              <div className="effortHeader">
                 <Zap />
-                <button className="quiet" onClick={() => view("models")}>
+                <button
+                  className="quiet"
+                  aria-label={
+                    t("Modell auswählen", "Choose a model") + " · " + label
+                  }
+                  onClick={() => view("models")}
+                >
                   <b>{effortLabel(value)}</b>
                   <span>
                     {label} <ChevronRight />
@@ -494,22 +539,32 @@ export function ModelMenu({
                   <RotateCcw />
                 </Icon>
               </div>
-              <input
-                type="range"
-                min="0"
-                max={levels.length - 1}
-                aria-label={t("Denkaufwand", "Reasoning effort")}
-                aria-valuetext={effortLabel(value)}
-                step="1"
-                value={index}
-                onChange={(e) => setEffort(levels[Number(e.target.value)])}
+              <div
+                className="effortTrack"
                 style={
                   {
-                    "--progress":
-                      (100 * index) / Math.max(1, levels.length - 1) + "%",
+                    "--progress": (100 * index) / (levels.length - 1) + "%",
                   } as React.CSSProperties
                 }
-              />
+              >
+                <div className="effortStops" aria-hidden="true">
+                  {levels.map((level) => (
+                    <i key={level} />
+                  ))}
+                  <span />
+                </div>
+                <input
+                  ref={slider}
+                  type="range"
+                  min="0"
+                  max={levels.length - 1}
+                  aria-label={effortTitle}
+                  aria-valuetext={effortLabel(value)}
+                  step="1"
+                  value={index}
+                  onChange={(e) => setEffort(levels[Number(e.target.value)])}
+                />
+              </div>
             </div>
           ) : (
             <>

@@ -1,5 +1,9 @@
 # Chatbob · Arbeitsstand
 
+## 0.1.1
+
+Der Denkaufwand lässt sich direkt am Modellnamen ändern und zurücksetzen. Die vier dokumentierten Chatmodelle von AI Router erhalten ihre jeweiligen Stufen auch bei einem bereits gespeicherten Katalog ohne Stufenangaben. [Details und Grenzen](docs/MODELS.md#denkaufwand).
+
 ## 0.1.0
 
 Vorschau für Einzelserver. [Installation](README.md), [Tests T01–T28](docs/ABNAHME.md), [Betrieb](docs/OPERATIONS.md) und [Sicherheitsstand](SECURITY.md).

@@ -358,6 +358,8 @@ def parameters(p, m, body, messages):
     cfg = m["meta"]
     limits = effective_limits(cfg)
     base = enabled_params(cfg)
+    if cfg.get("effortSource") == "unsupported":
+        base.pop("reasoning_effort", None)
     origin = {k: "model" for k in base}
     effort = cfg.get("effort") or []
     selected = body.params.get("reasoning_effort")
@@ -389,6 +391,14 @@ def parameters(p, m, body, messages):
         base["reasoning_effort"] = levels[0] if body.mode == "fast" else levels[-1]
         origin["reasoning_effort"] = "mode"
     validate_params(base)
+    if "effortAliases" in cfg and "reasoning_effort" in base and "reasoning_effort" not in body.params:
+        # Older profiles may have used one of the router's equivalent spellings.
+        value = base["reasoning_effort"]
+        if value == "auto":
+            del base["reasoning_effort"]
+            del origin["reasoning_effort"]
+        else:
+            base["reasoning_effort"] = cfg["effortAliases"].get(value, value)
     check(
         "reasoning_effort" not in base or not effort or base["reasoning_effort"] in effort,
         "Denkaufwand vom Anbieter nicht unterstützt · Modellprofil oder Einstellung prüfen",

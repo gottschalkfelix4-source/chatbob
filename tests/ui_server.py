@@ -61,6 +61,12 @@ def seed(base):
         ok(a.patch("/api/profile", json={"theme": "dark"}))
         with db(True) as cur:
             cur.run("UPDATE resources SET meta=json_set(meta,'$.forwarding',1) WHERE id=?", co)
+            cur.run(
+                """UPDATE resources SET meta=json_set(meta,
+                   '$.effort',json_array('none','low','high','max'),
+                   '$.params.reasoning_effort','high') WHERE id=?""",
+                m,
+            )
     with db(True) as cur:
         p = principal(cur, uid)
         for name in ["Werkstatt", "Büroumzug"]:

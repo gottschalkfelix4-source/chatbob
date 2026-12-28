@@ -61,6 +61,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if data.get("model") == "echo-auth":
                 answer = "echo -> " + self.headers["Authorization"]
+            elif prompt == "Aufwand prüfen":
+                answer = "Stufe " + data.get("reasoning_effort", "Standard")
             elif "Return only JSON" in str(messages) and "Die Server kosten 2.400 Euro." in prompt:
                 answer = json.dumps(
                     {

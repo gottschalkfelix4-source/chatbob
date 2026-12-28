@@ -486,17 +486,22 @@ body {
   border-top: 1px solid var(--edge);
   margin: 5px 6px;
 }
-.effort > div {
+.effortHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-inline: 5px;
+  padding-left: 9px;
+  color: var(--icon);
 }
 .effort button.quiet {
   flex-direction: column;
   gap: 2px;
-  text-align: left;
+  padding: 3px 8px;
+  margin-left: 10px;
   min-width: 0;
+  color: var(--accent);
+  font-size: 15px;
+  border-radius: 12px;
 }
 .effort button span {
   font-size: 12px;
@@ -508,27 +513,80 @@ body {
 .effort svg {
   width: 15px;
 }
-.effort input {
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 25px;
-  border-radius: 16px;
-  background: linear-gradient(
-    to right,
-    #078aff var(--progress),
-    #8884 var(--progress)
-  );
-  cursor: pointer;
-  margin: 8px 0 3px;
+.effortTrack {
+  position: relative;
+  height: 36px;
+  margin: 3px 3px 0;
+  border-radius: 20px;
 }
-.effort input::-webkit-slider-thumb {
-  appearance: none;
-  width: 26px;
-  height: 26px;
+.effortTrack::before {
+  content: "";
+  position: absolute;
+  inset: 6px 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--ink) 13%, transparent);
+}
+.effortStops {
+  position: absolute;
+  inset: 6px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.effortStops::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  width: calc(14px + var(--progress));
+  height: 100%;
+  background: #078aff;
+  border-radius: 16px 0 0 16px;
+}
+.effortStops i {
+  position: relative;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 38%, transparent);
+}
+.effortStops span {
+  position: absolute;
+  left: var(--progress);
+  transform: translateX(-50%);
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background: white;
-  box-shadow: 0 0 3px #0004;
+  box-shadow: 0 1px 5px #0003;
+}
+.effortTrack input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  touch-action: pan-y;
+}
+.effortTrack:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .effortStops::before {
+    transition: width 130ms ease-out;
+  }
+  .effortStops span {
+    transition: left 130ms ease-out;
+  }
+}
+@media (forced-colors: active) {
+  .effortTrack input {
+    opacity: 1;
+  }
+  .effortTrack::before,
+  .effortStops {
+    display: none;
+  }
 }
 .transfer {
   display: flex;

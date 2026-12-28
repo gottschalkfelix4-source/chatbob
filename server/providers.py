@@ -12,6 +12,7 @@ from .model_catalog import (
     LEVELS,
     cache_catalog,
     cached_report,
+    effort_profile,
     enabled_params,
     inherit_connection,
     manual_on_save,
@@ -190,7 +191,8 @@ def get_model(c, p, mid, local=False):
         "Modell nicht zugelassen",
     )
     check(not local or not external(conn), "Nur lokal · dieses Modell darf Daten weiterleiten")
-    return m, conn
+    # Use the same non-persistent profile in the picker and in send/plan validation.
+    return {**m, "meta": {**cfg, **effort_profile(cfg, conn["meta"])}}, conn
 
 
 def guard_for(p, conn, feature=None, mid=None, service=None, extra=None):
@@ -504,7 +506,13 @@ def save_model(mid: str, body: Model, p: User):
                 continue
             check(param in enabled_params(cfg), "Parameter nicht vom Modell unterstützt · " + param, 422)
             if param == "reasoning_effort":
-                check(not cfg["effort"] or value in cfg["effort"], "Denkaufwand nicht unterstützt", 422)
+                profile = effort_profile(cfg, co["meta"])
+                check(
+                    profile.get("effortSource") != "unsupported"
+                    and (not profile["effort"] or value in profile["effort"]),
+                    "Denkaufwand nicht unterstützt",
+                    422,
+                )
         if mid == "new":
             m = make(c, p, "model", body.name, cfg)
             mid = m["id"]

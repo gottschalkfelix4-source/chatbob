@@ -12,6 +12,49 @@ DEFAULTS = {"input": None, "context": 8192, "output": 1024}
 AUX = ("embedding", "rerank", "stt", "tts")
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
 
+# https://airouter.ch/docs.html#reasoning_effort (2026-12-28). The list
+# endpoint omits these. Show distinct budgets only, excluding aliases.
+AI_ROUTER_EFFORT = {
+    "Qwen3.8": (("none", "low", "medium", "xhigh"), "medium"),
+    "Qwen4-35B-A3B": (("none", "low", "high", "xhigh"), "high"),
+    "DeepSeek-V4.1-Flash": (("none", "low", "high", "max"), "high"),
+    "Muse-Glimmer-1.5-30B": (("low", "medium", "high", "xhigh"), "medium"),
+}
+AI_ROUTER_ALIASES = {
+    "Qwen3.8": {"high": "medium", "max": "xhigh"},
+    "Qwen4-35B-A3B": {"medium": "high", "max": "xhigh"},
+    "DeepSeek-V4.1-Flash": {"medium": "high", "xhigh": "high"},
+    "Muse-Glimmer-1.5-30B": {"none": "low", "max": "xhigh"},
+}
+
+
+def effort_profile(cfg, connection):
+    """Derive controls at read time, including on installations with an older cached catalogue."""
+    reported = cfg.get("reported") or {}
+    params = reported.get("params") or []
+    if (
+        cfg.get("caps", {}).get("reasoning", {}).get("state") == "unsupported"
+        or (reported.get("caps") or {}).get("reasoning") is False
+        or (params and "reasoning_effort" not in params)
+    ):
+        return {"effort": [], "effortSource": "unsupported"}
+    levels = [v for v in LEVELS if v in (cfg.get("effort") or [])]
+    if levels:
+        return {"effort": levels, "effortSource": "catalog"}
+    profile = AI_ROUTER_EFFORT.get(cfg["exact"])
+    if profile and connection["protocol"] == "chat" and not connection.get("internal"):
+        from .network import route
+
+        if route(connection, "chat") == PRESET_URL + "/chat/completions":
+            levels, default = profile
+            return {
+                "effort": list(levels),
+                "effortDefault": default,
+                "effortSource": "airouter-docs",
+                "effortAliases": {"minimal": "low", **AI_ROUTER_ALIASES[cfg["exact"]]},
+            }
+    return {"effort": []}
+
 
 def positive(value):
     return value if type(value) is int and 0 < value <= 10**9 else None
