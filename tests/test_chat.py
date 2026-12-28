@@ -4,9 +4,10 @@ from uuid import uuid4
 import pytest
 
 from server import chat
+from server.db import db
 from server.protocols import Chunk
 
-from .helpers import *
+from .helpers import account, ok, provider, start
 
 
 @pytest.fixture
@@ -47,8 +48,8 @@ def test_T04_T07_T08_T09_T28(stream):
         g = ok(a.post("/api/admin/groups", json={"name": "Lokal", "rights": ["office"]}))["id"]
         uid, b = account(a, groups=[g])
         with b:
-            co, m = provider(a, "http://127.0.0.1:18581", groups=[g])
-            co2, m2 = provider(a, "http://127.0.0.1:18582", users=[uid])
+            _, m = provider(a, "http://127.0.0.1:18581", groups=[g])
+            _, m2 = provider(a, "http://127.0.0.1:18582", users=[uid])
             q = question(m, models=[m, m2])
             d = ok(b.post("/api/send", json=q))
             assert len(d["answers"]) == 2 and ok(b.post("/api/send", json=q)) == d
