@@ -207,7 +207,8 @@ def test_refresh_does_not_add_models_and_auto_services_is_opt_in(feed):
     a = start()
     co, m = provider(a, "http://127.0.0.1:18581")
     assert report(a, co)["assigned"] == {}
-    assert not catalog(a)["services"]
+    assert set(catalog(a)["services"]) == {"search"}
+    assert catalog(a)["services"]["search"]["builtin"] is True
     other, n = provider(a, "http://127.0.0.1:18582", autoServices=True)
     data = report(a, other)
     assert data["updated"] == [n]
@@ -217,7 +218,7 @@ def test_refresh_does_not_add_models_and_auto_services_is_opt_in(feed):
         "stt": "speech-in",
         "tts": "speech-out",
     }
-    assert {v["connection"] for v in catalog(a)["services"].values()} == {other}
+    assert {v["connection"] for v in catalog(a)["services"].values() if not v.get("builtin")} == {other}
     assert {v["id"] for v in catalog(a)["models"]} == {m, n}
     assert len(calls) == 2
     rows[0]["max_input_tokens"] = 65536
@@ -532,4 +533,4 @@ def test_report_rechecks_connection_after_request_race_and_no_write_on_failure(f
 
     monkeypatch.setattr(protocols, "models", changed)
     assert a.post("/api/connections/" + co + "/probe", json={}).status_code == 409
-    assert not catalog(a)["services"] and model(a, m)["reported"] == {}
+    assert set(catalog(a)["services"]) == {"search"} and model(a, m)["reported"] == {}

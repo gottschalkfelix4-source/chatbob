@@ -1,5 +1,6 @@
 import { memo, lazy, Suspense } from "react";
 import Playback from "./Playback";
+import { AnswerProgress } from "./AnswerActivity";
 import {
   Check,
   Copy,
@@ -157,6 +158,8 @@ export function Answer({
     meta = m.meta;
   const text = useStreamText(m, busy);
   const revealing = !me && (busy || text.length < m.text.length);
+  const pendingText =
+    revealing && !meta.proposal && (!!meta.edit || !/\S/u.test(text));
   const own = m.owner === h.user.id;
   const act = h.chat?.editable;
   const f = (v: number) =>
@@ -175,7 +178,8 @@ export function Answer({
         "msg " +
         (me ? "question" : "reply") +
         (newTurn(m.id) ? " arrive" : "") +
-        (revealing ? " revealing" : "")
+        (revealing ? " revealing" : "") +
+        (pendingText ? " awaitingText" : revealing ? " startingAnswer" : "")
       }
       aria-label={
         me
@@ -257,7 +261,7 @@ export function Answer({
             meta.origin.provider !== meta.origin.model && (
               <span>{meta.origin.provider}</span>
             )}
-          {busy && (
+          {busy && !pendingText && (
             <span role="status" className="srText">
               {readableState(m.state)}
             </span>
@@ -269,20 +273,8 @@ export function Answer({
           )}
         </div>
       )}
-      {meta.events?.length > 0 && (
-        <details>
-          <summary>
-            {t("Aktivität", "Activity")} · {meta.events.length}
-          </summary>
-          {meta.events.map((ev: Obj, i: number) => (
-            <p key={i}>
-              {ev.text} · {ev.ms} ms
-            </p>
-          ))}
-        </details>
-      )}
+      {!me && <AnswerProgress key={m.id} meta={meta} active={pendingText} />}
       {!me && <ResearchActivity m={m} />}
-      {revealing && !text && <span className="thinking" aria-hidden="true" />}
       {me ? (
         <div className="bubble">{m.text}</div>
       ) : meta.proposalState ? (
@@ -337,13 +329,7 @@ export function Answer({
             {t("Änderungen prüfen", "Review changes")}
           </button>
         </div>
-      ) : meta.edit ? (
-        busy ? (
-          <small>
-            {t("Erstelle Änderungsvorschlag …", "Preparing suggested edits…")}
-          </small>
-        ) : null
-      ) : (
+      ) : meta.edit ? null : (
         <Rich
           text={text}
           streaming={revealing}

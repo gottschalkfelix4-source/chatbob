@@ -298,7 +298,22 @@ def catalog(p: User):
                 }
             except HTTPException:
                 pass
+        if "web" in p.rights and builtin_search_enabled(c):
+            services["search"] = {
+                "provider": "Chatbob",
+                "builtin": True,
+                "model": "builtin",
+                "connection": "builtin",
+                "external": True,
+                "rev": 1,
+                "target": "Chatbob · öffentliche Websuche und Seitenabruf",
+            }
         return {"models": sorted(result, key=lambda r: -r["priority"]), "services": services}
+
+
+def builtin_search_enabled(c):
+    # Never silently route around an inaccessible or disabled configured service.
+    return "search" not in c.setting("services", {}) and c.setting("builtinSearch", True)
 
 
 @router.get("/connections")
@@ -580,6 +595,11 @@ def service(kind: str, body: dict, p: User):
         services = c.setting("services", {})
         if kind in services:
             manage(c, p, services[kind]["connection"])
+        if kind == "search":
+            builtin = body.get("connection") == "builtin"
+            c.set("builtinSearch", builtin)
+            if builtin:
+                body = {}
         if not body.get("connection"):
             services.pop(kind, None)
         else:

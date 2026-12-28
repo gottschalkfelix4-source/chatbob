@@ -24,7 +24,8 @@ def test_preload_for_initial_admin():
         assert anon.get("/api/connections").status_code == 401
     with start() as a:
         catalog = ok(a.get("/api/catalog"))
-        assert set(catalog["services"]) == {"stt", "tts", "embedding", "rerank"}
+        assert set(catalog["services"]) == {"stt", "tts", "embedding", "rerank", "search"}
+        assert catalog["services"]["search"]["builtin"] is True
         assert catalog["models"][0]["exact"] == "Qwen4-35B-A3B"
         assert catalog["models"][0]["id"] == ok(a.get("/api/boot"))["user"]["prefs"]["model"]
         co = ok(a.get("/api/connections"))["items"][0]
@@ -41,7 +42,10 @@ def test_preload_for_initial_admin():
 
         ok(b.post("/api/login", json={"email": "lena@example.test", "password": PASS}))
         assert not ok(b.get("/api/connections"))["items"]
-        assert ok(b.get("/api/catalog")) == {"models": [], "services": {}}
+        catalog = ok(b.get("/api/catalog"))
+        assert catalog["models"] == []
+        assert set(catalog["services"]) == {"search"}
+        assert catalog["services"]["search"]["builtin"] is True
         assert key.encode() not in (folder() / "chatbob.sqlite").read_bytes()
 
 

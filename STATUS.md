@@ -1,5 +1,11 @@
 # Chatbob · Arbeitsstand
 
+## 0.2.1
+
+- Die [Websuche](docs/RESEARCH.md) läuft im Web-Image. Für berechtigte Konten ist sie ohne zusätzlichen API-Schlüssel verfügbar. Bestehende Suchverbindungen bleiben erhalten.
+- Während der Antwort zeigt der Chat animiert, ob er nachdenkt, sucht, eine Webseite lädt oder Quellen auswertet. Die Anzeige berücksichtigt reduzierte Bewegung.
+- [Unraid](docs/UNRAID.md) verwendet für Web und Office dieselben Pfade und dasselbe Datenbankschema wie 0.2.0.
+
 ## 0.2.0
 
 - Die Suche mit Strg+K findet mehrere Nachrichten pro Chat, exakte Begriffe in Anführungszeichen und einzelne Dokumentstellen. Beim Sprung bleibt die Fortsetzung im passenden Zweig erhalten.

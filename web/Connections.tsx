@@ -1287,16 +1287,22 @@ export function Services({ admin }: { admin: Obj }) {
         {Object.entries(labels)
           .filter(([k]) => co.data?.services?.includes(k))
           .map(([k, label]) => {
-            const sv = admin.services[k],
+            const builtin = k === "search" && admin.builtinSearch;
+            const sv = builtin ? { connection: "builtin" } : admin.services[k],
               o = items.find((x: Obj) => x.id === sv?.connection);
             return (
               <div key={k} className="entry">
                 <div className="entryName">
                   <strong>{label}</strong>
                   <small>
-                    {o
-                      ? o.name + " · " + sv.model
-                      : t("Nicht eingerichtet", "Not configured")}
+                    {builtin
+                      ? t(
+                          "Integrierte Websuche und Seitenabruf",
+                          "Built-in search and page reading",
+                        )
+                      : o
+                        ? o.name + " · " + sv.model
+                        : t("Nicht eingerichtet", "Not configured")}
                   </small>
                 </div>
                 {o && (
@@ -1310,7 +1316,9 @@ export function Services({ admin }: { admin: Obj }) {
                     edit(k);
                   }}
                 >
-                  {o ? t("Ändern", "Edit") : t("Einrichten", "Configure")}
+                  {o || builtin
+                    ? t("Ändern", "Edit")
+                    : t("Einrichten", "Configure")}
                 </button>
               </div>
             );
@@ -1335,6 +1343,14 @@ export function Services({ admin }: { admin: Obj }) {
                 onChange={(e) => set({ connection: e.target.value })}
               >
                 <option value="">{t("Deaktiviert", "Disabled")}</option>
+                {editing === "search" && (
+                  <option value="builtin">
+                    {t(
+                      "Integrierte Websuche · ohne Schlüssel",
+                      "Built-in web search · no key required",
+                    )}
+                  </option>
+                )}
                 {items.map((x: Obj) => (
                   <option key={x.id} value={x.id}>
                     {x.name}

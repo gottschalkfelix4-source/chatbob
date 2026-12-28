@@ -95,13 +95,10 @@ def planning(c, p, body):
     items = []
     outputs = []
     need_consent = False
+    from .research import wants_web
+
     search = (
-        body.web == "always"
-        or body.mode == "research"
-        or (
-            body.web == "auto"
-            and any(w in body.text.lower() for w in ("aktuell", "heute", "news", "latest", "today", "2026"))
-        )
+        body.web == "always" or body.mode == "research" or (body.web == "auto" and wants_web(body.text))
     )
     if search:
         from .research import prepare_search

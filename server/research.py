@@ -13,13 +13,13 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlunsplit
 
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from .auth import User
 from .db import check, db, encode, now
 from .network import bounded, parts, permitted, request, route
 from .policy import current, policy_local, require
-from .providers import service_for
+from .providers import builtin_search_enabled, service_for
 from .quotas import ceilings
 
 router = APIRouter(prefix="/api")
@@ -39,6 +39,8 @@ LANGUAGES = {"de": "german", "en": "english", "it": "italian", "es": "spanish", 
 
 
 class Search(BaseModel):
+    _builtin: bool = PrivateAttr(default=False)
+    _robots: dict = PrivateAttr(default_factory=dict)
     model_config = ConfigDict(extra="forbid", strict=True)
     web: bool = True
     social: bool = False
@@ -58,6 +60,56 @@ def clean_text(value, n=480):
     if not isinstance(value, str):
         return ""
     return " ".join(re.sub(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", " ", value).split())[:n]
+
+
+def wants_web(text):
+    """Only explicit web requests, public links and clearly time-sensitive questions."""
+    value = text.strip().lower()
+    if re.search(
+        r"\b(?:ohne (?:web|internet|online)|nicht (?:im (?:web|internet)|online)|do not search|no web|offline)\b",
+        value,
+    ):
+        return False
+    return bool(
+        URL.search(value)
+        or re.search(
+            r"\b(?:durchsuche? (?:das )?(?:web|internet)|websuche|internetsuche|google mal|"
+            r"(?:such(?:e)?|finde|prüfe|recherchiere|schau|guck|sieh|schlage|suche nach)\b.{0,65}?"
+            r"\b(?:im (?:web|internet|netz)|online|internet|auf google)|"
+            r"recherchier(?:e|en)?|search (?:the )?(?:web|internet|online)|look up|browse the web|"
+            r"aktuell(?:e|er|es|en|em)?|neueste[nrs]?|neuste[nrs]?|tagesaktuell|"
+            r"wetter(?:vorhersage|bericht)?|nachrichtenlage|schlagzeilen|news|latest|weather|headlines|"
+            r"(?:kurs|preis|wetter|ergebnisse|nachrichten|spielplan|spielstand) (?:von |für )?(?:heute|morgen))\b",
+            value,
+        )
+    )
+
+
+def safe_quick_search(body, opts):
+    # Do not silently forward sensitive details, private context or URL parameters.
+    return not any(
+        (
+            body.mode == "research",
+            body.search,
+            body.questions,
+            body.files,
+            body.edit,
+            body.project,
+            body.assistant,
+            body.collection,
+            opts.urls,
+            opts.social,
+            opts.connector,
+            len(body.text) > 220,
+            SENSITIVE.search(body.text),
+            re.search(
+                r"(?i)[@/\\:\n%=]|\d{6,}|\b(?:privat\w*|vertraulich|geheim\w*|password|passwort|intern(?:e[nrsm]?)?|"
+                r"customer|kunde[nr]*|adresse|email|mein(?:e|en|er|es)?|my|unser\w*|ich|we|our|"
+                r"\w+\.(?:pdf|txt|docx?|pptx?|xlsx?|csv)|[\w-]{30,})\b",
+                body.text,
+            ),
+        )
+    )
 
 
 def terms(text, auto=False):
@@ -102,6 +154,22 @@ def terms(text, auto=False):
             "show",
             "find",
             "recherchiere",
+            "suche",
+            "such",
+            "internet",
+            "web",
+            "online",
+            "im",
+            "nach",
+            "mir",
+            "mal",
+            "search",
+            "browse",
+            "for",
+            "finde",
+            "netz",
+            "auf",
+            "schau",
         }
         tokens = [x for x in tokens if x.lower() not in skip][:14]
     result = " ".join(tokens)[:260].strip()
@@ -178,6 +246,21 @@ def options(raw):
 
 
 def service(c, p, kind):
+    if kind == "search" and builtin_search_enabled(c):
+        p.need("web")
+        for name, limits, _ in ceilings(p):
+            check("cost" not in limits, name + " · Suchkosten unbekannt, hartes Limit aktiv", 429)
+        return (
+            {
+                "connection": "builtin",
+                "rev": 1,
+                "profile": "builtin",
+                "selection": "builtin",
+                "target": "Chatbob · öffentliche Websuche und Seitenabruf",
+            },
+            {},
+            "",
+        )
     co, sv, key = service_for(c, p, kind, False, True)
     profile = sv["model"].lower()
     if kind == "social":
@@ -226,7 +309,17 @@ def prepare_search(c, p, ctx, body):
         ctx["refs"].append({"feature": "research"})
     ctx["refs"].append({"feature": "web", "external": True})
     direct = [v.rstrip(").,;") for v in URL.findall(body.text)][:6] if not body.search else []
-    opts = options({"urls": direct, "web": not direct, "fulltext": deep, **body.search})
+    native = builtin_search_enabled(c)
+    opts = options(
+        {
+            "urls": direct,
+            "web": not direct,
+            "fulltext": deep or native,
+            "limit": 4 if native and not deep and not direct else 6,
+            "timeout": 25 if native and not deep else 40,
+            **body.search,
+        }
+    )
     check(opts.web or opts.social or opts.urls, "Mindestens eine öffentliche Quelle wählen", 422)
     services = {}
     for kind, enabled in (("search", opts.web), ("social", opts.social)):
@@ -237,6 +330,14 @@ def prepare_search(c, p, ctx, body):
     if services:
         queries = list(dict.fromkeys(terms(q) for q in body.questions)) or [terms(body.text, True)]
     labels = [s["target"] for s in services.values()] + opts.urls
+    builtin = services.get("search", {}).get("profile") == "builtin"
+    calls = len(services)
+    if builtin:
+        from .builtin_search import targets
+
+        destinations = targets(opts)
+        calls += len(destinations) - 1
+        labels.extend(destinations)
     if opts.fulltext and opts.web:
         labels.append(f"öffentliche HTTPS-Originalseiten · maximal {opts.limit}")
     if opts.connector:
@@ -259,10 +360,12 @@ def prepare_search(c, p, ctx, body):
         labels.append(f"Abrufe pro Modell · {count} getrennte Läufe")
     return {
         "target": " · ".join(labels),
+        "builtin": builtin,
+        "quick": builtin and safe_quick_search(body, opts) and not ctx["project"] and not ctx["temporary"],
         "queries": queries,
         "services": services,
         "options": opts.model_dump(),
-        "maxCalls": count * len(queries) * len(services),
+        "maxCalls": count * len(queries) * calls,
         "maxPages": count * (opts.limit if opts.web and opts.fulltext else len(opts.urls)),
     }
 
@@ -357,6 +460,12 @@ async def query_provider(p, kind, expected, query, opts, guard):
 
     cfg, key = authorized()
     profile = expected["profile"]
+    if profile == "builtin":
+        from .builtin_search import search
+
+        hits = await search(query, opts, authorized)
+        authorized()
+        return hits
     method = "GET"
     if profile == "x":
         kwargs = {
@@ -496,12 +605,18 @@ def extract_page(data, mime, encoding, queries):
     if not title:
         title = blocks[0][:95] if blocks else ""
     first = max(range(len(blocks)), key=rank) if blocks and words else 0
-    excerpt = clean_text(" ".join(blocks[first : first + 12]), 1200)
+    from .web_crawler import passages
+
+    excerpt = clean_text(passages(blocks, words) or " ".join(blocks[first : first + 12]), 1200)
     check(excerpt, "Kein lesbarer Seitentext", 502)
     return {"kind": "fulltext", "text": excerpt, "published": published, "title": title, "fetched": now()}
 
 
 async def fetch_page(url, opts, queries, guard):
+    if opts._builtin:
+        from .web_crawler import crawl
+
+        return await crawl(url, opts, queries, guard)
     clean, _ = public_url(url, opts)
     # Never inherit search-service credentials, cookies, internal DNS pins or trust certificates.
     async with request(PUBLIC_CONFIG, "", clean, "GET", guard=guard) as resp:
@@ -584,7 +699,9 @@ def fit_sources(items):
 async def investigate(p, ctx, body, guard, progress):
     plan = ctx["search"]
     opts = options(plan["options"])
+    opts._builtin = plan.get("builtin", False)
     started = now()
+    deadline = asyncio.get_running_loop().time() + opts.timeout
     events = []
     accepted = []
     failures = []
@@ -598,11 +715,13 @@ async def investigate(p, ctx, body, guard, progress):
         sources = fit_sources(accepted)
         return {"sources": sources, "failed": failures.copy(), "conflicts": conflicts(sources)}
 
-    def event(text):
+    def event(text, phase="search", host=None):
         guard()
         if events:
             events[-1].pop("packet", None)
-        events.append({"text": text, "ms": now() - started, "packet": packet()})
+        events.append(
+            {"text": text, "phase": phase, "host": host, "ms": now() - started, "packet": packet()}
+        )
         progress(events)
 
     def unavailable(origin, reason):
@@ -615,7 +734,7 @@ async def investigate(p, ctx, body, guard, progress):
         if token and token not in seen_text and len(accepted) < opts.limit:
             seen_text.add(token)
             accepted.append(item)
-            event(item["origin"] + " · " + item["title"][:90])
+            event(item["origin"] + " · " + item["title"][:90], "analyze")
 
     async def accept(hit, original=False):
         nonlocal visits
@@ -623,13 +742,17 @@ async def investigate(p, ctx, body, guard, progress):
             return
         if original or (opts.fulltext and hit["kind"] == "snippet" and visits < opts.limit):
             visits += 1
-            event("Originalseite prüfen · " + hit["origin"])
+            event("Originalseite prüfen · " + hit["origin"], "fetch", hit["origin"])
             try:
-                page = await fetch_page(hit["url"], opts, plan["queries"], guard)
+                # Leave time to retain the search excerpt before the outer deadline.
+                async with asyncio.timeout_at(deadline - 0.25):
+                    page = await fetch_page(hit["url"], opts, plan["queries"], guard)
                 if page["published"] and not recent(page["published"], opts.period):
                     unavailable(hit["origin"], "Außerhalb des Zeitraums")
                     return
                 hit = {**hit, **{k: v for k, v in page.items() if v}}
+            except TimeoutError:
+                unavailable(hit["origin"], "Zeitlimit für Seitenabruf erreicht")
             except HTTPException as e:
                 guard()
                 unavailable(hit["origin"], e.detail)
@@ -726,7 +849,7 @@ async def investigate(p, ctx, body, guard, progress):
         if not result["sources"]:
             reason = failures[0]["reason"] if failures else "Suche oder Filter ändern"
             raise HTTPException(502, "Keine erreichbaren, belegbaren Quellen · " + reason)
-        event(f"{len(result['sources'])} Belege ausgewählt")
+        event(f"{len(result['sources'])} Belege ausgewählt", "analyze")
         return result
     finally:
         _stops.pop(ctx["jid"], None)

@@ -69,6 +69,7 @@ import {
   useData,
 } from "./api";
 import { FileTag, Answer } from "./Answer";
+import { AnswerActivity } from "./AnswerActivity";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
 import { markTurn, reduceMotion, useFollow } from "./streamMotion";
@@ -201,7 +202,11 @@ export function ChatView() {
     [attachments, files] = useState<Attachment[]>([]),
     [edit, setEdit] = useState(false);
   const [mode, setMode] = useState(h.user.prefs.mode || "auto"),
-    [web, setWeb] = useState("off");
+    [webChoice, setWeb] = useState<string>();
+  const web =
+    h.can("web") && h.catalog.services.search && !h.local
+      ? (webChoice ?? (h.catalog.services.search.builtin ? "auto" : "off"))
+      : "off";
   const [busy, sending] = useState(false),
     [error, setError] = useState(""),
     [pending, approve] = useState<Obj>();
@@ -750,7 +755,11 @@ export function ChatView() {
         known &&
         samePath &&
         plan.targets.length === 1 &&
-        !plan.search &&
+        (!plan.search ||
+          (plan.search.quick &&
+            h.catalog.services.search?.builtin &&
+            !fs.length &&
+            !opts.voice)) &&
         !added &&
         !target.warnings?.length;
       if (
@@ -1001,6 +1010,7 @@ export function ChatView() {
             ) : null}
           </div>
         )}
+        {busy && !working && !pending && <AnswerActivity phase="thinking" />}
         {error && <Issue error={error} />}
         {pending && (
           <Transfer
@@ -1090,7 +1100,7 @@ export function ChatView() {
                 h.collection ||
                 h.assistant ||
                 mode !== "auto" ||
-                web !== "off") && (
+                web === "always") && (
                 <div className="chiprow">
                   {mode !== "auto" && (
                     <ComposerTag
@@ -1131,12 +1141,9 @@ export function ChatView() {
                       clear={() => h.setCollection(undefined)}
                     />
                   )}
-                  {web !== "off" && (
+                  {web === "always" && (
                     <ComposerTag
-                      name={
-                        "Web · " +
-                        (web === "auto" ? "Auto" : t("Immer", "Always"))
-                      }
+                      name={t("Websuche", "Web search")}
                       clear={() => setWeb("off")}
                     />
                   )}

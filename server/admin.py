@@ -147,6 +147,7 @@ def state(p: User):
             "name": c.setting("name", "Chatbob"),
             "retention": c.setting("retention", {}),
             "services": services,
+            "builtinSearch": c.setting("builtinSearch", True) and "search" not in c.setting("services", {}),
             "defaultRights": GENERAL,
             "internal": c.setting("allowInternal", False),
             "allowCode": c.setting("allowCode", False),

@@ -147,7 +147,13 @@ export function PlusMenu(props: AddOptions) {
       hint: t("Aktuelle Informationen finden", "Find current information"),
       tone: "cyan",
       act: () => {
-        setWeb(web === "always" ? "off" : "always");
+        setWeb(
+          web === "always"
+            ? searchService?.builtin
+              ? "auto"
+              : "off"
+            : "always",
+        );
         focus();
       },
       show: h.can("web") && !!searchService && !h.local,

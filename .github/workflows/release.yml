@@ -43,6 +43,9 @@ jobs:
       - name: Browser smoke tests
         run: |
           npx playwright install --with-deps chromium
+          mkdir -p .local/websearch
+          cp -R dist .local/websearch/
+          npx playwright test --config tests/websearch/playwright.config.ts --reporter=line
           npx playwright test --config tests/simple.config.ts --reporter=line
           npx playwright test main.spec.ts flows.spec.ts editors.spec.ts --reporter=line
 
