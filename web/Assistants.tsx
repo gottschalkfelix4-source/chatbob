@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -77,6 +77,10 @@ type TrialInfo = {
 };
 type EditorProps = { d: Obj };
 const route = (o: Item, action: string) => "assistants/" + o.id + "/" + action;
+const statusPath = (o: Item) =>
+  route(o, "status") +
+  (o.releaseId == null ? "" : "?release=" + encodeURIComponent(o.releaseId));
+const ExtensionDirectory = lazy(() => import("./ExtensionDirectory"));
 const published = (o?: Item) =>
   !!(o?.id && !o.meta.draft && o.meta.verifiedRevision === o.rev);
 const icons = {
@@ -1066,9 +1070,9 @@ function compose(h: ReturnType<typeof useHub>, local: boolean) {
   if (local) h.setLocal(true);
 }
 
-function UseAssistant({ o, close }: { o: Item; close: () => void }) {
+export function UseAssistant({ o, close }: { o: Item; close: () => void }) {
   const h = useHub();
-  const status = useData<Status>(route(o, "status"));
+  const status = useData<Status>(statusPath(o));
   const s = status.data,
     profile = h.catalog.models.find((m) => m.id === o.meta.model);
   const [starter, select] = useState("");
@@ -1082,7 +1086,7 @@ function UseAssistant({ o, close }: { o: Item; close: () => void }) {
     };
   }, []);
   async function start() {
-    const current = await call<Status>(route(o, "status"));
+    const current = await call<Status>(statusPath(o));
     if (!alive.current) return;
     if (current.rev !== o.rev || current.problem)
       throw new Error(
@@ -1226,7 +1230,7 @@ function UseAssistant({ o, close }: { o: Item; close: () => void }) {
 export function UseTemplate({ o }: { o: Item }) {
   const h = useHub(),
     fields = templateFields(o.meta.text || "");
-  const status = useData<Status>(route(o, "status")),
+  const status = useData<Status>(statusPath(o)),
     s = status.data;
   const query = useData<List>(
     fields.some((f) => f.type === "file") ? "items?kind=file&limit=500" : "",
@@ -1294,7 +1298,11 @@ export function UseTemplate({ o }: { o: Item }) {
     try {
       const checked = await post<{ files: Ref[]; local: boolean }>(
         route(o, "resolve"),
-        { rev: o.rev, files: attached.map((f) => ({ id: f.id, rev: f.rev })) },
+        {
+          rev: o.rev,
+          release: o.releaseId,
+          files: attached.map((f) => ({ id: f.id, rev: f.rev })),
+        },
       );
       if (!alive.current) return;
       if (task) {
@@ -1460,6 +1468,7 @@ export function UseTemplate({ o }: { o: Item }) {
 export function Registry({ kind }: { kind: string }) {
   const h = useHub(),
     assistant = kind === "assistant";
+  const [directory, browse] = useState(false);
   const [query, filter] = useState(""),
     [archived, archive] = useState(false),
     [selected, show] = useState<Item>(),
@@ -1480,10 +1489,15 @@ export function Registry({ kind }: { kind: string }) {
     if (assistant) show(o);
     else h.open("templateUse", { o });
   }
+  if (directory) return <ExtensionDirectory close={() => browse(false)} />;
   return (
     <div className="stack studioLibrary">
       <div className="formbar">
         <Find value={query} onChange={filter} />
+        <button type="button" onClick={() => browse(true)}>
+          <ShieldCheck />
+          {t("Erweiterungen", "Extensions")}
+        </button>
         <button
           type="button"
           aria-pressed={archived}

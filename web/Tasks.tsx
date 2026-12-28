@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import TaskEvents from "./TaskEvents";
 import {
   Clock,
   CalendarClock,
@@ -43,7 +44,7 @@ import {
   Modal,
   Field,
 } from "./ui";
-import { zone, parseTask } from "./taskSchedule";
+import { zone, parseTask, displayWeekdays } from "./taskSchedule";
 import TaskChannels, { price } from "./TaskChannels";
 import "./tasks.css";
 export { zone, wallTime, parseTask } from "./taskSchedule";
@@ -80,6 +81,7 @@ export function TaskNotifications() {
                     cache.setQueryData(["task-focus", h.user.id], {
                       id: n.task,
                       due: n.due,
+                      notification: n.task ? undefined : n.id,
                     });
                     await invalidate("tasks");
                     h.go("tasks");
@@ -155,16 +157,21 @@ function status(s: string) {
     )[s] || readableState(s)
   );
 }
-function scheduleText(s: Obj) {
+function scheduleText(s: Obj, startOfWeek?: string) {
   const interval = s.interval > 1 ? " × " + s.interval : "";
+  const names = days();
   const on =
     s.repeat === "weekly" && s.weekdays?.length
-      ? " · " + s.weekdays.map((n: number) => days()[n]).join(", ")
+      ? " · " +
+        displayWeekdays(startOfWeek, s.weekdays)
+          .map((i) => names[i])
+          .join(", ")
       : "";
   return frequencies()[s.repeat] + interval + on + " · " + s.zone;
 }
 export function TaskModal({ d }: { d: Obj }) {
   const h = useHub(),
+    names = days(),
     o = d.o;
   const [parsed] = useState(() =>
     parseTask(d.text || "", h.user.prefs.zone || zone()),
@@ -371,9 +378,9 @@ export function TaskModal({ d }: { d: Obj }) {
           )}
           {s.repeat === "weekly" && !needChoice && (
             <div className="row wrap">
-              {days().map((n, i) => (
+              {displayWeekdays(h.user.prefs.startOfWeek).map((i) => (
                 <CheckBox
-                  label={n}
+                  label={names[i]}
                   key={i}
                   value={s.weekdays.includes(i)}
                   onChange={(x) =>
@@ -563,7 +570,7 @@ export function TaskModal({ d }: { d: Obj }) {
         {plan && (
           <div className="callout taskPreview" role="status">
             <strong>{plan.title}</strong>
-            <p>{scheduleText(plan.schedule)}</p>
+            <p>{scheduleText(plan.schedule, h.user.prefs.startOfWeek)}</p>
             <p>
               {plan.owner} · {channelName(plan.schedule.channel)}
               {plan.schedule.channel !== "internal" &&
@@ -657,7 +664,7 @@ function TaskHistory({
     <Modal title={a.title} close={close} size="medium">
       <div className="taskHistory stack">
         <div>
-          <p>{scheduleText(a.schedule)}</p>
+          <p>{scheduleText(a.schedule, h.user.prefs.startOfWeek)}</p>
           <p>
             {t("Letzter Lauf", "Last run")} · {date(a.last, a.schedule.zone)}
           </p>
@@ -695,7 +702,7 @@ function TaskHistory({
                 {date(v.changed, v.schedule.zone)}
               </strong>
               <p>
-                {v.title} · {scheduleText(v.schedule)}
+                {v.title} · {scheduleText(v.schedule, h.user.prefs.startOfWeek)}
               </p>
               <p>
                 {v.schedule.start.replace("T", " ")} ·{" "}
@@ -757,9 +764,10 @@ export function Tasks() {
   const [channels, manage] = useState(false);
   const focusKey = ["task-focus", h.user.id],
     savedKey = ["task-saved", h.user.id];
-  const { data: focus } = useQuery<Obj>({ queryKey: focusKey, enabled: false });
+  const { data: focus } = useQuery<Obj>({ queryKey: focusKey, queryFn: skipToken, enabled: false });
   const { data: saved } = useQuery<string>({
     queryKey: savedKey,
+    queryFn: skipToken,
     enabled: false,
   });
   const selected = data?.find((a) => a.id === focus?.id),
@@ -811,6 +819,7 @@ export function Tasks() {
       <div className="formbar">
         <h2>{t("Meine Erinnerungen", "My reminders")}</h2>
         <div className="row wrap">
+          <TaskEvents />
           <button onClick={() => manage(true)}>
             <Bell />
             {t("Zustellwege", "Delivery channels")}

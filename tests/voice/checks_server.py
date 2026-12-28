@@ -79,15 +79,19 @@ def run(temp):
             settings = {
                 "model": model,
                 "theme": "dark",
-                "threshold": 0.02,
                 "speechLang": "de",
-                "silence": 700,
             }
+            # Keep the application defaults in the primary acceptance run.
+            # The older, more sensitive test profile is a separate comparison.
+            if os.environ.get("VOICE_CHECKS_SENSITIVE") == "1":
+                settings.update(threshold=0.02, silence=700)
             ok(admin.patch("/api/profile", json=settings))
-            for name in ("Lena", "Max", "Jana"):
+            for name in ("Lena", "Max", "Jana", "Mira", "Leo"):
                 _, user = account(admin, name, [group])
                 with user:
                     ok(user.patch("/api/profile", json=settings))
+                    if name == "Leo":
+                        ok(user.patch("/api/profile", json={"voicePreview": True}))
         os.environ["CHATBOB_ORIGIN"] = "http://127.0.0.1:18461"
         gateway.app = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=18460, access_log=False, log_level="warning")

@@ -7,12 +7,14 @@ import re
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import extension_directory
 from .auth import User
 from .db import check, db, encode, now
 from .policy import allowed, current, make, policy_local, require, resource, unpack
 from .providers import external, get_model
 
 router = APIRouter(prefix="/api/assistants")
+router.include_router(extension_directory.router)
 
 # Defense in depth. Neither arbitrary nested settings nor provider credentials are a supported field.
 CREDENTIAL = re.compile(
@@ -45,6 +47,7 @@ class FileRef(BaseModel):
 
 class Selection(Version):
     files: list[FileRef] = Field(default_factory=list, max_length=25)
+    release: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 def _string(value, size):
@@ -273,6 +276,10 @@ def conversation(c, p, body, chat):
             and not body.continueFiles,
             "Testgespräch ausschließlich im privaten Testbereich fortsetzen",
         )
+    release = getattr(body, "assistantRelease", None)
+    if release is not None:
+        check(body.assistant and not trial, "Verzeichniszuordnung prüfen", 422)
+        extension_directory.check_release(c, p, release, body.assistant, "assistant")
     if not body.assistant:
         return
     a = require(c, p, body.assistant, "assistant", "use")
@@ -335,11 +342,13 @@ def _trial(c, a):
 
 
 @router.get("/{oid}/status")
-def status(oid: str, p: User):
+def status(oid: str, p: User, release: str | None = None):
     p.need("chat")
     with db() as c:
         obj = require(c, p, oid)
         check(obj["kind"] in ("assistant", "template"))
+        if release is not None:
+            extension_directory.check_release(c, p, release, oid, obj["kind"])
         owner = obj["owner"] == p.id
         assistant = obj["kind"] == "assistant"
         published = assistant and _verified(obj)
@@ -369,6 +378,8 @@ def resolve(oid: str, body: Selection, p: User):
         user = current(c, p.session)
         user.need("chat")
         obj = require(c, user, oid, "template", "use")
+        if body.release is not None:
+            extension_directory.check_release(c, user, body.release, oid, "template")
         check(obj["rev"] == body.rev, "Vorlage geändert · erneut öffnen", 409)
         fixed = obj["meta"].get("files", [])
         deps = _dependencies(

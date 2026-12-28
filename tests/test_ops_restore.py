@@ -204,16 +204,16 @@ def test_t27_schema_and_admin_only_status(tmp_path):
     with db(True) as c:
         c.execute("PRAGMA user_version=0")
     migrate()
-    assert ops.doctor()["schema"] == 2
+    assert ops.doctor()["schema"] == 3
     assert ok(admin.get("/api/boot"))["user"]["role"] == "admin"
     with db(True) as c:
-        c.execute("PRAGMA user_version=3")
+        c.execute("PRAGMA user_version=4")
     with pytest.raises(RuntimeError):
         migrate()
     with pytest.raises(ops.RecoveryError):
         ops.doctor()
     with db() as c:
-        assert c.one("PRAGMA user_version")["user_version"] == 3
+        assert c.one("PRAGMA user_version")["user_version"] == 4
 
 
 def test_pre_setup_denied_and_no_tickets_in_any_snapshot(tmp_path):
@@ -356,7 +356,7 @@ def test_old_schema_with_new_admin_after_snapshot_and_optional_jobs(tmp_path, mo
     monkeypatch.setenv("CHATBOB_DATA", str(dest))
     migrate()
     migrate()
-    assert ops.doctor()["schema"] == 2
+    assert ops.doctor()["schema"] == 3
     assert admin.get("/api/admin/state").status_code == 401
     restored = sign_in("newadmin@example.test")
     assert ok(restored.get("/api/boot"))["user"]["role"] == "admin"
@@ -591,19 +591,21 @@ def test_admin_cleanup_status_is_atomic_aggregated_and_marks_missed_runs(monkeyp
     assert not ok(admin.get("/api/admin/backups"))["cleanup"]["recent"]
 
 
-def test_t27_schema_two_cannot_recreate_missing_privacy_flags():
+@pytest.mark.parametrize("old_schema", [2, 3])
+def test_t27_cannot_recreate_missing_privacy_flags(old_schema):
     admin = start()
     ok(admin.patch("/api/profile", json={"memoryMode": "explicit"}))
     saved = ok(admin.put("/api/memory/new", json={"text": "Beträge in Euro"}))
     ok(admin.patch("/api/memory/" + saved["id"], json={"base": saved["updated"], "paused": True}))
     with db(True) as c:
+        c.run(f"PRAGMA user_version={old_schema}")
         c.run("DROP TABLE memory_flags")
     with pytest.raises(RuntimeError, match="Datenschutzstatus"):
         migrate()
     with pytest.raises(ops.RecoveryError, match="Datenschutzstatus"):
         ops.doctor()
     with db() as c:
-        assert c.one("PRAGMA user_version")["user_version"] == 2
+        assert c.one("PRAGMA user_version")["user_version"] == old_schema
         assert not c.one("SELECT 1 FROM sqlite_schema WHERE name='memory_flags'")
         assert c.one("SELECT text FROM memories WHERE id=?", saved["id"])["text"] == saved["text"]
 
@@ -628,5 +630,21 @@ def test_t27_failed_migration_rolls_back_schema_and_data(monkeypatch):
         assert not c.one("SELECT 1 FROM sqlite_schema WHERE name='memory_flags'")
         assert c.one("SELECT text FROM memories WHERE id=?", saved["id"])["text"] == saved["text"]
     migrate()
-    assert ops.doctor()["schema"] == 2
+    assert ops.doctor()["schema"] == 3
     assert ok(admin.get("/api/memory"))[0]["id"] == saved["id"]
+
+
+@pytest.mark.parametrize(
+    "table", ["team_notes", "team_receipts", "task_event_history", "extension_releases"]
+)
+def test_t27_schema_three_missing_tables_do_not_silently_reset_history(table):
+    start()
+    with db(True) as c:
+        c.run(f"DROP TABLE {table}")
+    with pytest.raises(RuntimeError, match="unvollständig"):
+        migrate()
+    with pytest.raises(ops.RecoveryError, match="unvollständig"):
+        ops.doctor()
+    with db() as c:
+        assert c.one("PRAGMA user_version")["user_version"] == 3
+        assert not c.one("SELECT 1 FROM sqlite_schema WHERE name=?", table)

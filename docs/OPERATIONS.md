@@ -223,7 +223,7 @@ Danach den neuen Slot wie oben auswählen. Der Offline-Weg pausiert aktive Zeitp
 
 ### Upgrade und Rückkehr zur vorherigen Version
 
-**Version 0.1.1 verwendet Schema 1. Diese Fassung migriert beim ersten Start auf Schema 2.** Die neue Version benötigt die zusätzlichen Datenschutzregeln für pausierte, lokale und ausgeschlossene Inhalte. Die frühere Version kann den aktualisierten Datenstand nicht mehr starten. Die [lokale Wiederherstellungsprobe](UPGRADE-CHECKS.md) zeigt den geprüften Rückweg.
+**Version 0.1.1 verwendet Schema 1, Version 0.1.2 Schema 2. Diese Fassung migriert beide Stände beim ersten Start auf Schema 3.** Die Datenbank enthält die Regeln für pausierte, lokale und ausgeschlossene Inhalte sowie die zusätzlichen Tabellen für [Gruppenchats und Projektnotizen](TEAM.md), Ereignisquellen und die Freigabe von Erweiterungen. Beide früheren Versionen weisen den aktualisierten Datenstand ab. Die [lokale Wiederherstellungsprobe](UPGRADE-CHECKS.md) zeigt den geprüften Rückweg.
 
 Quellstand, Lockdateien, ursprüngliche `.env` ohne Geheimnisse, Image-IDs und aktive Slots festhalten. Im folgenden Beispiel lautet der Compose-Projektname `chatbob`. Bei einem abweichenden Namen die tatsächlichen Image-Namen aus `docker compose images` einsetzen. Die Rückfall-Tags pro Upgrade eindeutig wählen.
 
@@ -240,7 +240,7 @@ docker compose up -d --no-build --wait
 docker compose run --rm ops doctor
 ```
 
-4. Vor der Freigabe Schema 2 in `doctor`, Anmeldung, Gruppenrechte, Dateiversionen, Verläufe, Gedächtnis und Aufgaben prüfen. Migrationen akzeptieren den Initialstand 0 und die Schemata 1 und 2. Eine neuere Version wird abgewiesen. Bei einem Fehler in der Migration wird die Transaktion zurückgenommen.
+4. Vor der Freigabe Schema 3 in `doctor`, Anmeldung, Gruppenrechte, Dateiversionen, Verläufe, Gedächtnis und Aufgaben prüfen. Migrationen akzeptieren den Initialstand 0 und die Schemata 1, 2 und 3. Eine neuere Version wird abgewiesen. Bei einem Fehler in der Migration wird die Transaktion zurückgenommen.
 5. Den neuen vollständigen Sicherungssatz erstellen, prüfen und auslagern. Für ältere Inhaltsarchive darf der aktuelle Rechtestand genutzt werden. Das Rechtearchiv muss mindestens so neu wie das Inhaltsarchiv sein und mindestens dessen Schemaversion aufweisen. Bei intakter Datenbank immer den oben beschriebenen direkten Abgleich verwenden.
 
 #### Rückweg vor Wiederöffnung
@@ -252,9 +252,11 @@ docker compose run --rm -e CHATBOB_DATA=/data/unbenutzt-01 ops restore /backups/
 docker compose run --rm -e CHATBOB_DATA=/data/rollback-01 ops doctor
 ```
 
-Im alten Compose-Projekt `CHATBOB_SLOT=rollback-01` wählen. Mit `docker compose up -d --no-build --pull never --wait` bei gesperrtem Zugang starten. Nach der Offline-Rückkehr sind Zeitpläne pausiert. Fälligkeiten und mögliche Zustellungen der Zwischenzeit kontrollieren. Die frühere Version kennt die zusätzlichen Datenschutzregeln aus Schema 2 nicht. Die Schemaversion niemals manuell herabsetzen.
+Im alten Compose-Projekt `CHATBOB_SLOT=rollback-01` wählen. Mit `docker compose up -d --no-build --pull never --wait` bei gesperrtem Zugang starten. Nach der Offline-Rückkehr sind Zeitpläne pausiert. Fälligkeiten und mögliche Zustellungen der Zwischenzeit kontrollieren. Die früheren Versionen kennen die Zugriffsregeln für Gruppenräume und die Tabellen für Projektnotizen und Ereignisquellen noch nicht. Version 0.1.1 kennt zudem die Datenschutzregeln aus Schema 2 noch nicht. Die Schemaversion niemals manuell herabsetzen.
 
-**Falls seit der Sicherung Nutzeränderungen, Sperren, Löschungen, neu gesetzte lokale Beschränkungen oder Zustellungen erfolgt sind, darf der frühere Stand nicht ungeprüft wieder online gehen.** Dieser Stand enthält ausschließlich die damaligen Entscheidungen. Zur Erhaltung der neueren Schutzregeln das frühere Inhaltsarchiv mit dem aktuellen Programm und dem jüngsten Rechtestand in einen neuen Schema-2-Slot einspielen. Für eine zwingende Rückkehr zu 0.1.1 den getrennten Stand isoliert halten, bis alle Änderungen nachvollzogen sind und Schutzregeln, die dort nicht durchsetzbar sind, anderweitig sichergestellt wurden.
+**Falls seit der Sicherung Nutzeränderungen, Sperren, Löschungen, neu gesetzte lokale Beschränkungen oder Zustellungen erfolgt sind, darf der frühere Stand nicht ungeprüft wieder online gehen.** Dieser Stand enthält ausschließlich die damaligen Entscheidungen. Zur Erhaltung der neueren Schutzregeln das frühere Inhaltsarchiv mit dem aktuellen Programm und dem jüngsten Rechtestand in einen neuen Schema-3-Slot einspielen. Für eine zwingende Rückkehr zu 0.1.1 oder 0.1.2 den getrennten Stand isoliert halten, bis alle Änderungen nachvollzogen sind und Schutzregeln, die dort nicht durchsetzbar sind, anderweitig sichergestellt wurden.
+
+Gruppenbeiträge und alle gesicherten Notizrevisionen gehören zum Inhaltsarchiv. Das Rechtearchiv enthält keine Projektnotiztexte. Die momentane Anwesenheit ist flüchtig. Nach der Wiederherstellung sind eingehende Ereignisquellen deaktiviert und ihre Schlüssel entfernt. Ereignisquellen bei Bedarf ausdrücklich neu einrichten und die sendende Seite mit den neuen Schlüsseln versehen.
 
 
 ## Datenmodell und Grenzen der Wiederherstellung

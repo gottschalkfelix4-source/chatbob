@@ -184,11 +184,22 @@ def impact_data(c, p, o):
     linked = []
     if o["kind"] == "project":
         linked = [
-            {"id": r["id"], "name": r["name"], "kind": r["kind"], "rev": r["rev"]}
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "kind": r["kind"],
+                "rev": r["rev"],
+                **({"teamRev": r["meta"]["teamRev"]} if r["meta"].get("team") else {}),
+            }
             for kind in ("file", "chat", "collection")
             for r in listing(c, p, kind)
             if r["project"] == oid
         ]
+        note = c.one("SELECT max(rev) rev FROM team_notes WHERE project=?", oid)
+        if note["rev"]:
+            linked.append(
+                {"id": oid, "name": "Gemeinsame Projektnotiz", "kind": "note", "rev": note["rev"]}
+            )
     if o["kind"] == "file":
         for chat in listing(c, p, "chat"):
             if c.one("SELECT 1 FROM messages WHERE chat=? AND instr(meta,?)>0", chat["id"], oid):
@@ -244,6 +255,7 @@ def edit(oid: str, body: dict, p: User):
         project = o["project"]
         local = policy_local(c, o) or bool(body.get("local"))
         if "project" in body and body["project"] != project:
+            check(not o["meta"].get("team"), "Gruppenchats bleiben in ihrem ursprünglichen Projekt", 409)
             check(o["owner"] == p.id and kind in ("chat", "file"))
             check(body.get("impact") == impact_data(c, p, o)["version"], "Zuerst Folgen prüfen", 428)
             project = body["project"]
@@ -464,85 +476,6 @@ def keep(oid: str, body: dict, p: User):
                 c.run("UPDATE resources SET expires=NULL WHERE owner=? AND id=?", p.id, f["id"])
         c.run("UPDATE resources SET expires=NULL WHERE id=?", oid)
         return resource(c, oid)
-
-
-@router.get("/search")
-def search(
-    p: User,
-    q: str = "",
-    kind: str = "",
-    project: str = "",
-    archive: bool = False,
-    after: int = 0,
-    before: int = 9999999999999,
-    model: str = "",
-    shared: bool = False,
-):
-    needle = q.strip().strip('"').casefold()[:250]
-    results = []
-
-    def match(obj, text, anchor=None, rev=None):
-        pos = text.casefold().find(needle)
-        if pos < 0:
-            return False
-        results.append(
-            {
-                "id": obj["id"],
-                "kind": obj["kind"],
-                "name": obj["name"],
-                "anchor": anchor,
-                "rev": rev or obj["rev"],
-                "snippet": text[max(0, pos - 60) : pos + len(needle) + 120],
-                "updated": obj["updated"],
-                "project": obj["project"],
-            }
-        )
-        return True
-
-    with db() as c:
-        for k in ("chat", "file", "project", "assistant", "collection", "template", "snapshot"):
-            if kind and kind != k:
-                continue
-            for obj in listing(c, p, k):
-                if (
-                    project
-                    and obj["project"] != project
-                    or not after <= obj["updated"] <= before
-                    or bool(obj["meta"].get("archive")) != archive
-                    or (shared and obj["owner"] == p.id)
-                ):
-                    continue
-                if model and not c.one("SELECT 1 FROM messages WHERE chat=? AND model=?", obj["id"], model):
-                    continue
-                if match(obj, obj["name"]):
-                    continue
-                if k in ("chat", "snapshot"):
-                    for r in c.all("SELECT * FROM messages WHERE chat=? ORDER BY rowid DESC", obj["id"]):
-                        if match(obj, accessible(c, p, r)["text"], r["id"]):
-                            break
-                elif k == "file" and "knowledge" in p.rights and allowed(c, p, obj, "use"):
-                    row = c.one(
-                        "SELECT anchors FROM versions WHERE object=? AND rev=?", obj["id"], obj["rev"]
-                    )
-                    if row:
-                        for a in decode(row["anchors"]):
-                            if match(obj, a["text"], a["anchor"]):
-                                break
-        if (
-            not project
-            and not archive
-            and not model
-            and not shared
-            and kind in ("", "task")
-            and "tasks" in p.rights
-        ):
-            for t in c.all(
-                "SELECT id,title AS name,rev,created AS updated,'task' AS kind,NULL AS project FROM tasks WHERE owner=?",
-                p.id,
-            ):
-                if after <= t["updated"] <= before:
-                    match(t, t["name"])
-    return sorted(results, key=lambda r: -r["updated"])[:150]
 
 
 def draft_access(c, p, slot):

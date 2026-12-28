@@ -89,6 +89,7 @@ def _resolve(c, sid, scope):
     p = _access(c, sid)
     chat = require(c, p, scope.chat, "chat", "edit") if scope.chat else None
     if chat:
+        check(not chat["meta"].get("team"), "Im Gruppenchat die KI ausdrücklich mit @KI ansprechen")
         check(bool(chat["expires"]) == scope.temporary and chat["project"] == scope.project, STALE, 409)
         check(not chat["meta"].get("assistantTest"), "Testgespräch ausschließlich im privaten Testbereich")
     if scope.assistant:

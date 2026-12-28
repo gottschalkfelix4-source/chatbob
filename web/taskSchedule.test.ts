@@ -1,9 +1,22 @@
 import { it, expect } from "vitest";
-import { parseTask, wallTime } from "./taskSchedule";
+import { displayWeekdays, parseTask, wallTime } from "./taskSchedule";
 
 const berlin = "Europe/Berlin";
 const monday = new Date("2026-03-23T06:10:00Z");
 const parse = (text: string) => parseTask(text, berlin, monday);
+it("orders weekdays for display without changing stored Monday-based indices", () => {
+  const schedule = parse(
+    "Remind me every Sunday, Monday and Wednesday at 9 am",
+  ).schedule;
+  expect(schedule.weekdays).toEqual([0, 2, 6]);
+  const saved = JSON.stringify(schedule);
+  Object.freeze(schedule.weekdays);
+  expect(displayWeekdays("sunday", schedule.weekdays)).toEqual([6, 0, 2]);
+  expect(displayWeekdays("monday", schedule.weekdays)).toEqual([0, 2, 6]);
+  expect(displayWeekdays("sunday")).toEqual([6, 0, 1, 2, 3, 4, 5]);
+  expect(displayWeekdays()).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  expect(JSON.stringify(schedule)).toBe(saved);
+});
 it("interprets an upcoming weekday once and keeps the local hour", () => {
   const { title, schedule } = parse(
     "Erinnere mich Montag um 8 Uhr an den Bericht",

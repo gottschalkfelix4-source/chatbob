@@ -271,6 +271,11 @@ def download(oid: str, p: User, rev: int | None = None, format: str = "original"
 
         data = csv_export(data, ext, f["meta"]["options"], format)
         name = name.rsplit(".", 1)[0] + "." + format
+    elif format == "svg" and ext == "board":
+        from .board import export_svg
+
+        data = export_svg(data)
+        name = name.rsplit(".", 1)[0] + ".svg"
     elif format == "txt":
         data = "\n".join(a["text"] for a in decode(row["anchors"])).encode()
         name = name.rsplit(".", 1)[0] + ".txt"
@@ -378,6 +383,10 @@ def ocr(oid: str, body: dict, p: User):
 
 
 def diff(original, after, ops):
+    if original["type"] == "board":
+        from .board import board_diff
+
+        return board_diff(original, after, ops)
     direct = {c["target"] for c in ops}
     output = []
     if original["type"] == "sheet":

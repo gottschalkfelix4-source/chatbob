@@ -209,4 +209,64 @@ CREATE TRIGGER IF NOT EXISTS history_resource AFTER UPDATE OF meta,project,delet
   INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates WHERE chat=NEW.id;
  END;
 INSERT OR IGNORE INTO history_index SELECT * FROM history_candidates;
-PRAGMA user_version=2;
+-- v3 binds group conversations to project roles and protects explicit model
+-- mentions. Receipts contain only immutable post references and digests.
+CREATE TABLE IF NOT EXISTS team_receipts(
+ id TEXT PRIMARY KEY, message TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+ payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS team_notes(
+ project TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+ rev INTEGER NOT NULL CHECK(rev>0), author TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+ changed INTEGER NOT NULL,text TEXT NOT NULL, PRIMARY KEY(project,rev));
+-- The internal directory pins existing versions. It cannot grant permissions,
+-- store an executable, or copy a private definition into a separate resource.
+CREATE TABLE IF NOT EXISTS extension_releases(
+ id TEXT PRIMARY KEY, object TEXT NOT NULL, rev INTEGER NOT NULL,
+ submitted_by TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ reviewer TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','approved','published','rejected','withdrawn','retired')),
+ stamp TEXT NOT NULL, audience TEXT NOT NULL CHECK(json_valid(audience)),
+ created INTEGER NOT NULL, reviewed INTEGER, published INTEGER, ended INTEGER,
+ FOREIGN KEY(object,rev) REFERENCES versions(object,rev) ON DELETE CASCADE);
+CREATE UNIQUE INDEX IF NOT EXISTS extension_active ON extension_releases(object) WHERE ended IS NULL;
+CREATE INDEX IF NOT EXISTS extension_status ON extension_releases(state,created DESC);
+CREATE INDEX IF NOT EXISTS extension_author ON extension_releases(submitted_by,created DESC);
+CREATE TRIGGER IF NOT EXISTS extension_change AFTER UPDATE OF rev,owner,deleted,project,expires,local,name,meta ON resources
+ WHEN NEW.rev!=OLD.rev OR NEW.owner!=OLD.owner OR NEW.deleted IS NOT OLD.deleted
+ OR NEW.project IS NOT OLD.project OR NEW.expires IS NOT OLD.expires OR NEW.local!=OLD.local
+ OR NEW.name!=OLD.name OR NEW.meta!=OLD.meta
+ BEGIN
+  UPDATE extension_releases SET state='retired',ended=CAST(strftime('%s','now') AS INTEGER)*1000,audience='[]'
+   WHERE object=NEW.id AND ended IS NULL;
+ END;
+CREATE TRIGGER IF NOT EXISTS extension_unshare AFTER DELETE ON grants
+ BEGIN
+  UPDATE extension_releases SET state='retired',ended=CAST(strftime('%s','now') AS INTEGER)*1000,audience='[]'
+   WHERE object=OLD.object AND ended IS NULL AND EXISTS (
+    SELECT 1 FROM json_each(extension_releases.audience) a
+     WHERE json_extract(a.value,'$.type')=OLD.audience AND json_extract(a.value,'$.id')=OLD.target);
+ END;
+-- grant() uses INSERT OR REPLACE. SQLite may omit the DELETE trigger during a
+-- replacement, so re-check selected targets when the replacement arrives.
+CREATE TRIGGER IF NOT EXISTS extension_grant AFTER INSERT ON grants
+ BEGIN
+  UPDATE extension_releases SET state='retired',ended=CAST(strftime('%s','now') AS INTEGER)*1000,audience='[]'
+   WHERE object=NEW.object AND ended IS NULL AND EXISTS (
+    SELECT 1 FROM json_each(extension_releases.audience) a
+     WHERE json_extract(a.value,'$.type')=NEW.audience AND json_extract(a.value,'$.id')=NEW.target
+     AND (json_extract(a.value,'$.expires') IS NOT NEW.expires OR
+          NOT EXISTS (SELECT 1 FROM json_each(NEW.actions) WHERE value='use')));
+ END;
+CREATE TRIGGER IF NOT EXISTS extension_account AFTER UPDATE OF state,role ON accounts
+ WHEN NEW.state!='active' OR (OLD.role='admin' AND NEW.role!='admin')
+ BEGIN
+  UPDATE extension_releases SET state='retired',ended=CAST(strftime('%s','now') AS INTEGER)*1000,audience='[]'
+   WHERE ended IS NULL AND (reviewer=NEW.id OR (submitted_by=NEW.id AND NEW.state!='active'));
+  UPDATE audit SET actor=NULL WHERE NEW.state='archived' AND NEW.password='' AND actor=NEW.id AND action LIKE 'extension.%';
+ END;
+CREATE TRIGGER IF NOT EXISTS extension_retired AFTER UPDATE OF state ON extension_releases
+ WHEN OLD.state!='retired' AND NEW.state='retired'
+ BEGIN
+  INSERT INTO audit(at,action,target,result) VALUES(NEW.ended,'extension.retire',NEW.id,'ok');
+ END;
+PRAGMA user_version=3;

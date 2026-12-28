@@ -1,0 +1,85 @@
+.releaseCatalog > .row {
+  flex-wrap: wrap;
+}
+.releaseCatalog .studioOpen {
+  width: 100%;
+}
+.releaseCatalog .entryName {
+  flex: 1;
+}
+.releaseCatalog .tabs {
+  gap: 16px;
+}
+.releaseCatalog .tabs button {
+  font-size: 14px;
+}
+.releaseDetail,
+.releasePlan,
+.releasePlan > *,
+.releasePlan dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.releaseDetail select {
+  max-width: 100%;
+}
+.releasePlan dl {
+  display: grid;
+  grid-template-columns: minmax(90px, 28%) minmax(0, 1fr);
+  gap: 7px 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  margin: 0;
+}
+.releasePlan dd {
+  margin: 0;
+}
+.releasePlan dt,
+.releaseDetail small {
+  color: var(--muted);
+}
+.releaseDetail h3 {
+  margin: 0 0 7px;
+}
+.releasePrompt,
+.releasePlan pre,
+.releaseAudience {
+  max-height: min(28dvh, 240px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.releasePrompt,
+.releasePlan pre {
+  padding: 10px 12px;
+  font-size: 14px;
+  background: var(--soft);
+  border-radius: 8px;
+  line-height: 1.48;
+}
+.releaseAudience {
+  padding: 3px;
+}
+.releaseAudience p {
+  margin: 2px 0;
+}
+.releaseDetail .formbuttons {
+  flex-wrap: wrap;
+}
+@media (max-width: 480px) {
+  .releaseCatalog > .row {
+    gap: 5px;
+  }
+  .releaseCatalog > .row button {
+    padding-inline: 7px;
+  }
+  .releaseCatalog h3 {
+    font-size: 16px;
+  }
+  .releaseCatalog .tabs {
+    gap: 10px;
+  }
+  .releaseCatalog .tabs button {
+    font-size: 13px;
+    padding-inline: 0;
+  }
+}

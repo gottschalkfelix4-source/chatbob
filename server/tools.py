@@ -77,6 +77,7 @@ class Scope(BaseModel):
 
 class Preview(Scope):
     args: dict
+    release: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class Confirmation(Preview):
@@ -443,6 +444,10 @@ def revoke(oid: str, p: User):
 
 def snapshot(c, p, oid, body):
     obj, co = get_tool(c, p, oid)
+    if body.release is not None:
+        from .extension_directory import check_release
+
+        check_release(c, p, body.release, oid, "tool")
     spec = obj["meta"]
     check((obj["rev"], co["rev"]) == (body.rev, body.connectionRev), STALE, 409)
     local = scope(c, p, body, co)
@@ -473,7 +478,7 @@ def snapshot(c, p, oid, body):
         "consequence": spec["consequence"],
         "keyId": identity_id,
         "localPolicy": local,
-        **body.model_dump(exclude={"token", "remember"}),
+        **body.model_dump(exclude={"token", "remember"} | ({"release"} if body.release is None else set())),
     }
     data["fingerprint"] = digest(json.dumps(data, sort_keys=True, ensure_ascii=False))
     return data, obj, co, key
@@ -702,7 +707,7 @@ def cancel(aid: str, p: User, request_info: Request):
 def action(c, p, row):
     data = decode(unseal(row["payload"]))
     values = {k: data[k] for k in Scope.model_fields}
-    proposal = Preview(**values, args=data["args"])
+    proposal = Preview(**values, args=data["args"], release=data.get("release"))
     live, obj, _co, _ = snapshot(c, p, row["object"], proposal)
     check(live["fingerprint"] == data["fingerprint"], STALE, 409)
     result = decode(unseal(row["result"])) if row.get("result") else {}

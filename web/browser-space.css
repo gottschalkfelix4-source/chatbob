@@ -1,0 +1,82 @@
+.readingRoom {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.readingRoom h2,
+.readingRoom h3 {
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+.readerAddress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 24px;
+  padding: 4px 8px;
+}
+.readerAddress input[type="url"] {
+  flex: 1;
+  background: transparent;
+  min-width: 0;
+  border: none;
+}
+.readingColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(230px, 1fr);
+  gap: 30px;
+}
+.readingColumns article {
+  line-height: 1.62;
+  min-width: 0;
+}
+.readingColumns article h2 {
+  margin: 8px 0 16px;
+}
+.readingColumns article h3 {
+  margin-top: 24px;
+}
+.readingColumns aside {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 20px;
+  min-width: 0;
+}
+.readingRoom small {
+  color: var(--muted);
+}
+.readingRoom textarea {
+  width: 100%;
+  min-height: 96px;
+}
+.readingColumns .field {
+  margin-top: 8px;
+}
+.readerLink {
+  display: block;
+  border: 0;
+  text-align: left;
+  background: none;
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+}
+.readerLink small {
+  display: block;
+}
+.readerLink[aria-current] {
+  background: var(--hover);
+}
+@media (max-width: 780px) {
+  .readingColumns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .readingColumns aside {
+    padding: 0;
+    border: none;
+  }
+  .readerAddress input[type="url"] {
+    font-size: 16px;
+  }
+}

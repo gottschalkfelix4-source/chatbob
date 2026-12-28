@@ -136,7 +136,7 @@ export function PlusMenu(props: AddOptions) {
     {
       icon: FilePlus2,
       label: t("Neues Dokument", "New document"),
-      hint: "Word, Excel, PowerPoint",
+      hint: "Word, Excel, PowerPoint, Whiteboard",
       tone: "blue",
       act: () => h.open("newFile"),
       show: h.can("office"),

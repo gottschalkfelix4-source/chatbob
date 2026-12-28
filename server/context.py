@@ -337,7 +337,7 @@ def parameters(p, m, body, messages, *, extra_input=0, connection=None):
     check(set(body.params) <= set(base), "Parameter im Modellprofil nicht freigegeben", 422)
     for layer, opts in [
         ("group", p.default("params", {})),
-        ("user", p.prefs.get("params", {})),
+        ("user", {} if getattr(body, "teamRevision", None) is not None else p.prefs.get("params", {})),
         ("request", body.params),
     ]:
         for k, v in opts.items():

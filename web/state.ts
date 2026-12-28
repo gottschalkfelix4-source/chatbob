@@ -13,7 +13,8 @@ export interface Hub {
   chat?: Chat;
   cid?: string;
   leaf?: string;
-  select: (id: string, leaf?: string) => void;
+  select: (id: string, leaf?: string, anchor?: string) => void;
+  anchor?: { id: string };
   fresh: (project?: string) => void;
   branch: (id?: string) => void;
   started: (id: string, tip: string) => void;

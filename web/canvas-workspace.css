@@ -1,0 +1,227 @@
+.docTools .boardDiscard {
+  display: none;
+}
+.boardArea,
+.modelArea {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.boardBar,
+.boardStyle,
+.modelBar,
+.boardCaption {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex-shrink: 0;
+}
+:is(.boardBar, .boardStyle, .modelBar) button {
+  white-space: nowrap;
+  flex: none;
+  min-height: 32px;
+  font-size: 14px;
+  padding: 6px;
+}
+:is(.boardBar, .boardStyle, .modelBar) .icon {
+  height: 34px;
+  width: 34px;
+  min-width: 34px;
+}
+:is(.boardBar, .boardStyle, .modelBar) button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.boardBar svg,
+.boardStyle svg,
+.modelBar svg {
+  width: 18px;
+  height: 18px;
+}
+.boardStyle select,
+.boardCaption select {
+  font-size: 13px;
+  width: auto;
+  flex-shrink: 0;
+  max-width: 110px;
+  padding: 4px;
+  min-height: 30px;
+}
+.boardSwatches {
+  display: flex;
+  gap: 0;
+}
+.boardSwatches .quiet {
+  width: 31px;
+  min-width: 31px;
+  padding: 0;
+  border-radius: 50%;
+}
+.boardSwatches .quiet span {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+}
+.boardSwatches .quiet svg {
+  width: 14px;
+  color: #fff;
+  stroke-width: 3;
+}
+.boardPaper,
+.modelStage {
+  flex: 1;
+  max-width: 100%;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--soft);
+}
+.boardPaper > svg,
+.modelStage canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.boardPaper > svg {
+  padding: 12px;
+}
+.boardPaper > svg:focus-visible,
+.modelStage canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.modelStage canvas {
+  cursor: grab;
+}
+.modelStage canvas:active {
+  cursor: grabbing;
+}
+.boardCaption {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+  border-bottom: 0;
+  border-top: 1px solid var(--line);
+}
+.boardCaption select {
+  max-width: 155px;
+}
+.modelAxes {
+  pointer-events: none;
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  width: 76px;
+  height: 76px;
+}
+.modelStats {
+  border-top: 1px solid var(--line);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.modelStats > div {
+  display: flex;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.modelStats svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.modelStats small {
+  color: var(--muted);
+}
+.modelStage .callout {
+  position: relative;
+  margin: 12px;
+}
+@container (max-width:440px) {
+  .editor:has(.boardArea) > .docTools {
+    gap: 0;
+    padding: 3px;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+  }
+  .editor:has(.boardArea) > .docTools .primary svg {
+    display: none;
+  }
+  .editor:has(.boardArea) > .docTools .boardDiscard {
+    display: inline;
+  }
+  .editor:has(.boardArea) > .docTools .boardDiscard + span {
+    display: none;
+  }
+  .editor:has(.boardArea) > .docTools button {
+    padding-inline: 4px;
+    min-height: 34px;
+    min-width: 30px;
+    gap: 3px;
+  }
+  .editor:has(.boardArea) > .docTools .zoom {
+    min-width: 36px;
+  }
+  .boardBar,
+  .modelBar,
+  .boardStyle {
+    gap: 0;
+    justify-content: space-between;
+    padding: 3px 4px;
+  }
+  .boardBar .grow,
+  .modelBar .grow,
+  .boardStyle .grow {
+    display: none;
+  }
+  :is(.boardBar, .boardStyle, .modelBar) .icon {
+    min-width: 32px;
+    width: 32px;
+    height: 38px;
+  }
+  .boardSwatches .quiet {
+    width: 28px;
+    min-width: 28px;
+    min-height: 38px;
+  }
+  .boardBar,
+  .boardStyle,
+  .modelBar {
+    flex-wrap: wrap;
+  }
+  .boardPaper > svg {
+    padding: 2px;
+  }
+  .modelAxes {
+    width: 55px;
+    height: 55px;
+  }
+  .boardCaption select {
+    max-width: 112px;
+  }
+  .modelBar button {
+    font-size: 13px;
+    padding: 4px;
+  }
+  .boardStyle select {
+    max-width: 61px;
+  }
+}

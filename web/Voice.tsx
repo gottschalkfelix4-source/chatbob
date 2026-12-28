@@ -19,7 +19,8 @@ import {
   readableSpeech,
   speechBoundary,
 } from "./audioGate";
-import { t, call, type Obj, type Msg, notify } from "./api";
+import { t, call, type Obj, type Msg, type Ref, notify } from "./api";
+import { voiceCommand, visibleFile } from "./voiceCommands";
 import { type Hub, useHub } from "./state";
 import { Icon, Issue, Modal } from "./ui";
 import { microphoneConstraints } from "./microphone";
@@ -53,7 +54,7 @@ export function wav(chunks: Float32Array[], rate: number) {
   return new Blob([out], { type: "audio/wav" });
 }
 type Props = {
-  attachments?: { id: string; rev: number }[];
+  attachments?: Ref[];
   mode: string;
   setMode: (s: string) => void;
   text: string;
@@ -93,7 +94,13 @@ type Session = {
   scope?: Obj;
   pendingRefs?: Source[];
   turn?: Turn;
-  playing?: { audio: HTMLAudioElement; chars: number };
+  playing?: {
+    audio: HTMLAudioElement;
+    chars: number;
+    offset: number;
+    checked?: boolean;
+    hold?: { elapsed: number; quiet: number };
+  };
   echoUntil: number;
 };
 
@@ -197,6 +204,10 @@ export default function Voice(props: Props) {
     }
   }
   function resetInput(s: Session) {
+    if (s.playing?.hold) {
+      s.playing.hold = undefined;
+      pause(true);
+    }
     s.held = false;
     s.scope = undefined;
     s.vad?.reset();
@@ -211,8 +222,9 @@ export default function Voice(props: Props) {
     const player = s.playing;
     const ratio = player ? player.audio.currentTime / player.audio.duration : 0;
     const chars =
-      part.heard +
-      (player && Number.isFinite(ratio) ? Math.floor(player.chars * ratio) : 0);
+      player && Number.isFinite(ratio) && ratio > 0
+        ? player.offset + Math.floor(player.chars * Math.min(ratio, 1))
+        : part.heard;
     part.marked = true;
     queueMicrotask(() => {
       void call("messages/" + part.id + "/heard", "POST", {
@@ -409,7 +421,7 @@ export default function Voice(props: Props) {
     if (s.turn?.done) s.turn = undefined;
     status(s.turn ? "process" : "listen");
   }
-  function playText(s: Session, part: Turn, text: string) {
+  function playText(s: Session, part: Turn, text: string, offset: number) {
     const { h, props } = latest.current,
       svc = h.catalog.services.tts;
     if (!s.speaker || !svc || !text || !valid(s)) return;
@@ -434,7 +446,7 @@ export default function Voice(props: Props) {
             chars = Array.from(text).length;
           try {
             await new Promise<void>((resolve, reject) => {
-              s.playing = { audio, chars };
+              s.playing = { audio, chars, offset };
               onStop(() => {
                 audio.onended = null;
                 audio.onerror = null;
@@ -444,7 +456,7 @@ export default function Voice(props: Props) {
                 resolve();
               });
               audio.onended = () => {
-                part.heard += chars;
+                part.heard = offset + chars;
                 resolve();
               };
               audio.onerror = () =>
@@ -512,7 +524,13 @@ export default function Voice(props: Props) {
         const chunk = rest.slice(0, end);
         part.sent += chunk;
         rest = rest.slice(end);
-        playText(s, part, chunk.trim());
+        const spoken = chunk.trim();
+        playText(
+          s,
+          part,
+          spoken,
+          Array.from(part.sent.trimEnd()).length - Array.from(spoken).length,
+        );
       }
     }
     if (!s.playing) {
@@ -627,6 +645,37 @@ export default function Voice(props: Props) {
           );
         return;
       }
+      const command = voiceCommand(text);
+      if (command) {
+        const file =
+          command.kind === "open" &&
+          visibleFile(command.name, props.attachments || [], h.docs);
+        // Opening a different file changes the context of the next question.
+        // Stop capture first. Neither command authorizes an upload or a write.
+        end();
+        if (command.kind === "draft") {
+          if (h.can("office"))
+            h.open("newFile", {
+              lang: "docx",
+              title: command.title || t("Entwurf", "Draft"),
+            });
+          else
+            notify(
+              t(
+                "Keine Berechtigung für neue Dokumente.",
+                "You cannot create documents.",
+              ),
+            );
+        } else if (file) h.show(file);
+        else
+          notify(
+            t(
+              "Nenne eine angehängte oder geöffnete Datei eindeutig.",
+              "Use the exact name of an attached or open file.",
+            ),
+          );
+        return;
+      }
       s.pendingRefs = s.scope.refs;
       await props.speak(text);
       if (valid(s) && s.stt === ctrl && !s.turn && !s.review) status("listen");
@@ -641,15 +690,27 @@ export default function Voice(props: Props) {
     }
   }
   function frame(s: Session, samples: Float32Array) {
-    if (s !== current.current || !s.vad || s.processing || s.muted || s.review)
+    if (
+      s !== current.current ||
+      !s.vad ||
+      !s.context ||
+      s.processing ||
+      s.muted ||
+      s.review
+    )
       return;
     const { h, props } = latest.current;
     if (props.pending || document.hidden) return;
+    const player = s.playing;
     const event = s.vad.step(
       samples,
       s.manual,
       s.held,
-      !!s.playing || performance.now() < s.echoUntil,
+      !!player || performance.now() < s.echoUntil,
+      !!player &&
+        !player.checked &&
+        !player.audio.paused &&
+        player.audio.currentTime > 0,
     );
     updateMeter(Math.min(1, event.rms * 8));
     if (event.onset) {
@@ -658,6 +719,24 @@ export default function Voice(props: Props) {
       reply(false);
       sub("");
       err("");
+    } else if (player && event.hold && valid(s)) {
+      // Silence the current element locally while the unchanged input gate
+      // checks the next syllable. No transcription, upload, turn change or
+      // queue cancellation is allowed on the provisional signal.
+      player.checked = true;
+      player.hold = { elapsed: 0, quiet: 0 };
+      player.audio.pause();
+    } else if (player?.hold) {
+      // A soft consonant or a short break between words can split adjacent
+      // syllables. Allow that break while bounding any unconfirmed hold.
+      const step = (1000 * samples.length) / s.context.sampleRate;
+      player.hold.elapsed += step;
+      player.hold.quiet = event.sustained ? 0 : player.hold.quiet + step;
+      if (player.hold.quiet >= 420 || player.hold.elapsed >= 940) {
+        player.hold = undefined;
+        if (valid(s) && s.speaker && !s.manual && player.audio.paused)
+          resume(s, player.audio);
+      }
     }
     if (event.preview) void transcribe(s, event.preview, true);
     if (event.complete)
@@ -793,16 +872,19 @@ export default function Voice(props: Props) {
       if (!s.review) idle(s);
     } else err("");
   }
+  function resume(s: Session, audio: HTMLAudioElement) {
+    void audio.play().catch((e) => {
+      if (valid(s) && s.playing?.audio === audio) {
+        pause(true);
+        err(explain(e));
+      }
+    });
+  }
   function pauseAudio(s: Session) {
-    const audio = s.playing?.audio;
-    if (!audio) return;
-    if (paused)
-      void audio.play().catch((e) => {
-        if (s.playing?.audio === audio) {
-          pause(true);
-          err(explain(e));
-        }
-      });
+    if (!s.playing) return;
+    const audio = s.playing.audio;
+    s.playing.hold = undefined;
+    if (paused) resume(s, audio);
     else audio.pause();
     pause(!paused);
   }
@@ -1008,7 +1090,11 @@ export default function Voice(props: Props) {
             </button>
           )}
           {caption && (
-            <p className="voiceCaption grow">
+            <p
+              className="voiceCaption grow"
+              aria-live="polite"
+              aria-atomic="true"
+            >
               <small>{speaking ? t("Antwort", "Reply") : t("Du", "You")}</small>{" "}
               {caption}
             </p>

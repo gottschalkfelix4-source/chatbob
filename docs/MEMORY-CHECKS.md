@@ -40,7 +40,7 @@ npm run build -- --outDir .local/memory-browser/dist
 npx --no-install playwright test -c tests/memory-browser/playwright.config.ts --reporter=list
 ```
 
-Die [Python-Prüfungen](../tests/test_memory_privacy.py) arbeiten mit Wegwerfdaten. Die [neuen Browserabläufe](../tests/memory-browser/flows.spec.ts) und der [bisherige T17-Ablauf](../tests/ui/privacy.spec.ts) verwenden denselben [isolierten Testserver](../tests/memory_browser.py). Für den tatsächlichen Wechsel zwischen den Schemata 1 und 2 gibt es einen [eigenen Nachweis](UPGRADE-CHECKS.md).
+Die [Python-Prüfungen](../tests/test_memory_privacy.py) arbeiten mit Wegwerfdaten. Die [neuen Browserabläufe](../tests/memory-browser/flows.spec.ts) und der [bisherige T17-Ablauf](../tests/ui/privacy.spec.ts) verwenden denselben [isolierten Testserver](../tests/memory_browser.py). Der [eigene Nachweis zur Wiederherstellung](UPGRADE-CHECKS.md) beschreibt den Wechsel von Schema 1 und 2 auf Schema 3.
 
 ## Grenzen
 

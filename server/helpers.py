@@ -74,6 +74,7 @@ def source_data(c, p, b):
             {"name": f["name"], "fileHash": row["hash"], "rev": b.rev, "page": b.page, "ext": ext},
         )
     chat = require(c, p, b.source, "chat", "edit" if b.kind == "title" else "use")
+    check(not chat["meta"].get("team"), "Im Gruppenchat die KI ausdrücklich mit @KI ansprechen", 422)
     local = local or policy_local(c, chat)
     branch = path(c, b.source, b.leaf or chat["meta"].get("leaf"))
     turns = []

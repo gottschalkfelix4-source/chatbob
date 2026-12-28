@@ -151,3 +151,63 @@ it("skips even unfinished Markdown code, links and tables while reading a stream
   expect(speechBoundary("Unvollständig", false)).toBe(0);
   expect(speechBoundary("Unvollständig", true)).toBe(13);
 });
+
+it.each([16000, 44100, 48000, 96000])(
+  "T15: the local preview never changes acquisition or upload gates at %i Hz",
+  (rate) => {
+    const frames = (signal: (n: number, t: number) => number) =>
+      Array.from({ length: 6 }, (_, n) =>
+        Float32Array.from({ length: rate / 50 }, (_, i) =>
+          signal(n, n * 0.02 + i / rate),
+        ),
+      );
+    const level = [0.02, 0.024, 0.03, 0.072, 0.1, 0.118];
+    const harmonic = (i: number, t: number) => {
+      const phase = 2 * Math.PI * (120 * t + 15 * t * t);
+      let sum = 0;
+      for (let k = 1; k <= 6; k++) sum += Math.cos(k * phase);
+      return (level[i] * sum) / Math.sqrt(3);
+    };
+    let seed = 127;
+    const noise = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2147483648 - 1;
+    };
+    const clean = frames(harmonic);
+    const disturbances = [
+      frames((n, t) => (n === 2 && t < 0.041 ? 0.8 : 0)), // click
+      frames((n, t) => level[n] * 1.41 * Math.sin(2 * Math.PI * 180 * t)), // tone
+      frames((n, t) => 0.08 * harmonic(n, t)), // attenuated speech echo
+      frames((n, t) => 0.03 * Math.sin(2 * Math.PI * 88 * t) + noise() * 0.004), // steady hum
+      frames((n, t) =>
+        t < 0.11 ? Math.min(0.6, 0.015 + level[n]) * noise() * 1.7 : 0,
+      ), // broadband burst
+    ];
+    for (const threshold of [0.02, 0.028]) {
+      const count = (input: Float32Array[], enabled: boolean) => {
+        const detector = new VoiceActivity(rate, threshold, 300);
+        const silence = Array(20).fill(block(0, rate));
+        const events = [...silence, ...input, ...silence].map((samples) =>
+          detector.step(samples, false, false, true, enabled),
+        );
+        return {
+          hold: events.filter((e) => e.hold).length,
+          onsets: events.filter((e) => e.onset).length,
+          sent: events.filter((e) => e.complete || e.started || e.preview)
+            .length,
+        };
+      };
+      expect(count(clean, true)).toEqual({ hold: 1, onsets: 0, sent: 0 });
+      expect(count(clean, false)).toEqual({ hold: 0, onsets: 0, sent: 0 });
+      for (const noise of disturbances)
+        expect(count(noise, true)).toEqual({ hold: 0, onsets: 0, sent: 0 });
+      const speech = [
+        ...clean,
+        ...Array(4).fill(block(0, rate)),
+        ...Array(9).fill(block(0.12, rate)),
+      ];
+      expect(count(speech, true)).toEqual({ hold: 1, onsets: 1, sent: 2 });
+      expect(count(speech, false)).toEqual({ hold: 0, onsets: 1, sent: 2 });
+    }
+  },
+);

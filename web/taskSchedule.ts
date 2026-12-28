@@ -1,5 +1,17 @@
 export const zone = () =>
   Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Berlin";
+
+// Schedule indices always follow the API (Monday = 0, Sunday = 6).
+// Apply the account's preference only when listing them on the screen.
+export function displayWeekdays(
+  startOfWeek?: string,
+  selected?: readonly number[],
+) {
+  const order =
+    startOfWeek === "sunday" ? [6, 0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6];
+  return selected ? order.filter((day) => selected.includes(day)) : order;
+}
+
 export function wallTime(d: Date, tz: string) {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("sv-SE", {

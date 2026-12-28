@@ -1,5 +1,13 @@
 # Chatbob · Arbeitsstand
 
+## 0.2.0
+
+- Die Suche mit Strg+K findet mehrere Nachrichten pro Chat, exakte Begriffe in Anführungszeichen und einzelne Dokumentstellen. Beim Sprung bleibt die Fortsetzung im passenden Zweig erhalten.
+- [Gruppenchats](docs/TEAM.md) unterstützen gemeinsame Notizen. [Ereignisquellen](docs/EVENTS.md) lösen Aufgaben aus.
+- [Whiteboards und 3D-Ansichten](docs/CANVAS.md), ein [Verzeichnis geprüfter Versionen](docs/EXTENSIONS.md) und ein [Browser für öffentliche Quellen](docs/BROWSER.md) ergänzen den Arbeitsbereich.
+- Beim Dazwischenreden pausiert die Sprachausgabe früher. Der Wochenbeginn in der Aufgabenplanung folgt der Profileinstellung.
+- Vor dem [Update auf Schema 3](docs/UNRAID.md#installation-und-aktualisierung-verstehen) die komplette Instanz sichern. [Wiederherstellungsprobe](docs/UPGRADE-CHECKS.md).
+
 ## 0.1.2
 
 - Alte Startwerte von 1.024 und 2.048 Tokens begrenzen Antworten nach einem Modellimport nicht mehr. Bestehende Konten nutzen die effektiven Obergrenzen ohne erneute Einrichtung. Beim neutralen Einzeltest mit Muse endete die Antwort regulär mit allen 125 Zeilen und der Schlussmarke nach 2.184 Ausgabetokens.

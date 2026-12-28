@@ -13,7 +13,8 @@ from cryptography.fernet import Fernet
 from fastapi import HTTPException
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SUPPORTED_SCHEMAS = (1, 2, SCHEMA_VERSION)
 FEATURES = [
     "chat",
     "personal",
@@ -167,19 +168,52 @@ def setup_code():
     )
 
 
+def schema_problem(c, version):
+    """Do not silently replace missing privacy or team history tables with empty ones."""
+
+    def present(table):
+        return c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()
+
+    if version >= 2 and not present("memory_flags"):
+        return "Datenschutzstatus der Erinnerungen fehlt. Sicherung prüfen."
+    if version >= 3 and not all(
+        present(name)
+        for name in (
+            "team_notes",
+            "team_receipts",
+            "task_event_sources",
+            "task_event_history",
+            "task_event_log",
+            "extension_releases",
+        )
+    ):
+        return "Schema 3 ist unvollständig. Sicherung prüfen."
+    return None
+
+
+def install_schema(c):
+    """Run the same transactional schema migration on startup and isolated restores."""
+    from . import task_events
+
+    c.executescript(
+        "BEGIN IMMEDIATE;\n" + Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+    )
+    task_events.install(c)
+    if problem := schema_problem(c, SCHEMA_VERSION):
+        raise RuntimeError(problem)
+
+
 def migrate():
     folder().mkdir(mode=0o700, parents=True, exist_ok=True)
     with db(True) as c:
         ver = c.one("PRAGMA user_version")["user_version"]
-        if ver not in (0, 1, SCHEMA_VERSION):
+        if ver and ver not in SUPPORTED_SCHEMAS:
             raise RuntimeError("Datenbank erfordert neuere Chatbob-Version")
-        if ver >= 2 and not c.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_flags'"):
-            raise RuntimeError("Datenschutzstatus der Erinnerungen fehlt. Sicherung prüfen.")
+        if problem := schema_problem(c, ver):
+            raise RuntimeError(problem)
         c.commit()
         c.execute("PRAGMA journal_mode=WAL")
-        c.executescript(
-            "BEGIN IMMEDIATE;\n" + Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-        )
+        install_schema(c)
         if c.one("PRAGMA user_version")["user_version"] != SCHEMA_VERSION:
             raise RuntimeError("Schema und Programmversion stimmen nicht überein")
         if not os.getenv("CHATBOB_MASTER_KEY"):

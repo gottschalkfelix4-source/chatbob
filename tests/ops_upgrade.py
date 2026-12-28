@@ -1,4 +1,4 @@
-"""T27: run the installed 0.1.1 and the working tree in one disposable, isolated container.
+"""T27: run a local 0.1.1 or 0.1.2 and the working tree in one disposable, isolated container.
 
 The only accepted input is an existing local image name or digest. Nothing is mounted.
 The current app files are passed through stdin to a tmpfs with the synthetic fixture.
@@ -30,10 +30,10 @@ for action,program,slot in (
     ("rollforward","/tmp/current","rollback"),
     ("changes","/tmp/current","live"),
     ("offline","/tmp/current","absent"),
-    ("verify","/tmp/current","restore-v1-online"),
-    ("verify","/tmp/current","restore-v2-online"),
-    ("verify","/tmp/current","restore-v1-offline"),
-    ("verify","/tmp/current","restore-v2-offline"),
+    ("verify","/tmp/current","restore-old-online"),
+    ("verify","/tmp/current","restore-new-online"),
+    ("verify","/tmp/current","restore-old-offline"),
+    ("verify","/tmp/current","restore-new-offline"),
 ):
     env["CHATBOB_DATA"]="/tmp/"+slot
     subprocess.run([sys.executable,"-c","import runpy;runpy.run_path('/tmp/scenario.py',run_name='__main__')",action],
@@ -65,16 +65,23 @@ def payload():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="chatbob-web:rollback-0.1.1")
-    image = parser.parse_args().image
+    parser.add_argument(
+        "--image", action="append", help="Local reference image. Repeat to check multiple generations."
+    )
+    images = parser.parse_args().image or ["chatbob-web:rollback-0.1.1", "chatbob-web:release-0.1.2"]
+    for image in images:
+        run(parser, image)
+
+
+def run(parser, image):
     if not re.fullmatch(r"[a-z0-9][A-Za-z0-9_./:@-]{0,255}", image):
-        parser.error("Expected a local 0.1.1 image.")
+        parser.error("Expected a local 0.1.1 or 0.1.2 image.")
     content_id = subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Id}}", image], text=True, timeout=15
     ).strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", content_id):
         raise RuntimeError("No matching local image.")
-    print("0.1.1 reference", content_id, flush=True)
+    print("Local reference", image, content_id, flush=True)
     subprocess.run(
         [
             "docker",

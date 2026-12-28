@@ -27,8 +27,8 @@ from server.policy import grant, make, principal, resource
 
 ROOT = Path("/tmp")
 STATE = ROOT / "fixture.json"
-V1 = ROOT / "schema1.cba"
-V2 = ROOT / "schema2.cba"
+OLD = ROOT / "previous.cba"
+NEW = ROOT / "current.cba"
 BEFORE = ROOT / "policy1.cbp"
 AFTER = ROOT / "policy2.cbp"
 VAULT = ROOT / "key.cvk"
@@ -77,7 +77,7 @@ def verify_data(s, schema, *, revoked=False, offline=False):
     assert not ok(other.get("/api/memory"))
     [task] = ok(user.get("/api/tasks"))
     assert task["id"] == s["task"] and task["state"] == ("paused" if offline else "active")
-    if schema == 2:
+    if schema >= 2:
         assert rows[s["local"]]["local"] and bool(rows[s["pause"]]["paused"]) == revoked
         if revoked:
             for _ in range(2):
@@ -198,15 +198,21 @@ def seed():
     plan = ok(user.post("/api/tasks/preview", json=body))
     task = ok(user.put("/api/tasks/new", json={**body, "preview": plan["preview"]}))
     s.update(task=task["id"], due=task["next"])
-    verify_data(s, 1)
-    ops.backup(V1, s["pw"].encode())
+    migrate()
+    with db() as c:
+        s["schema"] = c.one("PRAGMA user_version")["user_version"]
+    assert s["schema"] in (1, 2)
+    verify_data(s, s["schema"])
+    ops.backup(OLD, s["pw"].encode())
     ops.backup_vault(VAULT, s["vpw"].encode())
     ops.backup(BEFORE, s["pw"].encode(), policy=True)
-    ops.verify(V1, s["pw"].encode())
-    s["precheck"] = [sha256(f.read_bytes()).hexdigest() for f in (V1, BEFORE, VAULT)]
+    ops.verify(OLD, s["pw"].encode())
+    s["precheck"] = [sha256(f.read_bytes()).hexdigest() for f in (OLD, BEFORE, VAULT)]
     save_state(s)
     print(
-        "0.1.1 created two users plus admin, two XLSX revisions, grant, chat, three memories, recurring task and three archives"
+        "Legacy schema",
+        s["schema"],
+        "created two users plus admin, two XLSX revisions, grant, chat, three memories, recurring task and three archives",
     )
 
 
@@ -227,21 +233,47 @@ def reject_old_runtime():
     except RuntimeError as err:
         assert "neuere Chatbob-Version" in str(err)
     else:
-        raise AssertionError("0.1.1 must refuse schema 2")
+        raise AssertionError("Reference must refuse schema 3")
     try:
         ops.doctor()
     except ops.RecoveryError:
         pass
     else:
-        raise AssertionError("0.1.1 must reject newer schema for offline checks")
+        raise AssertionError("Reference must reject newer schema for offline checks")
     assert before == sha256(path.read_bytes()).digest()
-    print("0.1.1 refused schema 2. Current data file stayed byte-identical.")
+    print("Reference refused schema 3. Current data file stayed byte-identical.")
 
 
 def change_authority(s):
     user = login(s)
     user_pw = s["pw"].encode()
     verify_files(user, s)
+    s["project"] = ok(user.post("/api/items", json={"kind": "project", "name": "Abstimmung"}))["id"]
+    s["room"] = ok(
+        user.post(
+            "/api/projects/" + s["project"] + "/team", json={"name": "Prüfbericht", "request": uuid4().hex}
+        )
+    )["id"]
+    with db(True) as c:
+        grant(c, resource(c, s["project"]), "user", s["recipient"], ["edit"])
+    chat = "/api/team/" + s["room"]
+    guest = login(s, "Ben")
+    receipt = ok(
+        guest.post(chat + "/messages", json={"base": 0, "request": uuid4().hex, "text": "Gruppenbeitrag"})
+    )
+    s["post"] = receipt["message"]
+    for i in range(2):
+        ok(user.put(chat + "/note", json={"base": i, "text": "Notiz " + str(i)}))
+    ok(
+        user.post(
+            "/api/task-events",
+            json={"owner": s["owner"], "name": "Test", "message": "Eingang gemeldet", "dayLimit": 5},
+        )
+    )
+    with db() as c:
+        assert c.one("SELECT 1 FROM task_event_sources")
+    ops.backup(NEW, user_pw)
+    save_state(s)
     path = "/api/items/" + s["obsolete"]
     version = ok(user.get(path + "/impact"))["version"]
     ok(user.delete(path + "?impact=" + version))
@@ -254,17 +286,18 @@ def change_authority(s):
     )
     with db(True) as c:
         grant(c, resource(c, s["book"]), "user", s["recipient"], [])
+        grant(c, resource(c, s["project"]), "user", s["recipient"], [])
     tick(s["due"] + 1)
     tick(s["due"] + 2)
     assert len(ok(user.get("/api/notifications"))) == 1
-    verify_data(s, 2, revoked=True)
+    verify_data(s, 3, revoked=True)
     ops.backup(AFTER, user_pw, policy=True)
-    for data in (V1, V2):
+    for data in (OLD, NEW):
         ops.verify(data, user_pw)
         ops.drill(data, user_pw, policy=AFTER, vault=VAULT, vault_passphrase=s["vpw"].encode())
-        name = "v1" if data == V1 else "v2"
+        name = "old" if data == OLD else "new"
         stats = ops.restore(data, user_pw, ROOT / f"restore-{name}-online")
-        assert stats["removed"]["memories"] == 1 and stats["removed"]["grants"] == 1
+        assert stats["removed"]["memories"] == 1 and stats["removed"]["grants"] == (1 if data == OLD else 2)
     print(
         "Latest revocation policy applied to both data generations. Both offline drills and online recoveries succeeded."
     )
@@ -278,43 +311,50 @@ def main(action):
         seed()
         return
     s = json.loads(STATE.read_text(encoding="utf-8"))
-    assert [sha256(f.read_bytes()).hexdigest() for f in (V1, BEFORE, VAULT)] == s["precheck"]
+    assert [sha256(f.read_bytes()).hexdigest() for f in (OLD, BEFORE, VAULT)] == s["precheck"]
     if action == "upgrade":
         with TestClient(app, headers=HEAD) as candidate:
             assert ok(candidate.get("/api/ping"))["ok"]
         migrate()
-        verify_data(s, 2)
-        ops.backup(V2, s["pw"].encode())
-        print("Upgrade 1 -> 2 and repeat startup passed. XLSX, grant, profile, source and task intact.")
+        verify_data(s, 3)
+        print(
+            "Upgrade",
+            s["schema"],
+            "-> 3 and repeat startup passed. XLSX, grant, profile, source and task intact.",
+        )
     elif action == "reject":
         reject_old_runtime()
     elif action == "rollback":
         # No user changes have been accepted since the checkpoint. Return to a
-        # separate v1 slot. Never change user_version to downgrade a live database.
+        # separate old slot. Never change user_version to downgrade a live database.
         destination = ROOT / "rollback"
-        offline_restore(s, V1, BEFORE, destination)
+        offline_restore(s, OLD, BEFORE, destination)
         os.environ["CHATBOB_DATA"] = str(destination)
         with TestClient(app, headers=HEAD) as legacy:
             assert ok(legacy.get("/api/ping"))["ok"]
-            verify_data(s, 1, offline=True)
-        print("0.1.1 started isolated pre-upgrade checkpoint. Both XLSX revisions intact. Delivery paused.")
+            verify_data(s, s["schema"], offline=True)
+        print(
+            "Reference started isolated pre-upgrade checkpoint. Both XLSX revisions intact. Delivery paused."
+        )
     elif action == "rollforward":
         migrate()
-        verify_data(s, 2, offline=True)
-        print("Returned from the rollback slot to schema 2.")
+        verify_data(s, 3, offline=True)
+        print("Returned from the rollback slot to schema 3.")
     elif action == "changes":
         change_authority(s)
     elif action == "offline":
         refused = ROOT / "incompatible-policy"
         try:
-            offline_restore(s, V2, BEFORE, refused)
+            offline_restore(s, NEW, BEFORE, refused)
         except ops.RecoveryError as err:
             assert "älteres Schema" in str(err) and not refused.exists()
         else:
-            raise AssertionError("Schema 1 policy cannot authorize schema 2 data")
-        for i, data in enumerate((V1, V2), start=1):
-            report = offline_restore(s, data, AFTER, ROOT / f"restore-v{i}-offline")
-            assert report["removed"]["memories"] == 1 and report["removed"]["grants"] == 1
+            raise AssertionError("Older policy cannot authorize schema 3 data")
+        for name, data in (("old", OLD), ("new", NEW)):
+            report = offline_restore(s, data, AFTER, ROOT / f"restore-{name}-offline")
+            assert report["removed"]["memories"] == 1 and report["removed"]["grants"] == (
+                1 if data == OLD else 2
+            )
         print("Separate latest policy and vault restored both archive generations offline.")
     elif action == "verify":
         with db() as c:
@@ -325,11 +365,26 @@ def main(action):
                 "approvals",
                 "task_channels",
                 "task_outbox",
+                "task_event_sources",
+                "task_event_history",
+                "task_event_log",
+                "extension_releases",
             ):
                 assert not c.one(f"SELECT 1 FROM {table}")
         migrate()
         migrate()
-        user = verify_data(s, 2, revoked=True, offline=folder().name.endswith("offline"))
+        user = verify_data(s, 3, revoked=True, offline=folder().name.endswith("offline"))
+        room = "/api/team/" + s["room"]
+        if "-new-" in folder().name:
+            assert ok(user.get(room + "/note"))["text"] == "Notiz 1"
+            assert ok(user.get(room + "/note?rev=1"))["text"] == "Notiz 0"
+            assert ok(user.get(room))["leaf"] == s["post"]
+            with db() as c:
+                assert c.one("SELECT 1 FROM team_receipts WHERE message=?", s["post"])
+                assert c.one("SELECT text FROM messages WHERE id=?", s["post"])["text"] == "Gruppenbeitrag"
+        else:
+            assert user.get(room).status_code == 404
+        assert login(s, "Ben").get(room).status_code == 404
         previous = len(ok(user.get("/api/notifications")))
         tick(s["due"] + 2)
         tick(s["due"] + 3)

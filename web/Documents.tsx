@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  FileX2,
   ArrowRight,
   FileCog,
 } from "lucide-react";
@@ -60,6 +61,7 @@ import { Grid } from "./Grid";
 import Timeline from "./Timeline";
 import { Word, Slides, PDF, TextEditor } from "./Editors";
 import "./documents.css";
+import CanvasWorkspace from "./CanvasWorkspace";
 class Isolate extends Component<{ children: ReactNode }, { error: boolean }> {
   state = { error: false };
   static getDerivedStateFromError() {
@@ -119,6 +121,8 @@ function Difference({ changes }: { changes: Obj[] }) {
   );
 }
 function initial(v: Obj) {
+  if (v.type === "board") return "BOARD";
+  if (v.type === "mesh") return "3D";
   return ["audio", "video"].includes(v.type)
     ? ""
     : v.sheets
@@ -247,7 +251,13 @@ function Editor({
     if (!obj || !orig) return;
     let alive = true;
     if (!anchor) select(initial(orig));
-    if (file.source || (obj.expires && !file.proposal)) {
+    if (
+      file.source ||
+      (obj.expires && !file.proposal) ||
+      orig.type === "mesh" ||
+      (orig.type === "board" &&
+        (!obj.actions.includes("edit") || !h.can("office")))
+    ) {
       load(false);
       return;
     }
@@ -450,7 +460,7 @@ function Editor({
     obj.actions.includes("edit") &&
     !ops.length &&
     h.can("knowledge");
-  const media = type === "audio" || type === "video";
+  const media = type === "audio" || type === "video" || type === "mesh";
   const options: Record<string, string> = {
     edit:
       editable && !media ? t("Bearbeiten", "Edit") : t("Vorschau", "Preview"),
@@ -602,8 +612,31 @@ function Editor({
           <span className="grow" />
           {ops.length > 0 && (
             <>
-              <button className="quiet danger" onClick={() => run(discard)}>
-                {t("Verwerfen", "Discard")}
+              <button
+                className="quiet danger"
+                aria-label={t("Verwerfen", "Discard")}
+                title={t("Verwerfen", "Discard")}
+                onClick={() => {
+                  if (
+                    type !== "board" ||
+                    window.confirm(
+                      t(
+                        "Whiteboard-Entwurf verwerfen?",
+                        "Discard the whiteboard draft?",
+                      ),
+                    )
+                  )
+                    run(discard);
+                }}
+              >
+                {type === "board" ? (
+                  <>
+                    <FileX2 className="boardDiscard" />
+                    <span>{t("Verwerfen", "Discard")}</span>
+                  </>
+                ) : (
+                  t("Verwerfen", "Discard")
+                )}
               </button>
               <button
                 className="primary"
@@ -666,36 +699,37 @@ function Editor({
                 <h3>
                   {t("Entwurf gegen", "Draft compared with")} v{file.rev}
                 </h3>
-                {ops.map((op, i) => (
-                  <div className="diffEdit" key={i}>
-                    <span className="grow">{op.target}</span>
-                    {!op.op && (
-                      <input
-                        aria-label={op.target}
-                        defaultValue={str(op.value)}
-                        onBlur={(e) => {
-                          if (e.target.value !== str(op.value)) {
-                            dirty.current = true;
-                            edit(
-                              ops.map((v, n) =>
-                                n === i ? { ...v, value: e.target.value } : v,
-                              ),
-                            );
-                          }
+                {type !== "board" &&
+                  ops.map((op, i) => (
+                    <div className="diffEdit" key={i}>
+                      <span className="grow">{op.target}</span>
+                      {!op.op && (
+                        <input
+                          aria-label={op.target}
+                          defaultValue={str(op.value)}
+                          onBlur={(e) => {
+                            if (e.target.value !== str(op.value)) {
+                              dirty.current = true;
+                              edit(
+                                ops.map((v, n) =>
+                                  n === i ? { ...v, value: e.target.value } : v,
+                                ),
+                              );
+                            }
+                          }}
+                        />
+                      )}
+                      <Icon
+                        label={t("Änderung entfernen", "Remove change")}
+                        onClick={() => {
+                          dirty.current = true;
+                          edit(ops.filter((_, n) => n !== i));
                         }}
-                      />
-                    )}
-                    <Icon
-                      label={t("Änderung entfernen", "Remove change")}
-                      onClick={() => {
-                        dirty.current = true;
-                        edit(ops.filter((_, n) => n !== i));
-                      }}
-                    >
-                      <Trash2 />
-                    </Icon>
-                  </div>
-                ))}
+                      >
+                        <Trash2 />
+                      </Icon>
+                    </div>
+                  ))}
                 <Difference changes={changes} />
               </>
             ) : (
@@ -748,6 +782,15 @@ function Editor({
             </p>
             <PDF {...props} file={file} editable={false} />
           </>
+        ) : type === "board" || type === "mesh" ? (
+          <CanvasWorkspace
+            {...props}
+            file={file}
+            original={orig}
+            ops={ops}
+            canDownload={canDownload}
+            setZoom={setZoom}
+          />
         ) : type === "sheet" ? (
           <Grid {...props} />
         ) : type === "document" ? (

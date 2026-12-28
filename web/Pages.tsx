@@ -21,6 +21,7 @@ import {
 } from "./api";
 import { useHub } from "./state";
 import { Page } from "./Page";
+import { StartTeam } from "./TeamStart";
 import {
   Field,
   Find,
@@ -57,6 +58,7 @@ import {
   Pencil,
   Search,
   MessageSquare,
+  Users,
   Image,
   BookOpen,
   Bot,
@@ -452,13 +454,14 @@ function Projects() {
             {project === o.id && (
               <div className="stack tight block">
                 <p>{o.meta.instructions}</p>
+                {o.editable && h.can("chat") && <StartTeam project={o} />}
                 {chats.data?.items.map((c) => (
                   <button
                     key={c.id}
                     className="quiet"
                     onClick={() => h.select(c.id)}
                   >
-                    <MessageSquare />
+                    {c.meta.team ? <Users /> : <MessageSquare />}
                     {c.name}
                   </button>
                 ))}
@@ -619,6 +622,7 @@ function OtherResources({ kind }: { kind: string }) {
   );
 }
 import Media from "./Media";
+const BrowserSpace = lazy(() => import("./BrowserSpace"));
 function Explore() {
   const h = useHub(),
     [tab, show] = useState("assistant");
@@ -629,6 +633,7 @@ function Explore() {
   };
   if (h.can("knowledge")) tabs.collection = t("Wissen", "Knowledge");
   if (h.can("tools")) tabs.tools = t("Werkzeuge", "Tools");
+  if (h.can("web") && h.can("research")) tabs.browser = "Browser";
   if (h.can("media")) tabs.media = t("Medien", "Media");
   return (
     <Page
@@ -639,6 +644,10 @@ function Explore() {
     >
       {tab === "tools" ? (
         <Tools />
+      ) : tab === "browser" ? (
+        <Suspense fallback={<Busy />}>
+          <BrowserSpace />
+        </Suspense>
       ) : tab === "media" ? (
         <Media />
       ) : (

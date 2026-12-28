@@ -104,6 +104,10 @@ TEXT = {
     "vtt",
 }
 MIME = {
+    "board": "application/vnd.chatbob.board+json",
+    "stl": "model/stl",
+    "obj": "model/obj",
+    "svg": "image/svg+xml",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -396,6 +400,16 @@ def picture(raw, ext=None, thumb=0):
 
 def inspect(raw, ext):
     check(0 < len(raw) <= LIMIT, "Leere Datei oder größer als 32 MiB", 413)
+    if ext in ("board", "obj", "stl"):
+        from .board import MAX_BYTES as board_limit
+        from .mesh import MAX_BYTES as mesh_limit
+
+        check(
+            len(raw) <= (board_limit if ext == "board" else mesh_limit),
+            "Zeichnung oder 3D-Datei zu groß",
+            413,
+        )
+        return []  # Strict parsers run next in formats._view before any persistence.
     if ext in OFFICE or ext in ("odt", "ods", "odp"):
         return package(raw, ext)
     if ext in IMAGES:

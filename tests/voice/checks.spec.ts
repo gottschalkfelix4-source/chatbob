@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import path from "node:path";
+import { writeFileSync } from "node:fs";
 
 const checks = "http://127.0.0.1:18462/_checks/";
 const button = (p: Page, name: string) =>
@@ -25,11 +26,35 @@ async function instruments(p: Page) {
       playing: [] as any[],
       asked: 0,
       paused: [] as number[],
+      rows: [] as any[],
       released: 0,
       deny: false,
       delay: false,
       started: 0,
     } as any);
+    const Native = window.AudioWorkletNode;
+    window.AudioWorkletNode = class extends Native {
+      constructor(
+        ctx: BaseAudioContext,
+        name: string,
+        options?: AudioWorkletNodeOptions,
+      ) {
+        super(ctx, name, options);
+        if (name === "chatbob-capture") {
+          this.port.addEventListener("message", (event) => {
+            const row = d.pending;
+            if (!row || row.blockAt !== undefined) return;
+            if (
+              (event.data as Float32Array).some(
+                (value) => Math.abs(value) >= 0.001,
+              )
+            ) {
+              row.blockAt = performance.now();
+            }
+          });
+        }
+      }
+    };
     // Replace all media device entry points before any application code runs.
     Object.defineProperty(navigator, "mediaDevices", {
       value: {
@@ -45,6 +70,7 @@ async function instruments(p: Page) {
           if (d.deny) throw new DOMException("Test", "NotAllowedError");
           const ctx = new AudioContext(),
             sink = ctx.createMediaStreamDestination();
+          await ctx.audioWorklet.addModule("/checks-meter.js");
           const track = sink.stream.getAudioTracks()[0];
           Object.defineProperty(track, "getSettings", {
             value: () => ({ echoCancellation: true }),
@@ -69,21 +95,64 @@ async function instruments(p: Page) {
     // Route the actual decoded HTMLAudioElement into a virtual Web Audio sink
     // and measure PCM there. There is no connection to ctx.destination.
     const play = HTMLMediaElement.prototype.play,
+      load = HTMLMediaElement.prototype.load,
       pause = HTMLMediaElement.prototype.pause;
     HTMLMediaElement.prototype.play = function () {
+      const current = d.playing.find((part: any) => part.element === this);
+      if (current) {
+        current.resumed++;
+        return play.call(this);
+      }
       const ctx = new AudioContext(),
         sink = ctx.createMediaStreamDestination();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       ctx.createMediaElementSource(this).connect(analyser).connect(sink);
-      d.playing.push({ element: this, ctx, sink, analyser, peak: 0 });
+      const part: any = {
+        element: this,
+        ctx,
+        sink,
+        analyser,
+        peak: 0,
+        resumed: 0,
+      };
+      d.playing.push(part);
       void ctx.resume();
-      return play.call(this);
+      return ctx.audioWorklet.addModule("/checks-meter.js").then(() => {
+        const probe = new AudioWorkletNode(ctx, "voice-latency-probe", {
+          processorOptions: { input: false },
+        });
+        analyser.connect(probe).connect(sink);
+        part.probe = probe;
+        probe.port.onmessage = (event) => {
+          const row = part.row;
+          if (!row) return;
+          const at =
+            performance.now() + 1000 * (event.data.at - ctx.currentTime);
+          row.zeroAt = Math.max(row.pausedAt, at);
+        };
+        return play.call(this);
+      });
     };
     HTMLMediaElement.prototype.pause = function () {
       const active = !this.paused;
       pause.call(this);
-      if (active && this.paused) d.paused.push(performance.now() - d.started);
+      if (active && this.paused) {
+        const now = performance.now();
+        d.paused.push(now - d.started);
+        const part = d.playing.find((part: any) => part.element === this);
+        if (part && d.pending) {
+          part.row = d.pending;
+          part.row.pausedAt = now;
+          part.probe?.port.postMessage("stop");
+        }
+      }
+    };
+    HTMLMediaElement.prototype.load = function () {
+      const part = d.playing.find((part: any) => part.element === this);
+      if (part?.row && !this.hasAttribute("src"))
+        part.row.discardedAt = performance.now();
+      return load.call(this);
     };
   });
 }
@@ -134,22 +203,45 @@ async function start(p: Page) {
   await expect(status(p)).toHaveText("Höre zu");
   await expect(p.getByRole("dialog")).toHaveCount(0);
 }
-async function phrase(p: Page, n = 0) {
+async function phrase(p: Page, n = 0, cycle = 0, seconds?: number) {
   const source = await p.request.get(checks + n + ".wav");
   expect(source.ok()).toBeTruthy();
   await p.evaluate(
-    async (encoded) => {
+    async ({ encoded, cycle, seconds }) => {
       const d = (window as any).voiceChecks,
         ctx = d.mic as AudioContext;
       const node = ctx.createBufferSource();
       node.buffer = await ctx.decodeAudioData(
         Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0)).buffer,
       );
-      node.connect(d.sink);
+      const gain = ctx.createGain();
+      gain.gain.value = cycle ? [0.85, 0.9, 1, 1.05][cycle % 4] : 1;
+      node.connect(gain).connect(d.sink);
+      const probe = new AudioWorkletNode(ctx, "voice-latency-probe", {
+        processorOptions: { input: true },
+      });
+      gain.connect(probe).connect(d.sink);
+      const lead = (cycle * 7) % 20;
+      const row: any = { lead, gain: gain.gain.value, rate: ctx.sampleRate };
+      const start = node.buffer
+        .getChannelData(0)
+        .findIndex((value) => Math.abs(value * gain.gain.value) >= 0.001);
+      row.leadIn = (start * 1000) / node.buffer.sampleRate;
+      probe.port.onmessage = (event) => {
+        row.sourceAt ??=
+          performance.now() + 1000 * (event.data.at - ctx.currentTime);
+      };
+      d.pending = row;
+      d.rows.push(row);
       d.started = performance.now();
-      node.start();
+      row.started = d.started;
+      node.start(
+        ctx.currentTime + lead / 1000,
+        0,
+        seconds ?? node.buffer.duration,
+      );
     },
-    (await source.body()).toString("base64"),
+    { encoded: (await source.body()).toString("base64"), cycle, seconds },
   );
 }
 async function speaking(p: Page, i = 0) {
@@ -178,10 +270,25 @@ async function typed(p: Page, text: string) {
 test("T03 + T15 · XLSX und Beleg per OCR, echte lokale Sprachkette, Unterbrechung und Anschlussfrage", async ({
   page: p,
 }, info) => {
+  const cycles = Number(process.env.CHATBOB_VOICE_SERIES || 1);
+  const variety = process.env.VOICE_CHECKS_VARIETY === "1";
+  expect(Number.isInteger(cycles) && cycles >= 1 && cycles <= 50).toBe(true);
+  test.setTimeout(120000 + cycles * 20000);
   await instruments(p);
   await login(p, "admin");
   const sends: any[] = [],
     responses: any[] = [];
+  p.on("requestfailed", (r) => {
+    if (r.failure()?.errorText !== "net::ERR_ABORTED")
+      console.warn(
+        "Local test request",
+        new URL(r.url()).pathname,
+        r.failure()?.errorText,
+      );
+  });
+  p.on("pageerror", (e) =>
+    console.warn("Local test page", e.message.slice(0, 100)),
+  );
   p.on("request", (r) => {
     if (r.url().endsWith("/api/send")) sends.push(r.postDataJSON());
   });
@@ -240,8 +347,17 @@ test("T03 + T15 · XLSX und Beleg per OCR, echte lokale Sprachkette, Unterbrechu
   await expect(p.locator(".reply").first()).toContainText(
     "Wiedergabe unterbrochen",
   );
+  const interrupted = p.locator(".playbackNotes").first();
+  await interrupted.locator("summary").click();
+  await expect(interrupted.locator("strong")).toHaveText([
+    "Abgespielt",
+    "Nur als Text erzeugt",
+  ]);
+  await expect(interrupted.locator("p").first()).toContainText("Zu");
+  await expect(interrupted.locator("p").last()).toContainText("3300 Euro");
+  await interrupted.locator("summary").click();
   await expect(p.locator(".reply .prose").last()).toContainText(
-    "Das Blatt Planung nennt insgesamt 3300 Euro.",
+    "Das Blatt Planung nennt insgesamt 3300 Euro",
   );
   expect(sends[1].models).toEqual(sends[0].models);
   expect(sends[1].chat).toBe(responses[0].chat);
@@ -274,9 +390,127 @@ test("T03 + T15 · XLSX und Beleg per OCR, echte lokale Sprachkette, Unterbrechu
     level: 0,
     src: false,
   });
+  for (let i = 2; i <= cycles; i++) {
+    await phrase(p, variety ? 2 + ((i - 2) % 10) : 1, i - 1);
+    await expect
+      .poll(async () => (await state(p)).paused.length, { timeout: 2500 })
+      .toBe(i);
+    await expect.poll(() => responses.length).toBe(i + 1);
+    await speaking(p, i);
+    expect(sends[i].parent).toBe(responses[i - 1].answers[0]);
+    expect(sends[i].chat).toBe(responses[0].chat);
+    expect(sends[i].files).toEqual(sends[1].files);
+    expect(sends[i].models).toEqual(sends[0].models);
+    const prior = (await state(p)).audio.slice(0, i);
+    expect(prior.every((a) => a.paused && !a.src && a.level === 0)).toBe(true);
+    if (i % 5 === 0) console.log("T15", i, "/", cycles);
+  }
+  const total = await trace(p);
+  expect(total.peak).toBe(1);
+  const sequence = total.calls.slice(base);
+  expect(sequence.map((c: any) => c.kind)).toEqual(
+    Array(cycles + 1)
+      .fill(["stt", "chat", "tts"])
+      .flat(),
+  );
+  expect(
+    sequence
+      .filter((c: any) => c.kind === "chat")
+      .every((c: any) => c.files && c.model === "fixture/text-only"),
+  ).toBe(true);
+  expect(
+    sequence
+      .filter((c: any) => c.kind === "tts")
+      .every((c: any) => c.duration > 7),
+  ).toBe(true);
+  const measurements = await p.evaluate(() => {
+    const d = (window as any).voiceChecks;
+    return d.rows.slice(1).map((row: any, i: number) => ({
+      rate: row.rate,
+      phase: row.lead,
+      gain: Math.round(row.gain * 100) / 100,
+      decodedLeadIn: row.leadIn,
+      resumed: d.playing[i].resumed,
+      // The playhead advances in rendering quanta. Against performance.now()
+      // this offset may have either sign for a clip starting in the first block.
+      clockDelta: row.sourceAt - row.started - row.lead - row.leadIn,
+      toFirstFrame: row.blockAt - row.sourceAt,
+      frameToPause: row.pausedAt - row.blockAt,
+      signalToPause: row.pausedAt - row.sourceAt,
+      pauseToSilence: row.zeroAt - row.pausedAt,
+      signalToSilence: row.zeroAt - row.sourceAt,
+      signalToDiscard: row.discardedAt - row.sourceAt,
+      startToPause: row.pausedAt - row.started,
+    }));
+  });
+  expect(measurements.length).toBe(cycles);
+  expect(
+    measurements.every(
+      (m: any) => Object.values(m).every(Number.isFinite) && m.resumed === 0,
+    ),
+  ).toBe(true);
+  expect(
+    measurements.every(
+      (m: any) =>
+        m.decodedLeadIn >= 0 &&
+        m.toFirstFrame >= 0 &&
+        m.signalToSilence >= m.signalToPause &&
+        m.signalToPause > 0,
+    ),
+  ).toBe(true);
+  const distribution = (series: number[]) => {
+    expect(series.every(Number.isFinite)).toBe(true);
+    const values = [...series].sort((a, b) => a - b);
+    const n = values.length;
+    const percentile = (q: number) =>
+      Math.round(values[Math.ceil(n * q) - 1] * 10) / 10;
+    return {
+      n,
+      median:
+        Math.round(
+          5 * (values[Math.floor((n - 1) / 2)] + values[Math.floor(n / 2)]),
+        ) / 10,
+      p95: percentile(0.95),
+      max: percentile(1),
+    };
+  };
+  const summary = Object.fromEntries(
+    [
+      "decodedLeadIn",
+      "clockDelta",
+      "toFirstFrame",
+      "frameToPause",
+      "signalToPause",
+      "pauseToSilence",
+      "signalToSilence",
+      "signalToDiscard",
+      "startToPause",
+    ].map((key) => [key, distribution(measurements.map((m: any) => m[key]))]),
+  );
+  const coldMs = Object.fromEntries(
+    ["stt", "tts"].map((kind) => [
+      kind,
+      distribution(
+        sequence.filter((c: any) => c.kind === kind).map((c: any) => c.coldMs),
+      ),
+    ]),
+  );
+  console.log("Timing", JSON.stringify(summary));
+  console.log("Local cold starts included (ms)", JSON.stringify(coldMs));
+  const profile =
+    process.env.VOICE_CHECKS_SENSITIVE === "1" ? "sensitive" : "default";
+  writeFileSync(
+    info.outputPath("latency.json"),
+    JSON.stringify(
+      { profile, cycles, variety, summary, coldMs, measurements },
+      null,
+      2,
+    ),
+  );
+  if (cycles >= 20) expect(summary.signalToSilence.p95).toBeLessThan(300);
   await button(p, "Auflegen").click();
   expect(await state(p)).toMatchObject({ asked: 1, active: 0, released: 1 });
-  await expect.poll(async () => (await state(p)).audio[1].level).toBe(0);
+  await expect.poll(async () => (await state(p)).audio[cycles].level).toBe(0);
   console.log(
     "Barge-in (ms)",
     Math.round(interruption),
@@ -585,9 +819,20 @@ test("T16 · Ablehnung, späte Berechtigung und Ausfall der Sprachdienste mit Te
   await expect(p.locator(".reply .prose").last()).toContainText(
     "synthetische Antwort",
   );
+  await expect(button(p, "Lautsprecher")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await phrase(p, 1);
+  await expect(p.locator(".reply .prose")).toHaveCount(3);
+  await expect(p.locator(".reply .prose").last()).toContainText(
+    "synthetische Antwort",
+  );
+  expect(sends[2].chat).toBe(sends[1].chat);
+  expect((await state(p)).audio).toHaveLength(0);
   await button(p, "Auflegen").click();
   await typed(p, "Was ist erneut 2+3?");
-  await expect(p.locator(".reply .prose")).toHaveCount(3);
+  await expect(p.locator(".reply .prose")).toHaveCount(4);
   await expect(p.locator(".reply .prose").last()).toHaveText("5");
   expect(await state(p)).toMatchObject({
     asked: 4,
@@ -595,9 +840,9 @@ test("T16 · Ablehnung, späte Berechtigung und Ausfall der Sprachdienste mit Te
     released: 3,
     audio: [],
   });
-  expect(sends).toHaveLength(3);
+  expect(sends).toHaveLength(4);
   expect(sends.map((s) => s.models[0])).toEqual(
-    Array(3).fill(sends[0].models[0]),
+    Array(4).fill(sends[0].models[0]),
   );
   const all = await trace(p);
   expect(all.peak).toBe(1);
@@ -605,6 +850,194 @@ test("T16 · Ablehnung, späte Berechtigung und Ausfall der Sprachdienste mit Te
     "chat",
     "stt",
     "chat",
+    "stt",
+    "chat",
     "chat",
   ]);
 });
+
+test("§09 · Teiltranskript, korrigiertes Diktat und lokale Sprachbefehle ohne Freigabe", async ({
+  page: p,
+}) => {
+  await instruments(p);
+  await login(p, "Leo");
+  const base = (await trace(p)).calls.length;
+  const posts: string[] = [];
+  p.on("request", (r) => {
+    if (
+      r.method() === "POST" &&
+      /\/(send|plan|files\/new|voice\/tts)$/.test(r.url())
+    )
+      posts.push(r.url());
+  });
+  const segments = [
+    "Vorläufige Zahl zwölf",
+    "Korrigierte Zahl dreizehn",
+    "Öffne die Datei Kosten.",
+    "Öffne einen Entwurf namens Prüfliste.",
+  ];
+  await p.route("**/api/voice/stt", (r) =>
+    r.fulfill({ json: { text: segments.shift() } }),
+  );
+  await message(p).fill("Notiz");
+  await button(p, "Diktieren").click();
+  await expect(status(p)).toHaveText("Höre zu");
+  await p.evaluate(() => {
+    const d = (window as any).voiceChecks,
+      ctx = d.mic as AudioContext;
+    const node = ctx.createOscillator(),
+      gain = ctx.createGain();
+    gain.gain.value = 0.18;
+    node.connect(gain).connect(d.sink);
+    node.start();
+    node.stop(ctx.currentTime + 4.4);
+  });
+  await expect(p.locator(".voiceCaption")).toContainText(
+    "Vorläufige Zahl zwölf",
+  );
+  await expect(message(p)).toHaveValue("Notiz");
+  await expect(message(p)).toHaveValue("Notiz Korrigierte Zahl dreizehn");
+  expect((await state(p)).active).toBe(0);
+  await upload(p, "Kosten.xlsx");
+  await start(p);
+  await phrase(p);
+  await expect(p.locator('[data-cell="D5"]')).toContainText("3.300");
+  expect((await state(p)).active).toBe(0);
+  await start(p);
+  await phrase(p);
+  await expect(p.getByLabel("Dateiname", { exact: true })).toHaveValue(
+    "Prüfliste",
+  );
+  expect((await state(p)).active).toBe(0);
+  await p.keyboard.press("Escape");
+  await expect(message(p)).toHaveValue("Notiz Korrigierte Zahl dreizehn");
+  expect(segments).toEqual([]);
+  expect(posts).toEqual([]);
+  expect((await trace(p)).calls).toHaveLength(base);
+});
+
+async function noiseAndEcho(p: Page) {
+  await p.evaluate(async () => {
+    const d = (window as any).voiceChecks,
+      ctx = d.mic as AudioContext;
+    // Feed back a quiet copy of the actual synthesized output to the virtual
+    // microphone at -26 dB, alongside repeatable noise, clicks and a tone.
+    const echo = ctx.createMediaStreamSource(d.playing[0].sink.stream);
+    const attenuation = ctx.createGain();
+    attenuation.gain.value = 0.05;
+    echo.connect(attenuation).connect(d.sink);
+    const node = ctx.createBufferSource();
+    const samples = ctx.createBuffer(
+      1,
+      Math.round(ctx.sampleRate * 1.6),
+      ctx.sampleRate,
+    );
+    const wave = samples.getChannelData(0);
+    let seed = 127;
+    for (let i = 0; i < wave.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const t = i / ctx.sampleRate;
+      if (t < 0.001) wave[i] = 0.9;
+      if (t > 0.18 && t < 0.275) wave[i] = (seed / 2147483648 - 1) * 0.35;
+      if (t > 0.45 && t < 0.54) wave[i] = 0.3 * Math.sin(2 * Math.PI * 960 * t);
+      if (t > 0.75 && t < 1.26)
+        wave[i] = 0.017 * Math.sin(2 * Math.PI * 92 * t);
+    }
+    node.buffer = samples;
+    node.connect(d.sink);
+    await new Promise<void>((resolve) => {
+      node.onended = () => resolve();
+      node.start();
+    });
+    echo.disconnect();
+    attenuation.disconnect();
+  });
+}
+
+test("T15 · Störgeräusche und leises Restecho lassen die Ausgabe laufen, eine kurze Silbe bleibt lokal", async ({
+  page: p,
+}) => {
+  await instruments(p);
+  await login(p, "Mira");
+  const base = (await trace(p)).calls.length;
+  const posts: string[] = [];
+  p.on("request", (r) => {
+    if (r.method() === "POST" && /\/(voice\/stt|send|heard)$/.test(r.url()))
+      posts.push(r.url().split("/").at(-1)!);
+  });
+  await start(p);
+  await phrase(p);
+  await speaking(p);
+  await noiseAndEcho(p);
+  const ongoing = await state(p);
+  expect(ongoing.paused).toHaveLength(0);
+  expect(ongoing.audio[0].paused).toBe(false);
+  // A 160 ms extract of the first syllable has enough voiced energy for
+  // a local hold. It never satisfies the normal recording threshold.
+  await phrase(p, 1, 0, 0.16);
+  await expect
+    .poll(async () => (await state(p)).paused.length, { timeout: 1600 })
+    .toBe(1);
+  await expect
+    .poll(
+      async () =>
+        p.evaluate(() => (window as any).voiceChecks.playing[0].resumed),
+      { timeout: 2500 },
+    )
+    .toBe(1);
+  await expect
+    .poll(async () => (await state(p)).audio[0].time)
+    .toBeGreaterThan(ongoing.audio[0].time + 0.8);
+  expect((await state(p)).audio).toHaveLength(1);
+  expect(posts).toEqual(["stt", "send"]);
+  expect((await trace(p)).calls.slice(base).map((c: any) => c.kind)).toEqual([
+    "stt",
+    "chat",
+    "tts",
+  ]);
+  await button(p, "Auflegen").click();
+});
+
+for (const action of ["Auflegen", "Pause"])
+  test(`T15 · ${action} während einer lokalen Pause verhindert eine späte automatische Wiedergabe`, async ({
+    page: p,
+  }) => {
+    await instruments(p);
+    await login(p, "Mira");
+    await start(p);
+    await phrase(p);
+    await speaking(p);
+    const base = (await trace(p)).calls.length;
+    await phrase(p, 1, 0, 0.16);
+    await p.waitForFunction(
+      () => (window as any).voiceChecks.paused.length > 0,
+      undefined,
+      { timeout: 1500 },
+    );
+    await button(p, action).click();
+    const stopped = action === "Auflegen";
+    if (stopped) await expect(p.locator(".voiceBox")).toHaveCount(0);
+    else await expect(button(p, "Fortsetzen")).toBeVisible();
+    // Observe beyond the provisional timeout.
+    await p.waitForFunction(() => {
+      const d = (window as any).voiceChecks;
+      return performance.now() - d.started >= 1100;
+    });
+    expect(
+      await p.evaluate(() => (window as any).voiceChecks.playing[0].resumed),
+    ).toBe(0);
+    expect(await state(p)).toMatchObject({
+      active: stopped ? 0 : 1,
+      released: stopped ? 1 : 0,
+      audio: [{ paused: true, src: !stopped, level: 0 }],
+    });
+    if (!stopped) {
+      const time = (await state(p)).audio[0].time;
+      await button(p, "Fortsetzen").click();
+      await expect
+        .poll(async () => (await state(p)).audio[0].time)
+        .toBeGreaterThan(time + 0.1);
+      await button(p, "Auflegen").click();
+    }
+    expect((await trace(p)).calls).toHaveLength(base);
+  });

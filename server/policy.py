@@ -177,6 +177,15 @@ def allowed(c, p, obj, action="view", inherited=False):
             return True
         if not obj["meta"].get("personal"):
             return any(action in decode(g["actions"]) for g in grants(c, p, obj))
+    if obj["kind"] == "chat" and obj["meta"].get("team"):
+        # A former editor must not keep room privileges through ownership.
+        if inherited or not obj["project"] or p.scope is not None or "chat" not in p.rights:
+            return False
+        row = c.one("SELECT * FROM resources WHERE id=? AND kind='project'", obj["project"])
+        if not row or action == "share":
+            return False
+        project = unpack(row)
+        return allowed(c, p, project, "view", True) and allowed(c, p, project, action, True)
     if obj["project"]:
         if inherited:
             return False

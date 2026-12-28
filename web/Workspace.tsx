@@ -12,6 +12,7 @@ import {
   LogOut,
   Shield,
   UserRound,
+  Users,
   Pin,
   PinOff,
   Archive,
@@ -55,6 +56,7 @@ const Dialogs = lazy(() =>
 import "./workspace.css";
 const Admin = lazy(() => import("./Admin"));
 const Pages = lazy(() => import("./Pages"));
+const TeamChat = lazy(() => import("./TeamChat"));
 const Documents = lazy(() => import("./Documents"));
 export function itemOptions(
   h: ReturnType<typeof useHub>,
@@ -86,6 +88,7 @@ export function itemOptions(
       click: () => h.open("rename", { o }),
     },
     chat &&
+      !o.meta.team &&
       !!editable &&
       !!h.catalog.services.title && {
         label: t("Titel vorschlagen", "Suggest title"),
@@ -93,6 +96,7 @@ export function itemOptions(
         click: () => helper("title"),
       },
     chat &&
+      !o.meta.team &&
       !!h.catalog.services.summary &&
       !!(mine || o.actions?.includes("use")) && {
         label: t("Zusammenfassen", "Summarize"),
@@ -120,6 +124,7 @@ export function itemOptions(
         click: () => update({ exclude: !o.meta.exclude }),
       },
     (chat || o.kind === "file") &&
+      !o.meta.team &&
       mine && {
         label: t("Verschieben", "Move"),
         icon: ArrowRightLeft,
@@ -137,6 +142,7 @@ export function itemOptions(
       },
     },
     mine &&
+      !o.meta.team &&
       h.can("share") && {
         label: t("Teilen", "Share"),
         icon: Share2,
@@ -333,6 +339,9 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
                     >
                       <button onClick={() => h.select(o.id)} title={o.name}>
                         {o.meta.pinned && <Pin />}
+                        {o.meta.team && (
+                          <Users aria-label={t("Gruppenchat", "Group chat")} />
+                        )}
                         <span>{o.name}</span>
                       </button>
                       <Drop
@@ -453,6 +462,7 @@ export function Workspace({
     [dialog, showDialog] = useState<Obj>();
   const [cid, setCid] = useState<string | undefined>(last[0]),
     [leaf, branch] = useState<string | undefined>(last[1]),
+    [anchor, mark] = useState<{ id: string }>(),
     [pid, project] = useState<string>(),
     [count, limit] = useState(60);
   const [docs, files] = useState<Ref[]>([]),
@@ -560,6 +570,7 @@ export function Workspace({
     window.dispatchEvent(new Event("bob:hangup"));
     go("chat");
     branch(undefined);
+    mark(undefined);
     files([]);
     activate(undefined);
     setDocView(false);
@@ -577,7 +588,7 @@ export function Workspace({
     choose([]);
     window.dispatchEvent(new Event("bob:new"));
   }
-  function select(id: string, tip?: string) {
+  function select(id: string, tip?: string, target?: string) {
     if (id !== cid) {
       if (!mayClose()) return;
       reset();
@@ -586,6 +597,11 @@ export function Workspace({
     setCid(id);
     project(undefined);
     branch(tip);
+    mark(target ? { id: target } : undefined);
+    if (target) {
+      fullscreen(false);
+      setDocView(false);
+    }
     void invalidate("chats/" + id);
   }
   function show(file: Ref) {
@@ -648,6 +664,7 @@ export function Workspace({
     started: (id: string, tip: string) => {
       setCid(id);
       branch(tip);
+      mark(undefined);
       void invalidate("items", "chats/" + id);
     },
     chats: chats.data?.items || [],
@@ -656,6 +673,7 @@ export function Workspace({
     chat,
     cid,
     leaf,
+    anchor,
     select,
     fresh,
     branch,
@@ -778,6 +796,18 @@ export function Workspace({
                     {t("Neuer Chat", "New chat")}
                   </button>
                 </div>
+              ) : chat?.meta.team && chat.id === cid ? (
+                <Suspense fallback={<Busy />}>
+                  <TeamChat
+                    key={chat.id}
+                    room={chat}
+                    visible={
+                      page === "chat" &&
+                      !(mobile && drawer) &&
+                      !(pane && (full || (compact && docView)))
+                    }
+                  />
+                </Suspense>
               ) : (
                 <ChatView />
               )}

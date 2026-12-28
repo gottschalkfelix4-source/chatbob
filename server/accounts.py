@@ -235,11 +235,15 @@ def durable_group(c, obj, user):
 
 
 def eligible(c, obj, user):
+    # Only an explicitly shared room travels with its project. Ordinary project
+    # chats, personal continuations and snapshots still block the handoff.
+    room = obj["kind"] == "chat" and obj["meta"].get("team") is True and bool(obj["project"])
+    feature = TEAM["project"] if room else TEAM.get(obj["kind"])
     if (
-        obj["kind"] not in TEAM
+        not feature
         or obj["deleted"] is not None
         or obj["expires"] is not None
-        or TEAM[obj["kind"]] not in user.rights
+        or feature not in user.rights
         or obj["kind"] == "file"
         and "export" not in user.rights
     ):
@@ -248,6 +252,8 @@ def eligible(c, obj, user):
         return False
     if obj["project"]:
         parent = c.one("SELECT * FROM resources WHERE id=?", obj["project"])
+        if room and (not parent or parent["owner"] != obj["owner"]):
+            return False
         return bool(parent and durable_group(c, unpack(parent), user))
     return durable_group(c, obj, user)
 
@@ -405,8 +411,13 @@ def evidence(c, source, body):
             uid,
         )["n"]
         counts["otherVersions"] = c.one(
-            """SELECT count(*) n FROM versions v JOIN resources r ON r.id=v.object
-            WHERE v.author=? AND r.owner<>?""",
+            """SELECT
+            (SELECT count(*) FROM versions v JOIN resources r ON r.id=v.object
+             WHERE v.author=? AND r.owner<>?) +
+            (SELECT count(*) FROM team_notes n JOIN resources r ON r.id=n.project
+             WHERE n.author=? AND r.owner<>?) AS n""",
+            uid,
+            uid,
             uid,
             uid,
         )["n"]
@@ -451,7 +462,7 @@ def remove_account(c, source):
     c.run("DELETE FROM tickets WHERE email=?", source["email"])
     c.run("DELETE FROM grants WHERE audience='user' AND target=?", uid)
     c.run("DELETE FROM members WHERE owner=?", uid)
-    for table in ("task_outbox", "task_channels"):
+    for table in ("task_outbox", "task_channels", "task_event_sources"):
         if c.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", table):
             c.run(f"DELETE FROM {table} WHERE owner=?", uid)
     for table in (
@@ -481,6 +492,7 @@ def remove_account(c, source):
         {kind: value for kind, value in services.items() if value.get("connection") not in connections},
     )
     c.run("DELETE FROM resources WHERE owner=?", uid)
+    c.run("UPDATE team_notes SET author=NULL WHERE author=?", uid)
     # Other people's version authors and historical quota counters have non-null foreign keys.
     # This unreadable marker has no sign-in, verifiable address, MFA, SSO or privilege assignment.
     c.run(

@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from threading import Event, Lock, Thread
+from time import perf_counter
 
 SPEECH = "/v1/audio/speech"
 STT = "/v1/audio/transcriptions"
@@ -87,11 +88,11 @@ def cpu(path, mime, raw):
     ).stdout
 
 
-def sample(text):
+def sample(text, voice="de"):
     return cpu(
         SPEECH,
         "application/json",
-        json.dumps({"model": "espeak-ng", "voice": "de", "input": text, "speed": 0.95}).encode(),
+        json.dumps({"model": "espeak-ng", "voice": voice, "input": text, "speed": 0.95}).encode(),
     )
 
 
@@ -117,7 +118,10 @@ def answer(data, trace):
     if "2+3" in messages[-1]["content"]:
         text = "5"
     elif again and files:
-        text = "Das Blatt Planung nennt insgesamt 3300 Euro."
+        text = (
+            "Das Blatt Planung nennt insgesamt 3300 Euro für zwei Server, vier Speichermodule "
+            "und das Netzwerk mit allen im Blatt angegebenen Positionen."
+        )
     elif image and files:
         text = (
             "Zum Betrag von 2400 Euro auf dem Beleg kommen laut Tabelle 600 Euro für Speicher und "
@@ -170,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(self.server.subscription)
         if self.path == "/_checks/push":
             return self.send(self.server.push)
-        if self.path in {"/_checks/0.wav", "/_checks/1.wav"}:
+        if self.path in self.server.samples:
             return self.send(self.server.samples[self.path], "audio/wav")
         return self.send({}, code=404)
 
@@ -203,16 +207,25 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == CHAT:
                 mime, body = answer(json.loads(raw), trace)
             else:
+                started = perf_counter()
                 body = cpu(self.path, self.headers["Content-Type"], raw)
+                elapsed = 1000 * (perf_counter() - started)
                 if self.path == STT:
                     mime = "application/json"
-                    trace.append({"kind": "stt", "text": json.loads(body)["text"]})
+                    trace.append({"kind": "stt", "text": json.loads(body)["text"], "coldMs": elapsed})
                 else:
                     mime = "audio/wav"
                     with wave.open(BytesIO(body), "rb") as wav:
                         length = wav.getnframes() / wav.getframerate()
                         assert any(wav.readframes(wav.getnframes()))
-                    trace.append({"kind": "tts", "text": json.loads(raw)["input"], "duration": length})
+                    trace.append(
+                        {
+                            "kind": "tts",
+                            "text": json.loads(raw)["input"],
+                            "duration": length,
+                            "coldMs": elapsed,
+                        }
+                    )
         finally:
             with self.server.lock:
                 self.server.active -= 1
@@ -231,6 +244,21 @@ def checks_gateway():
             "/_checks/0.wav": sample("Wie hoch ist der Betrag?"),
             "/_checks/1.wav": sample("Wie hoch ist der Preis?"),
         }
+        if os.environ.get("VOICE_CHECKS_VARIETY") == "1":
+            prompts = (
+                ("Was steht in der Tabelle?", "de"),
+                ("Moment, welche Zahl ist richtig?", "de+f3"),
+                ("Wie hoch ist der Preis?", "de+m3"),
+                ("Wie hoch ist der Preis?", "de+f3"),
+                ("Stopp, einen Moment bitte.", "de"),
+                ("Eine Frage zur Summe.", "de+f3"),
+                ("Wie viel kostet das Netzwerk?", "de+m3"),
+                ("Ist die Rechnung vollständig?", "de"),
+                ("Wann wurde die Rechnung erstellt?", "de+f3"),
+                ("Halt, was kostet der Speicher?", "de+m3"),
+            )
+            for i, (text, voice) in enumerate(prompts, 2):
+                server.samples[f"/_checks/{i}.wav"] = sample(text, voice)
         server.push = []
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()

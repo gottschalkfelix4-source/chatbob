@@ -1,0 +1,138 @@
+.eventContent {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.eventContent p {
+  margin: 0;
+  font-size: 0.94rem;
+}
+.eventContent small {
+  display: block;
+  color: var(--muted);
+}
+.eventContent button {
+  max-width: 100%;
+}
+.eventFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem;
+  gap: 12px;
+}
+.eventToolbar .grow {
+  min-width: 160px;
+}
+.eventList {
+  border-top: 1px solid var(--line);
+}
+.eventContent .eventItem {
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 14px 6px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  white-space: normal;
+}
+.eventItem .grow {
+  min-width: 0;
+}
+.eventTitle > .grow {
+  font-size: 1.15rem;
+  min-width: 100px;
+}
+.eventState {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.eventState::before {
+  content: "";
+  display: inline-block;
+  background: currentColor;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  vertical-align: 2px;
+}
+.eventState[data-state="active"] {
+  color: var(--good);
+}
+.eventState[data-state="revoked"] {
+  color: var(--bad);
+}
+.eventPreview,
+.eventCredential {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.eventCredential {
+  border: 1px solid var(--edge);
+}
+.eventCredential .grow,
+.eventAddress,
+.eventSetup code,
+.eventSetup pre {
+  font: 0.84rem/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.eventAddress {
+  padding: 10px 12px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+.eventSetup summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 550;
+  padding: 4px 0;
+}
+.eventSetup p {
+  margin: 8px 0 12px;
+}
+.eventSetup pre {
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+.eventAdmin {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.eventTabs button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.eventLog {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.eventLog li {
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.eventLog li[aria-current] {
+  background: var(--tint);
+  padding-inline: 12px;
+  border-radius: 10px;
+}
+.eventLog span {
+  display: block;
+}
+@media (max-width: 520px) {
+  .dialog.eventDialog {
+    padding: 16px;
+  }
+  .eventFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .eventToolbar .primary {
+    width: 100%;
+  }
+  .eventContent button {
+    white-space: normal;
+  }
+}

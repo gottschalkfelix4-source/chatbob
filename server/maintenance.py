@@ -19,7 +19,19 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
-from .db import SCHEMA_VERSION, Conn, db, decode, digest, encode, folder, now
+from .db import (
+    SCHEMA_VERSION,
+    SUPPORTED_SCHEMAS,
+    Conn,
+    db,
+    decode,
+    digest,
+    encode,
+    folder,
+    install_schema,
+    now,
+    schema_problem,
+)
 
 DB = "chatbob.sqlite"
 VAULT = "vault.key"
@@ -143,12 +155,9 @@ def require_admin(c):
 
 def check_db(c, vault_key: bytes | None = None):
     schema = c.execute("PRAGMA user_version").fetchone()[0]
-    must(schema in (1, SCHEMA_VERSION), "Schema passt nicht zu dieser Programmversion.")
-    if schema >= 2:
-        must(
-            c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_flags'").fetchone(),
-            "Datenschutzstatus der Erinnerungen fehlt.",
-        )
+    must(schema in SUPPORTED_SCHEMAS, "Schema passt nicht zu dieser Programmversion.")
+    if problem := schema_problem(c, schema):
+        raise RecoveryError(problem)
     must(c.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite-Integritätsfehler.")
     must(not c.execute("PRAGMA foreign_key_check").fetchone(), "Fehlerhafte Datenverknüpfungen.")
     require_admin(c)
@@ -198,12 +207,18 @@ def retire_memories(c, condition: str, *args):
 
 def scrub(c):
     """A backup is never a way to resume sessions or pending external actions."""
+    from . import task_events
+
+    task_events.scrub(c)
     stamp = now()
     for table in ("sessions", "tickets", "approvals", "edits", "drafts"):
         c.execute(f"DELETE FROM {table}")
     # A restore never republishes a public capability, including one revoked after capture.
     if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='public_links'").fetchone():
         c.execute("DELETE FROM public_links")
+    # A restored version requires fresh review before returning to the directory.
+    if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='extension_releases'").fetchone():
+        c.execute("DELETE FROM extension_releases")
     # Derived indexes are rebuilt under the current identity and source permissions.
     if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_index'").fetchone():
         c.execute("DELETE FROM knowledge_index")
@@ -260,6 +275,11 @@ def snapshot(source: Path, output_db: Path, policy=False) -> int:
         set_value(copy, "snapshot.at", stamp)
         if policy:
             # Small independent recovery state. No file contents or chat transcripts.
+            for table in ("team_notes", "team_receipts"):
+                if copy.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)
+                ).fetchone():
+                    copy.execute(f"DELETE FROM {table}")
             copy.execute("DELETE FROM versions")
             copy.execute("DELETE FROM jobs")
             copy.execute("DELETE FROM audit")
@@ -346,6 +366,13 @@ def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
         c.execute(f"""
             INSERT INTO accounts (id,{fields}) SELECT id,{fields} FROM fresh.accounts
             WHERE id NOT IN (SELECT id FROM main.accounts)
+        """)
+        # Team notes keep their revision history. A later account erasure must also
+        # anonymize the historical revision, including when a tombstone still exists.
+        c.execute("""
+            UPDATE team_notes SET author=NULL WHERE author IS NOT NULL AND author NOT IN (
+                SELECT id FROM fresh.accounts WHERE email!='removed-' || id || '@removed.invalid'
+            )
         """)
         c.execute("DELETE FROM members")
         c.execute("DELETE FROM groups")
@@ -578,7 +605,7 @@ def _restore(path, passphrase, target, *, policy, vault, vault_passphrase, rehea
                 "Der Rechtestand verwendet ein älteres Schema als die Datensicherung.",
             )
             # Upgrade only the isolated copy, never the source or the authenticated archive.
-            c.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+            install_schema(c)
             must(c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION, "Migration fehlt.")
             stamp = setting(c, "snapshot.at")
             must(workspace_id == setting(c, "vault_check"), "Rechtestand gehört zu einer anderen Instanz.")
@@ -637,6 +664,10 @@ def drill(path: Path, passphrase: bytes, *, policy: Path, vault: Path, vault_pas
                 "media_jobs",
                 "knowledge_index",
                 "history_index",
+                "task_event_sources",
+                "task_event_history",
+                "task_event_log",
+                "extension_releases",
             ):
                 must(
                     not recovered.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone(),

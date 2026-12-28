@@ -17,6 +17,7 @@ from . import (
     assistants,
     auth,
     av,
+    browser_space,
     chat,
     code,
     csv_import,
@@ -34,8 +35,11 @@ from . import (
     research,
     services,
     task_delivery,
+    task_events,
+    team,
     tools,
     workspace,
+    workspace_search,
 )
 from .db import ROOT, cleanup, db, ident, migrate
 
@@ -48,6 +52,8 @@ async def housekeeping():
     while True:
         try:
             await asyncio.to_thread(personal.tick)
+            if n % 5 == 0:
+                browser_space.collect()
             if n % 60 == 0:
                 with db(True) as c:
                     cleanup(c)
@@ -65,6 +71,7 @@ async def lifespan(app):
     yield
     task.cancel()
     delivery.cancel()
+    browser_space.shutdown()
     await chat.shutdown()
     await media.shutdown()
     with suppress(asyncio.CancelledError):
@@ -146,11 +153,15 @@ for mod in (
     providers,
     chat,
     workspace,
+    workspace_search,
     documents,
     personal,
     services,
     ops,
+    task_events,
+    team,
     research,
+    browser_space,
     tools,
     exports,
     api,

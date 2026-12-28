@@ -1,0 +1,372 @@
+.teamChat,
+.teamMain {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.teamChat {
+  height: 100%;
+}
+.teamHead,
+.teamBy,
+.teamRespond,
+.teamTools,
+.teamRead,
+.teamPerson {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.teamHead {
+  flex-shrink: 0;
+  padding: 12px 20px;
+  min-height: 64px;
+  border-bottom: 1px solid var(--line);
+}
+.teamTitle {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+}
+.teamTitle strong {
+  max-width: 100%;
+  font-size: 17px;
+  font-weight: 620;
+}
+.teamTitle .quiet,
+.teamLocal {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.teamTitle .quiet {
+  min-height: 22px;
+  padding: 0;
+}
+.teamTitle svg,
+.teamLocal svg {
+  width: 14px;
+  height: 14px;
+}
+.teamHead > .quiet {
+  border-radius: 24px;
+  background: var(--soft);
+}
+.teamLayout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.teamSide {
+  width: 248px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  padding: 22px;
+}
+.teamSide > strong {
+  font-size: 14px;
+  font-weight: 580;
+}
+.teamSide > .teamRoster {
+  padding: 22px 0;
+}
+.teamSide > button {
+  width: 100%;
+  border-radius: 20px;
+  font-size: 14px;
+}
+.teamRoster {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+}
+.teamPerson .entryName {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.teamPerson strong {
+  font-size: 14px;
+  display: block;
+  font-weight: 570;
+}
+.teamPerson small {
+  display: block;
+  font-size: 12px;
+}
+.teamInitial {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.teamInitial.robot {
+  background: var(--tint);
+  color: var(--accent);
+}
+.teamInitial i {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--bg);
+  background: var(--good);
+  border-radius: 50%;
+}
+.teamMain {
+  flex: 1;
+  position: relative;
+}
+.teamFeed {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  padding: 20px 10px 24px;
+}
+.teamIntro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+  margin: auto;
+  padding: 42px 12px;
+  max-width: 420px;
+  min-height: 90%;
+}
+.teamIntro > svg {
+  width: 36px;
+  height: 36px;
+  stroke-width: 1.55;
+}
+.teamIntro h2 {
+  font-size: 24px;
+  font-weight: 570;
+  overflow-wrap: anywhere;
+}
+.teamIntro p {
+  max-width: 100%;
+  font-size: 15px;
+  color: var(--muted);
+}
+.teamPost {
+  max-width: 760px;
+  margin: 0 auto 8px;
+  padding: 10px;
+  display: flex;
+  gap: 13px;
+  border-radius: 14px;
+  scroll-margin-block: 25px;
+}
+.teamPost:focus {
+  outline: none;
+}
+.teamPost.marked {
+  background: var(--tint);
+}
+.teamBody {
+  min-width: 0;
+  flex: 1;
+}
+.teamBy {
+  min-height: 34px;
+  gap: 8px;
+  font-size: 14px;
+}
+.teamBy strong {
+  font-weight: 600;
+}
+.teamBy time {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.teamBy button {
+  margin-left: auto;
+}
+.teamHuman,
+.teamNoteText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.58;
+}
+.teamQuote,
+.teamRespond {
+  padding: 5px 10px;
+  background: var(--soft);
+  color: var(--muted);
+  border: 0;
+  border-left: 3px solid var(--edge);
+  border-radius: 2px 6px 6px 2px;
+  margin: 4px 0;
+  font-size: 13px;
+  max-width: 100%;
+}
+.teamLatest {
+  position: absolute;
+  bottom: 190px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 25px;
+  box-shadow: 0 2px 10px #0001;
+}
+.teamComposer,
+.teamRead {
+  width: min(calc(100% - 48px), 760px);
+  margin-inline: auto;
+}
+.teamComposer form {
+  border: 1px solid var(--edge);
+  border-radius: 24px;
+  background: var(--composer);
+  padding: 10px 12px 9px;
+  box-shadow: 0 3px 14px #0000000a;
+}
+.teamComposer form:focus-within {
+  border-color: var(--muted);
+}
+.teamComposer .issue {
+  margin-bottom: 8px;
+}
+.teamComposer textarea {
+  display: block;
+  border: 0;
+  background: transparent;
+  min-height: 54px;
+  resize: vertical;
+  max-height: 28dvh;
+  padding: 4px 7px;
+  width: 100%;
+  font: inherit;
+}
+.teamComposer textarea:focus {
+  box-shadow: none;
+  outline: none;
+}
+.teamComposer .primary {
+  background: var(--primary);
+  color: var(--inverse);
+  border-radius: 50%;
+  margin-left: auto;
+}
+.teamTools button.quiet {
+  font-size: 14px;
+  border-radius: 18px;
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+.teamTools button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.teamTools select {
+  max-width: min(360px, calc(100% - 150px));
+  font-size: 13px;
+  border: 0;
+  background-color: var(--soft);
+  border-radius: 20px;
+}
+.teamTools small {
+  min-width: 0;
+  font-size: 12px;
+}
+.teamHint {
+  display: block;
+  padding: 10px 18px max(14px, env(safe-area-inset-bottom));
+  text-align: center;
+  font-size: 12px;
+}
+.teamRead {
+  justify-content: center;
+  padding: 12px;
+  border-radius: 16px;
+  font-size: 14px;
+  background: var(--soft);
+}
+.teamNote textarea {
+  width: 100%;
+  resize: vertical;
+}
+.teamNoteText {
+  min-height: 60px;
+  overflow: auto;
+  max-height: 40dvh;
+  border-radius: 10px;
+  background: var(--soft);
+  padding: 12px;
+}
+.teamNote .row {
+  flex-wrap: wrap;
+}
+@container (max-width:900px) {
+  .teamSide {
+    display: none;
+  }
+}
+@container (max-width:600px) {
+  .teamHead {
+    padding: 9px 10px;
+    gap: 6px;
+  }
+  .teamHead > .quiet {
+    padding: 7px;
+    min-width: 36px;
+  }
+  .teamHead > .quiet span,
+  .teamLocal {
+    display: none;
+  }
+  .teamTitle strong {
+    font-size: 15px;
+  }
+  .teamFeed {
+    padding: 8px 4px 15px;
+    scrollbar-gutter: auto;
+  }
+  .teamPost {
+    padding: 8px;
+    gap: 9px;
+  }
+  .teamBy {
+    gap: 5px;
+  }
+  .teamBy strong {
+    font-size: 13px;
+  }
+  .teamBy time {
+    font-size: 11px;
+  }
+  .teamPost .teamInitial {
+    width: 29px;
+    height: 29px;
+  }
+  .teamComposer,
+  .teamRead {
+    width: calc(100% - 18px);
+  }
+  .teamHint {
+    font-size: 11px;
+    padding-top: 7px;
+  }
+  .teamTools {
+    gap: 6px;
+  }
+  .teamTools select {
+    max-width: calc(100% - 126px);
+  }
+}

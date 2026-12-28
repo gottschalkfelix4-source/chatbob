@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import team
 from .auth import User
 from .context import parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
@@ -28,6 +29,8 @@ class Send(BaseModel):
     chat: str | None = None
     parent: str | None = None
     regenerate: str | None = None
+    teamRevision: int | None = Field(default=None, ge=0, le=2**53 - 1, strict=True)
+    teamReply: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     project: str | None = None
     temporary: bool = False
     local: bool = False
@@ -37,6 +40,7 @@ class Send(BaseModel):
     continueFiles: bool = True
     vision: bool = False
     assistant: str | None = None
+    assistantRelease: str | None = None
     collection: str | None = None
     exclude: list[str] = []
     noPersonal: bool = False
@@ -71,6 +75,7 @@ def planning(c, p, body):
         422,
     )
     chat = require(c, p, body.chat, "chat", "edit") if body.chat else None
+    team_selection = team.prepare(c, p, chat, body)
     if body.regenerate:
         check(chat, "Zweig auswählen", 422)
         old = c.one(
@@ -86,6 +91,7 @@ def planning(c, p, body):
         body.continueFiles = False
         check(not body.edit or len(body.models) == 1, "Änderung einzeln ausführen", 422)
     ctx = pick_context(c, p, body, chat)
+    team.bind(ctx, team_selection)
     items = []
     outputs = []
     need_consent = False
@@ -105,6 +111,11 @@ def planning(c, p, body):
     candidates = []
     for mid in body.models:
         m, co = get_model(c, p, mid, ctx["local"])
+        if team_selection is not None:
+            check(
+                not m["meta"].get("personal") and not co["meta"].get("personal"),
+                "Im Gruppenchat ein freigegebenes Modell verwenden",
+            )
         cfg = m["meta"]
         if body.vision:
             check(
@@ -432,7 +443,8 @@ async def send(body: Send, p: User):
                 from .api import authorize
 
                 authorize(c, p, existing[0]["chat"])
-            require(c, p, existing[0]["chat"], "chat", "edit")
+            previous = require(c, p, existing[0]["chat"], "chat", "edit")
+            team.validate_replay(c, p, body, previous, existing[0]["parent"])
             return {
                 "chat": existing[0]["chat"],
                 "question": existing[0]["parent"],
@@ -470,8 +482,11 @@ async def send(body: Send, p: User):
                 "mode": body.mode,
                 "edit": body.edit,
                 **notice(c, p, ctx, body, cid),
+                **ctx.get("teamPost", {}),
             },
         )
+        if ctx.get("teamPost"):
+            team.record(c, p, body, question)
         for m, co, counts, dest in outputs:
             # check again after every insertion in the same transaction, including comparisons
             reserve(c, p, {k: counts[k] for k in ("messages", "input", "output", "cost")}, m, co)
@@ -646,9 +661,14 @@ async def events(mid: str, request: Request, p: User, after: int = -1, delta: bo
             try:
                 with db() as c:
                     person = current(c, p.session)
-                    msg = c.one("SELECT * FROM messages WHERE id=? AND owner=?", mid, p.id)
+                    msg = c.one("SELECT * FROM messages WHERE id=?", mid)
                     check(msg, "Nachricht fehlt", 404)
-                    require(c, person, msg["chat"], "chat")
+                    chat = require(c, person, msg["chat"], "chat")
+                    check(
+                        msg["owner"] == person.id or (msg["role"] == "assistant" and team.is_room(chat)),
+                        "Nachricht fehlt",
+                        404,
+                    )
                     if person.scope is not None:
                         from .api import authorize
 

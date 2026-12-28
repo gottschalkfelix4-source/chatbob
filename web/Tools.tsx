@@ -605,7 +605,7 @@ function Connection({ tool, close }: { tool: Obj; close: () => void }) {
     </Modal>
   );
 }
-function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
+export function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
   const h = useHub(),
     [args, set] = useState("{}"),
     [pending, view] = useState<Obj>(),
@@ -623,6 +623,7 @@ function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
   const body = () => ({
     ...context,
     args: parse(args),
+    release: tool.releaseId,
     rev: tool.rev,
     connectionRev: tool.connectionRev,
   });

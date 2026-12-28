@@ -79,7 +79,7 @@ const Voice = lazy(() => import("./Voice"));
 const Realtime = lazy(() => import("./Realtime"));
 
 const active = (m: Msg) => ["waiting", "running"].includes(m.state);
-function Streaming({ m }: { m: Msg }) {
+export function Streaming({ m }: { m: Msg }) {
   useEffect(() => {
     const key = "chats/" + m.chat;
     return watchMessage(
@@ -497,9 +497,35 @@ export function ChatView() {
       );
   }, [h.cid, empty]);
   useEffect(() => {
+    if (h.anchor) return;
     near(true);
     if (!h.mobile) input.current?.focus();
   }, [h.cid, h.page]);
+  useLayoutEffect(() => {
+    if (!h.anchor || h.chat?.id !== h.cid || h.page !== "chat") return;
+    const target = document.getElementById("msg-" + h.anchor.id);
+    if (!target || !scroller.current?.contains(target)) return;
+    near(false);
+    // Let the modal return focus before moving it to the matched message.
+    const frame = requestAnimationFrame(() => {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({
+        block:
+          target.offsetHeight > (scroller.current?.clientHeight || 0)
+            ? "start"
+            : "center",
+      });
+      if (!reduceMotion())
+        target.animate(
+          [
+            { backgroundColor: "var(--tint)" },
+            { backgroundColor: "transparent" },
+          ],
+          { duration: 1450, easing: "ease-out" },
+        );
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [h.cid, h.chat?.id, h.anchor, h.page]);
   useEffect(() => {
     if (next && !working && ready && !sendGuard.current) {
       queue(false);
@@ -674,6 +700,7 @@ export function ChatView() {
       continueFiles: !opts.skip && editing === undefined && continueFiles,
       exclude: opts.exclude,
       assistant: h.assistant?.id,
+      assistantRelease: h.assistant?.releaseId,
       collection: h.collection?.id,
       questions: opts.research || [],
       search: opts.search || {},

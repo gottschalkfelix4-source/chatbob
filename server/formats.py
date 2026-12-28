@@ -144,6 +144,10 @@ def pdf_result(text, title="Chatbob"):
 
 
 def create(ext, title="", text="", example=False):
+    if ext == "board":
+        from .board import new_board
+
+        return new_board(text)
     if ext == "xlsx":
         return new_book(example)
     if ext == "docx":
@@ -160,6 +164,14 @@ def create(ext, title="", text="", example=False):
 
 
 def _view(raw, ext, opts):
+    if ext == "board":
+        from .board import render_board
+
+        return render_board(raw)
+    if ext in ("obj", "stl"):
+        from .mesh import render_mesh
+
+        return render_mesh(raw, ext)
     if ext == "xlsx":
         return render_book(raw)
     if ext == "docx":
@@ -209,7 +221,7 @@ def render(raw, ext, opts=None):
     try:
         obj = _view(raw, ext, opts or {})
         obj["warnings"] = list(dict.fromkeys([*warnings, *obj["warnings"]]))
-        obj["readonly"] = any("Leseansicht" in s for s in warnings)
+        obj["readonly"] = bool(obj.get("readonly")) or any("Leseansicht" in s for s in warnings)
         check(sum(len(a["text"]) for a in obj["anchors"]) <= 6000000, "Zu viel Text im Dokument", 413)
         return obj
     except HTTPException:
@@ -221,6 +233,10 @@ def render(raw, ext, opts=None):
 
 
 def change(raw, ext, opts, ops):
+    if ext == "board":
+        from .board import edit_board
+
+        return edit_board(raw, ops)
     if ext == "xlsx":
         return edit_book(raw, ops)
     if ext == "docx":

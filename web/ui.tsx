@@ -116,12 +116,14 @@ export function Modal({
   children,
   size = "",
   description,
+  restoreFocus,
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
   size?: string;
   description?: string;
+  restoreFocus?: () => boolean;
 }) {
   const focus = useRef(document.activeElement);
   return (
@@ -137,6 +139,10 @@ export function Modal({
           className={"dialog " + size}
           aria-describedby={description ? "modal-desc" : undefined}
           onCloseAutoFocus={(e) => {
+            if (restoreFocus && !restoreFocus()) {
+              e.preventDefault();
+              return;
+            }
             const el = focus.current;
             if (el instanceof HTMLElement && el.isConnected) {
               e.preventDefault();

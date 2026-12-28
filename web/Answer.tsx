@@ -1,4 +1,5 @@
 import { memo, lazy, Suspense } from "react";
+import Playback from "./Playback";
 import {
   Check,
   Copy,
@@ -361,16 +362,7 @@ export function Answer({
         m={m}
         resume={act && own && !revealing ? resume : undefined}
       />
-      {meta.heard !== undefined && (
-        <small>
-          {t(
-            "Wiedergabe unterbrochen · ca. " +
-              meta.heard +
-              " Zeichen abgespielt",
-            "Playback interrupted · about " + meta.heard + " characters played",
-          )}
-        </small>
-      )}
+      {meta.heard !== undefined && <Playback m={m} />}
       {!meta.error && m.state !== "done" && !busy && (
         <small>{readableState(m.state)}</small>
       )}

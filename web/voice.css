@@ -118,6 +118,14 @@
   margin-inline-end: 5px;
   color: var(--voice);
 }
+.playbackNotes strong {
+  display: block;
+  margin-top: 8px;
+}
+.playbackNotes p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .voiceBox.focusVoice {
   max-height: 70dvh;
   border: 0;

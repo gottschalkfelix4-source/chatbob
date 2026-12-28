@@ -1,0 +1,137 @@
+.dialog.workspaceSearch {
+  width: min(736px, calc(100vw - 24px));
+  border-radius: 20px;
+}
+.searchBody {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.searchLine,
+.searchPages {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.searchLine .find {
+  flex: 1;
+  min-width: 0;
+  border-radius: 14px;
+}
+.searchLine .find input[type="search"] {
+  height: 42px;
+  min-width: 0;
+}
+.searchLine .find:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.searchLine .find input[type="search"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.searchLine .searchToggle {
+  min-height: 42px;
+  border-radius: 14px;
+}
+.searchToggle[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--hover);
+}
+.searchBody .tabs {
+  gap: 14px;
+  padding-inline: 3px;
+  scrollbar-width: thin;
+}
+.searchBody .tabs button {
+  font-size: 13px;
+}
+.searchResults {
+  height: clamp(160px, 48dvh, 500px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 7px;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+.searchResult {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 14px;
+  border: none;
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-weight: normal;
+  text-align: left;
+  background: transparent;
+  white-space: normal;
+}
+.searchResult svg {
+  color: var(--icon);
+  margin-top: 3px;
+  flex: none;
+}
+.searchResult > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.searchTitle,
+.searchResult small {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.searchTitle {
+  font-size: 15px;
+  font-weight: 570;
+}
+.searchText {
+  line-height: 1.45;
+  font-size: 14px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.searchResult small,
+.searchPages {
+  font-size: 12px;
+  color: var(--muted);
+}
+.searchResult mark {
+  color: inherit;
+  font-weight: 650;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 3px;
+}
+.searchPages {
+  justify-content: flex-end;
+}
+.workspaceSearch:has(.searchToggle[aria-expanded="true"]) .searchResults {
+  height: clamp(155px, 32dvh, 330px);
+}
+@media (max-width: 540px) {
+  .dialog.workspaceSearch {
+    padding: 14px;
+  }
+  .searchResult {
+    gap: 9px;
+    padding: 10px 6px;
+  }
+  .searchLine {
+    gap: 7px;
+  }
+  .searchLine .searchToggle {
+    padding-inline: 9px;
+  }
+  .searchLine .find {
+    padding-inline: 6px;
+  }
+  .searchLine .find input[type="search"] {
+    font-size: 16px;
+  }
+}

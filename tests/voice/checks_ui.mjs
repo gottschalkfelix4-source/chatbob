@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 const worker = ["tests/voice/checks_worker.js", "public/task-worker.js"]
   .map((path) => readFileSync(path, "utf8"))
   .join("\n");
+const meter = readFileSync("tests/voice/checks-meter.js", "utf8");
 const vite = await createServer({
   configFile: false,
   envDir: false,
@@ -15,6 +16,13 @@ const vite = await createServer({
     {
       name: "fake-notification-device",
       configureServer(server) {
+        server.middlewares.use("/checks-meter.js", (_req, res) => {
+          res.writeHead(200, {
+            "Content-Type": "application/javascript",
+            "Cache-Control": "no-store",
+          });
+          res.end(meter);
+        });
         server.middlewares.use("/task-worker.js", (_req, res) => {
           res.writeHead(200, {
             "Content-Type": "application/javascript",

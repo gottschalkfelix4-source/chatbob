@@ -7,10 +7,7 @@ import {
   Shield,
   Plus,
   FileText,
-  Folder,
   Search,
-  MessageSquare,
-  CalendarCheck,
   Upload,
   Camera,
   Monitor,
@@ -21,7 +18,6 @@ import {
   ImagePlus,
   FilePlus2,
   ArrowRight,
-  ChevronRight,
   UserRound,
   Users,
   Trash2,
@@ -85,6 +81,7 @@ import { MemoryModal, TaskModal } from "./Personal";
 import { ResearchDialog, SourcesDialog } from "./Research";
 import { Rich, copy } from "./Answer";
 const Analysis = lazy(() => import("./Analysis"));
+const SearchDialog = lazy(() => import("./WorkspaceSearch"));
 
 function ModelDialog() {
   const h = useHub(),
@@ -264,164 +261,6 @@ function ModelDialog() {
     </Modal>
   );
 }
-function SearchDialog() {
-  const h = useHub(),
-    [q, set] = useState(""),
-    [term, query] = useState(""),
-    [kind, show] = useState(""),
-    [filters, filter] = useState<Obj>({});
-  useEffect(() => {
-    const timer = setTimeout(() => query(q), 180);
-    return () => clearTimeout(timer);
-  }, [q]);
-  const { data, error } = useData<Obj[]>(
-    "search?" + new URLSearchParams({ q: term, kind, ...filters }).toString(),
-  );
-  const tabs = {
-    "": t("Alles", "All"),
-    chat: "Chats",
-    file: t("Dateien", "Files"),
-    project: t("Projekte", "Projects"),
-    task: t("Aufgaben", "Tasks"),
-    assistant: t("Assistenten", "Assistants"),
-    snapshot: t("Freigaben", "Shared"),
-  };
-  function jump(r: Obj) {
-    if (r.kind === "chat" || r.kind === "snapshot") {
-      h.select(r.id, r.anchor || undefined);
-      if (r.anchor)
-        setTimeout(
-          () =>
-            document
-              .getElementById("msg-" + r.anchor)
-              ?.scrollIntoView({ block: "center" }),
-          300,
-        );
-    }
-    if (r.kind === "file") h.show(r as Ref);
-    if (r.kind === "project") h.fresh(r.id);
-    if (r.kind === "task") h.go("tasks");
-    if (["assistant", "template", "collection"].includes(r.kind))
-      h.go("explore");
-    h.close();
-  }
-  return (
-    <Modal
-      title={t("Arbeitsbereich durchsuchen", "Search workspace")}
-      close={h.close}
-      size="medium"
-    >
-      <div className="stack tight">
-        <Find
-          value={q}
-          onChange={set}
-          autoFocus
-          placeholder={t(
-            "Chats, Dateien und Projekte …",
-            "Chats, files and projects…",
-          )}
-        />
-        <Tabs tabs={tabs} value={kind} change={show} />
-        <details className="expand">
-          <summary>Filter</summary>
-          <div className="cols">
-            <Field label={t("Projekt", "Project")}>
-              <select
-                value={filters.project || ""}
-                onChange={(e) =>
-                  filter({ ...filters, project: e.target.value })
-                }
-              >
-                <option value="">–</option>
-                {h.projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t("Modell", "Model")}>
-              <select
-                value={filters.model || ""}
-                onChange={(e) => filter({ ...filters, model: e.target.value })}
-              >
-                <option value="">–</option>
-                {h.catalog.models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t("Ab", "From")}>
-              <input
-                type="date"
-                onChange={(e) =>
-                  filter({ ...filters, after: e.target.valueAsNumber || 0 })
-                }
-              />
-            </Field>
-            <Field label={t("Bis", "To")}>
-              <input
-                type="date"
-                onChange={(e) =>
-                  filter({
-                    ...filters,
-                    before: e.target.valueAsNumber + 86399999 || 9999999999999,
-                  })
-                }
-              />
-            </Field>
-            <CheckBox
-              label={t("Archiv", "Archive")}
-              value={filters.archive}
-              onChange={(v) => filter({ ...filters, archive: v })}
-            />
-            <CheckBox
-              label={t("Mit mir geteilt", "Shared with me")}
-              value={filters.shared}
-              onChange={(v) => filter({ ...filters, shared: v })}
-            />
-          </div>
-        </details>
-        {error ? (
-          <Issue error={error} />
-        ) : !data ? (
-          <Busy />
-        ) : (
-          <div className="choiceList">
-            {data.length ? (
-              data.map((r) => (
-                <div key={r.id} className="entry">
-                  <button className="grow" onClick={() => jump(r)}>
-                    {r.kind === "chat" ? (
-                      <MessageSquare />
-                    ) : r.kind === "project" ? (
-                      <Folder />
-                    ) : r.kind === "task" ? (
-                      <CalendarCheck />
-                    ) : (
-                      <FileText />
-                    )}
-                    <div className="entryName">
-                      <b>{r.name}</b>
-                      <small>
-                        {r.snippet === r.name ? date(r.updated) : r.snippet}
-                      </small>
-                    </div>
-                    <ChevronRight />
-                  </button>
-                </div>
-              ))
-            ) : (
-              <Empty icon={Search} title={t("Keine Treffer", "No matches")} />
-            )}
-          </div>
-        )}
-      </div>
-    </Modal>
-  );
-}
 function Attach({ d }: { d: Obj }) {
   const h = useHub(),
     [q, set] = useState("");
@@ -540,10 +379,20 @@ function Attach({ d }: { d: Obj }) {
 function NewFile({ d }: { d: Obj }) {
   const h = useHub(),
     [format, choose] = useState(d.lang || "docx"),
-    [name, type] = useState(d.name || ""),
+    [name, type] = useState(d.title || ""),
     [example, set] = useState(false),
     [content, write] = useState(d.src || "");
-  const base = ["docx", "xlsx", "pptx", "pdf", "csv", "tsv", "md", "txt"];
+  const base = [
+    "docx",
+    "xlsx",
+    "pptx",
+    "pdf",
+    "csv",
+    "tsv",
+    "md",
+    "txt",
+    "board",
+  ];
   return (
     <Modal title={t("Dokument erstellen", "Create document")} close={h.close}>
       <form
@@ -563,7 +412,8 @@ function NewFile({ d }: { d: Obj }) {
             });
             await invalidate("items");
             h.show(r);
-            h.attach(r);
+            if (format !== "board") h.attach(r);
+            else h.close();
             h.setDocView(true);
           });
         }}
@@ -578,7 +428,7 @@ function NewFile({ d }: { d: Obj }) {
           >
             {[...new Set([...base, format])].map((x) => (
               <option value={x} key={x}>
-                {x.toUpperCase()}
+                {x === "board" ? "Whiteboard" : x.toUpperCase()}
               </option>
             ))}
           </select>
@@ -592,7 +442,15 @@ function NewFile({ d }: { d: Obj }) {
             onChange={(e) => type(e.target.value)}
           />
         </Field>
-        {format === "xlsx" ? (
+        {format === "board" ? (
+          <Field label={t("Erster Text (optional)", "First label (optional)")}>
+            <input
+              maxLength={54}
+              value={content}
+              onChange={(e) => write(e.target.value)}
+            />
+          </Field>
+        ) : format === "xlsx" ? (
           <CheckBox
             label={t(
               "Beispiel „Kosten.xlsx“ mit Formeln und Diagramm",
@@ -638,6 +496,7 @@ function Permissions({ d }: { d: Obj }) {
     [agreed, agree] = useState(false);
   const r = recipients.data?.find((x) => x.id === dest),
     v = impact.data;
+  useEffect(() => agree(false), [v?.version]);
   const project = h.projects.find((x) => x.id === dest);
   const titles: Obj = {
     share: t("Teilen", "Share"),
@@ -664,15 +523,23 @@ function Permissions({ d }: { d: Obj }) {
             ? ["view", "use", "download"]
             : role === "use"
               ? ["view", "use"]
-              : ["view"];
-      await post("items/" + o.id + "/share", {
-        target: dest,
-        audience: r?.audience,
-        impact: v.version,
-        actions,
-        leaf,
-        expires: expires ? new Date(expires).getTime() : null,
-      });
+              : role === "comment" && o.kind === "project"
+                ? ["view", "comment"]
+                : ["view"];
+      try {
+        await post("items/" + o.id + "/share", {
+          target: dest,
+          audience: r?.audience,
+          impact: v.version,
+          actions,
+          leaf,
+          expires: expires ? new Date(expires).getTime() : null,
+        });
+      } catch (error) {
+        agree(false);
+        await impact.refetch();
+        throw error;
+      }
       good(
         snap
           ? t(
@@ -718,6 +585,14 @@ function Permissions({ d }: { d: Obj }) {
               )}
               {snap && o.owner === h.user.id && leaf && (
                 <Links key={o.id + leaf} chat={o.id} leaf={leaf} />
+              )}
+              {o.kind === "project" && (
+                <p>
+                  {t(
+                    "Alle mit Projektzugriff können die Gruppenchats und frühere Fassungen der Projektnotiz lesen. Zum Ansprechen der KI und zum Ändern der Notiz ist das Recht „Bearbeiten“ nötig.",
+                    "Everyone with project access can read group chats and earlier versions of the project note. Editor access is required to ask the AI and change the note.",
+                  )}
+                </p>
               )}
               {v.shares.map((s: Obj) => (
                 <div className="entry" key={s.target}>
@@ -768,6 +643,11 @@ function Permissions({ d }: { d: Obj }) {
                     }}
                   >
                     <option value="view">{t("Ansehen", "View")}</option>
+                    {o.kind === "project" && (
+                      <option value="comment">
+                        {t("Im Gruppenchat schreiben", "Post in group chats")}
+                      </option>
+                    )}
                     <option value="use">{t("Verwenden", "Use")}</option>
                     <option value="download">
                       {t("Herunterladen", "Download")}
@@ -1087,6 +967,10 @@ function Misc({ d }: { d: Obj }) {
 const TemplateForm = lazy(() =>
   import("./Assistants").then((m) => ({ default: m.UseTemplate })),
 );
+const AssistantUse = lazy(() =>
+  import("./Assistants").then((m) => ({ default: m.UseAssistant })),
+);
+const SearchCollection = lazy(() => import("./Knowledge"));
 function Template({ o }: { o: Item }) {
   return <TemplateForm o={o} />;
 }
@@ -1259,6 +1143,13 @@ export function Dialogs() {
   if (["assistant", "project", "collection", "template"].includes(n))
     return <EditResource d={d} />;
   if (n === "templateUse") return <Template o={d.o} />;
+  if (n === "assistantUse") return <AssistantUse o={d.o} close={h.close} />;
+  if (n === "collectionUse")
+    return (
+      <Modal title={d.o.name} close={h.close} size="medium">
+        <SearchCollection o={d.o} />
+      </Modal>
+    );
   if (n === "versions") return <VersionList o={d.o} />;
   if (n === "references") return <References type={d.type} />;
   if (n === "notifications") return <Notifications />;
