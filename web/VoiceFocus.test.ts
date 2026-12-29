@@ -84,6 +84,7 @@ it("distinguishes partial captions, escaped user text, and local-only mode", () 
       Context.Provider,
       { value },
       createElement(VoiceFocus, {
+        orb: createElement("span", { className: "voiceOrb" }),
         mode: "talk",
         state: "listen",
         input: "partial",
@@ -102,6 +103,7 @@ it("distinguishes partial captions, escaped user text, and local-only mode", () 
     ),
   );
   expect(html).toContain("vorläufig");
+  expect(html).toContain("voiceOrb");
   expect(html).toContain("Nur lokal");
   expect(html).toContain("&lt;img&gt;");
   expect(html).not.toContain("<img");

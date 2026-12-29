@@ -429,10 +429,27 @@ export function Memory({
       </div>
       <Field
         label={t("Neue Erinnerungen", "New memories")}
-        hint={t(
-          "Ausschalten lässt vorhandene Einträge gespeichert. In temporären Chats und Projekten bleiben sie ungenutzt.",
-          "Turning memory off keeps existing entries. Temporary chats and projects exclude them.",
-        )}
+        hint={
+          mode === "off"
+            ? t(
+                "Aus stoppt das Speichern und Verwenden. Deine bisherigen Einträge bleiben erhalten.",
+                "Off stops saving and using memories. Your existing entries are kept.",
+              )
+            : mode === "explicit"
+              ? t(
+                  "Mit „Merk dir …“ oder „Eintrag“ öffnest du den Speicher-Dialog.",
+                  "Use “Remember …” or “Memory” to open the save dialog.",
+                )
+              : mode === "ask"
+                ? t(
+                    "Du prüfst jeden Vorschlag im Chat und entscheidest, was gespeichert wird.",
+                    "Review each suggestion in chat and decide what to save.",
+                  )
+                : t(
+                    "Chatbob merkt sich klare Vorlieben und zeigt dir den gespeicherten Satz im Chat. Mit „Rückgängig“ entfernst du ihn sofort.",
+                    "Chatbob saves clear preferences and shows the saved sentence in chat. Choose “Undo” to remove it immediately.",
+                  )
+        }
       >
         <select
           value={mode}
@@ -456,8 +473,8 @@ export function Memory({
       {["ask", "auto"].includes(mode) && (
         <small>
           {t(
-            "Nur eindeutige Sätze zur Sprache, Länge oder Währung im privaten Chat. Bei Widersprüchen entscheidet immer der Benutzer.",
-            "Only clear, standalone preferences for language, length or currency in private chats. Conflicts always require confirmation.",
+            "Nur eindeutige Sätze im privaten Chat, etwa zu Sprache, Antwortstil, Format, Währung, Einheiten oder genutzter Technik. Bei Widersprüchen fragt Chatbob nach.",
+            "Only clear statements in private chats, such as preferences for language, style, format, currency, units or technology. Chatbob asks before replacing conflicting preferences.",
           )}
         </small>
       )}
@@ -470,6 +487,14 @@ export function Memory({
         value={mode !== "off" && prefs.useMemory !== false}
         onChange={(v) => settings({ useMemory: v })}
       />
+      {mode !== "off" && (
+        <small>
+          {t(
+            "Dieser Schalter bestimmt, ob vorhandene Einträge Antworten beeinflussen. Automatisch gespeicherte Vorlieben werden passend zur Frage ausgewählt. Neue Erinnerungen kannst du unabhängig davon speichern. Temporäre Chats und Projekte bleiben ausgenommen.",
+            "This controls whether existing entries inform replies. Automatic preferences are selected based on the question. You can still save new memories separately. Temporary chats and projects are excluded.",
+          )}
+        </small>
+      )}
       <CheckBox
         label={t(
           "In früheren privaten Chats suchen",
@@ -514,6 +539,8 @@ export function Memory({
           <option value="language">{t("Sprache", "Language")}</option>
           <option value="currency">{t("Währung", "Currency")}</option>
           <option value="format">{t("Format", "Format")}</option>
+          <option value="units">{t("Einheiten", "Units")}</option>
+          <option value="technology">{t("Technik", "Technology")}</option>
         </select>
         <button
           onClick={() => saveText(JSON.stringify(data, null, 2), "memory.json")}

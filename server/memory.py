@@ -80,7 +80,7 @@ def keywords(text):
     return set(re.findall(r"\w{4,}", normalized(text))) - STOP
 
 
-def preference_key(text):
+def _legacy_key(text):
     """Recognise only clear, stand-alone statements, never words inside other topics."""
     if len(text) > 800:
         return None
@@ -111,6 +111,8 @@ _SUBJECTS = {
     "language": r"(?:antwort)?sprache|language",
     "style": r"(?:antwort)?stil|antwortlänge|style",
     "format": r"(?:datums|zahlen|ausgabe)format|date format",
+    "units": r"einheiten|masseinheiten|units",
+    "technology": r"technik|technologie|software|technology",
 }
 _VALUES = {
     "currency": {
@@ -121,16 +123,254 @@ _VALUES = {
     "language": {
         "de": (r"deutsch|german", "Bitte antworte auf Deutsch."),
         "en": (r"englisch|english", "Bitte antworte auf Englisch."),
+        "fr": (r"französisch|french", "Bitte antworte auf Französisch."),
+        "es": (r"spanisch|spanish", "Bitte antworte auf Spanisch."),
+        "it": (r"italienisch|italian", "Bitte antworte auf Italienisch."),
     },
     "style": {
-        "short": (r"kurz(?:e|en)?|knapp(?:e|en)?|short|concise", "Ich bevorzuge kurze Antworten."),
+        "short": (
+            r"kurz(?:e|en)?|knapp(?:e|en)?|short|concise|brief|succinct",
+            "Ich bevorzuge kurze Antworten.",
+        ),
         "long": (
-            r"ausführlich(?:e|en)?|detailliert(?:e|en)?|detailed",
+            r"ausführlich(?:e|en)?|detailliert(?:e|en)?|lang(?:e|en)?|long|detailed",
             "Ich bevorzuge ausführliche Antworten.",
         ),
         "structured": (r"strukturiert(?:e|en)?|structured", "Ich bevorzuge strukturierte Antworten."),
     },
+    "format": {
+        "date.de": (r"tt\.mm\.jjjj|dd\.mm\.yyyy", "Datumsformat: TT.MM.JJJJ"),
+        "date.iso": (r"jjjj-mm-tt|yyyy-mm-dd|iso 8601", "Datumsformat: JJJJ-MM-TT"),
+        "date.us": (r"mm/dd/yyyy|mm/tt/jjjj", "Datumsformat: MM/DD/YYYY"),
+        "clock.24": (
+            r"(?:das )?24[ -](?:stunden|hour)[ -](?:format|clock)",
+            "Ich bevorzuge das 24-Stunden-Format.",
+        ),
+        "clock.12": (
+            r"(?:das )?12[ -](?:stunden|hour)[ -](?:format|clock)",
+            "Ich bevorzuge das 12-Stunden-Format.",
+        ),
+        "decimal.comma": (r"(?:das )?dezimal(?:komma)|decimal commas?", "Ich bevorzuge das Dezimalkomma."),
+        "decimal.point": (r"(?:den )?dezimalpunkt|decimal points?", "Ich bevorzuge den Dezimalpunkt."),
+        "layout.bullets": (
+            r"stichpunkte[n]?|aufzählungen|bullet points?|bulleted lists",
+            "Ich bevorzuge Stichpunkte.",
+        ),
+        "layout.table": (r"tabellen|tabellenform|tables|tables? format", "Ich bevorzuge Tabellen."),
+        "layout.steps": (
+            r"schritt[ -]für[ -]schritt[ -]anleitungen|step[ -]by[ -]step instructions",
+            "Ich bevorzuge Schritt-für-Schritt-Anleitungen.",
+        ),
+    },
+    "units": {
+        "system.metric": (
+            r"metrische (?:mass)?einheiten|(?:das )?metrische system|metric units|the metric system",
+            "Ich bevorzuge metrische Einheiten.",
+        ),
+        "system.imperial": (
+            r"imperiale (?:mass)?einheiten|(?:das )?imperiale system|imperial units|the imperial system",
+            "Ich bevorzuge imperiale Einheiten.",
+        ),
+        "temp.c": (r"(?:grad |degrees? |°)?celsius|°c", "Ich bevorzuge Temperaturen in Grad Celsius."),
+        "temp.f": (
+            r"(?:grad |degrees? |°)?fahrenheit|°f",
+            "Ich bevorzuge Temperaturen in Grad Fahrenheit.",
+        ),
+        "distance.km": (r"kilometer[s]?|km|kilometres", "Ich bevorzuge Entfernungen in Kilometern."),
+        "distance.mi": (r"meilen|miles", "Ich bevorzuge Entfernungen in Meilen."),
+    },
 }
+
+
+_TECH = {
+    name.casefold(): name
+    for name in (
+        "Docker",
+        "Docker Compose",
+        "Unraid",
+        "Home Assistant",
+        "Proxmox",
+        "Raspberry Pi",
+        "Linux",
+        "Ubuntu",
+        "Debian",
+        "Windows",
+        "Windows 10",
+        "Windows 11",
+        "macOS",
+        "Android",
+        "iOS",
+        "iPhone",
+        "Python",
+        "JavaScript",
+        "TypeScript",
+        "Rust",
+        "Java",
+        "PowerShell",
+        "VS Code",
+        "Git",
+        "Kubernetes",
+        "Excel",
+        "Word",
+        "PowerPoint",
+        "LibreOffice",
+        "3D-Druck",
+        "Smart Home",
+        "Selfhosting",
+        "Nextcloud",
+        "Jellyfin",
+        "Plex",
+        "Synology",
+        "NAS",
+    )
+}
+_TECH.update({"visual studio code": "VS Code", "3d printing": "3D-Druck", "self-hosting": "Selfhosting"})
+
+# Reject unsuitable turns as a whole, before inspecting any individual clause.
+# Even when a surrounding sentence is unrecognised, only fixed vocabulary or
+# a complete legacy preference can become the stored value.
+_UNSUITABLE = re.compile(
+    r"""["“”‘’„‚«»‹›<>{}\[\]\x60@#\\]|(?:^|\s)'|'(?:$|\s)|https?:|www\.|(?:^|\n)\s*[-+*] """
+    r"|\b(?:vergiss|forget|merk\w* dir|remember|wiedergib|wiederhole|repeat|nicht|nie|kein\w*|ohne|heute|diesmal|derzeit|vorübergehend|gerade|jetzt mal|einmal\w*|ausnahmsweise|"
+    r"nur|aber|statt\w*|eigentlich|früher|manchmal|vielleicht|wenn|falls|würde|könnte|angenommen|"
+    r"(?:für|bei|in) diese\w* (?:aufgabe|frage|antwort|fall|sitzung|gespräch|runde|anfrage)|"
+    r"(?:for|in) this (?:task|request|answer|question|response|conversation|session)|"
+    r"(?:eine?n? |an? )?(?:excel|powerpoint|word)(?:[ -]\w+)? (?:erstellen|generieren|machen)|"
+    r"(?:erstelle|erzeuge|mach|generiere|create|generate) (?:mir |me )?(?:eine?n? |an? )?(?:excel|powerpoint|word)\w*|"
+    r"not|never|no|don['’]t|doesn['’]t|only|except|but|instead|sometimes|today|currently|temporarily|"
+    r"for now|this time|this once|used to|rather than|if|unless|imagine|suppose|perhaps|maybe|"
+    r"freund\w*|kolleg\w*|kunde\w*|mutter|vater|bruder|schwester|sohn|tochter|partner\w*|chef\w*|leitung|"
+    r"friend\w*|colleague\w*|customer\w*|parent\w*|coworker\w*|brother|sister|mother|father|husband|wife|child\w*|"
+    r"sagte\w*|sagt|schreibt|schrieb|said|says|wrote|saying|beispiel\w*|zitat\w*|zitiere|quote\w*|example\w*|"
+    r"übersetz\w*|translate\w*|translation|prompt\w*|anweisung\w*|instructions for|rollenspiel|roleplay|"
+    r"ignorier\w*|ignore|pretend|projekt\w*|project\w*|chat\w*|\w*datei\w*|files?|anhang|attachment\w*|"
+    r"dokument\w*|documents?|arbeitsmappe\w*|workbook\w*|pdf|xlsx|docx|pptx|csv|"
+    r"gesund\w*|krank\w*|diagnos\w*|allerg\w*|medizin\w*|medikament\w*|health\w*|disease\w*|medical|"
+    r"religio\w*|polit\w*|sexual\w*|gehalt|salary|konto\w*|iban|bank\w*|kredit\w*|credit|steuer\w*|"
+    r"geburt\w*|birthday|adress\w*|address\w*|telefon\w*|phone|passphrase|pin|secrets?|kennwort|private key)\b"
+)
+
+
+def _choice(value):
+    """Canonical constants only. Never interpolate an unmatched user value."""
+    for category in ("language", "currency", "style", "units", "format"):
+        if match := _literal(category, value):
+            return match
+    return None
+
+
+def _clause(value):
+    q = normalized(value)
+    if key := _legacy_key(q):
+        return key, _VALUES[key[0]][key[1]][1]
+    q = re.sub(r"^(?:bitte |please |übrigens[, ]+|by the way[, ]+|also )", "", q)
+    q = re.sub(
+        r"\b(?:grundsätzlich|generell|dauerhaft|normalerweise|standardmässig|künftig|zukünftig|immer|ab sofort|in zukunft|ab jetzt|always|usually|generally|by default|from now on|in future) ",
+        "",
+        q,
+    )
+    q = re.sub(r"^(?:bevorzuge ich|mag ich|möchte ich) ", "ich bevorzuge ", q)
+    q = re.sub(r"^ich (?:möchte|will),? dass du (.+) antwortest$", r"antworte \1", q)
+    q = re.sub(r"^i prefer my (answers|responses|replies) ", r"i prefer \1 ", q)
+    q = re.sub(r"^(?:am liebsten )?(?:nutze|verwende|benutze) ich ", "ich nutze ", q)
+    q = re.sub(r"^(?:am liebsten )?(?:hätte|mag|bevorzuge) ich ", "ich bevorzuge ", q)
+    q = re.sub(
+        r"^(?:ich (?:mag|bevorzuge|möchte|hätte|finde)|i (?:prefer|like|love|want)) (?:sehr |besonders |am liebsten |gerne? |lieber |really )?",
+        "prefer ",
+        q,
+    )
+    q = re.sub(r" (?:am liebsten|lieber|bevorzugt|gut|erhalten|sehen)$", "", q)
+    q = re.sub(
+        r"^(?:ich (?:nutze|benutze|verwende|arbeite mit|arbeite unter)|i (?:use|work with|work on|work in)) (?:regelmässig |häufig |täglich |meistens |vorwiegend |hauptsächlich |gern |gerne )?",
+        "use ",
+        q,
+    )
+    q = re.sub(r"^i (?:regularly|often|primarily|mainly) use ", "use ", q)
+    q = re.sub(
+        r"^(?:ich interessiere mich (?:besonders |sehr )?für|i am (?:particularly )?interested in) ",
+        "interest ",
+        q,
+    )
+    if m := re.fullmatch(r"(interest|use) (.+)", q):
+        if name := _TECH.get(m[2]):
+            prefix = "Ich nutze " if m[1] == "use" else "Ich interessiere mich für "
+            return ("technology", m[1] + "." + name.casefold()), prefix + name + "."
+        if m[1] == "interest":
+            return None
+    if m := re.fullmatch(r"(?:prefer|use|verwende|nutze|benutze) (.+)", q):
+        item = re.sub(
+            r"^(?:(?:antworten|replies|responses|answers) (?:auf|in|als)|(?:beträge|preise|kosten|temperaturen|entfernungen|prices|amounts|temperatures|distances) in|(?:das |die |the )?(?:datumsformat|date format|sprache|antwortsprache)) ",
+            "",
+            m[1],
+        )
+        item = re.sub(
+            r" (?:responses|replies|answers|antworten|als antwortsprache|as my language|as my currency)$",
+            "",
+            item,
+        )
+        item = re.sub(
+            r"^(?:kurze|knappe)(?:, | und )(?:klare|knappe|präzise|prägnante|bündige|direkte)$",
+            "kurz",
+            item,
+        )
+        item = re.sub(
+            r"^(?:short|brief|concise)(?:, | and )(?:clear|concise|precise|direct)$", "short", item
+        )
+        item = item.replace("kilometern", "kilometer")
+        if item in ("prägnante", "prägnant", "kompakte", "kompakt"):
+            item = "kurz"
+        # A bare language name after "use" is ambiguous.
+        if not q.startswith("prefer ") and item == m[1] and _literal("language", item):
+            return None
+        return _choice(item)
+    if m := re.fullmatch(
+        r"(?:antworte|schreibe|antworten bitte|reply|respond|answer) (?:mir |bitte )?(?:auf |in |mit |als )?(.+?)(?: bitte| please)?",
+        q,
+    ):
+        return _choice(m[1])
+    if m := re.fullmatch(
+        r"(?:zeige|gib|show|display) (?:mir |me )?(?:preise|kosten|beträge|prices|amounts|temperaturen|temperatures) in (.+?)(?: an)?",
+        q,
+    ):
+        return _choice(m[1])
+    if m := re.fullmatch(r"(?:meine? |my )(?:bevorzugte[rs]? |preferred )?(.+?) (?:ist|is) (.+)", q):
+        return _literal(_subject(m[1]), m[2])
+    return None
+
+
+def preference_key(text):
+    if len(text) > 800:
+        return None
+    result = _clause(text)
+    return result[0] if result else None
+
+
+def capture(text):
+    """Recognise one positive first-party preference in a bounded new user turn."""
+    if not text or len(text) > 1600:
+        return None
+    raw = unicodedata.normalize("NFKC", text).strip()
+    if SECRET.search(raw) or _UNSUITABLE.search(raw.casefold()) or re.search(r":\s*[\r\n]", raw):
+        return None
+    if key := _legacy_key(raw):
+        return key, raw
+    parts = re.split(
+        r"(?:[.!?;]\s+|\n+|,\s+(?=(?:wie|was|kannst du|erklär\w*|how|what|can you|please|ich |i )\b))",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    found = {}
+    for part in parts:
+        if len(part) > 230 or part.endswith("?"):
+            continue
+        if not re.search(
+            r"(?i)\b(?:ich|mein\w*|i|my|immer|always|künftig|generell|zukünftig|in zukunft|by default|ab jetzt|ab sofort|grundsätzlich|normalerweise|standardmäßig|from now on)\b",
+            part,
+        ):
+            continue
+        if match := _clause(part):
+            found[match[0]] = match[1]
+    return next(iter(found.items())) if len(found) == 1 else None
 
 
 def _subject(text):
@@ -380,8 +620,73 @@ def conflicts(c, owner, text, omit=None):
         r
         for r in entries(c, owner)
         if r["id"] != omit
-        and (equivalent(text, r["text"]) or (kind != GENERIC and topic(r["text"]) == kind))
+        and (
+            equivalent(text, r["text"]) or (kind != GENERIC and _same_subject(_key(text), kind, r["text"]))
+        )
     ]
+
+
+def _family(key):
+    category, value = key
+    if category in ("format", "units"):
+        return value.split(".", 1)[0]
+    if category == "technology":
+        if value in (
+            "use.windows",
+            "use.windows 10",
+            "use.windows 11",
+            "use.linux",
+            "use.ubuntu",
+            "use.debian",
+            "use.macos",
+        ):
+            return "desktop"
+        return value
+    return ""
+
+
+def _same_subject(key, category, other):
+    if category != topic(other):
+        return False
+    existing = _key(other)
+    return not key or not existing or _family(key) == _family(existing)
+
+
+_RELEVANCE = {
+    "currency": r"\b(?:\w*preis\w*|kosten\w*|geld\w*|betrag\w*|beträg\w*|angebot\w*|kauf\w*|kaufen|budget\w*|währung\w*|rechnung\w*|ausgaben|teuer|günstig\w*|rabatt\w*|umsatz\w*|vergleich\w*|eur|usd|chf|euro\w*|dollar\w*|prices?|pricing|costs?|how much|buy\w*|money|currenc\w*|invoice\w*|expenses?)\b|[€$]",
+    "units": r"\b(?:\w*einheiten|\w*temperatur\w*|grad|heiss|warm|kalt|wetter\w*|entfernung\w*|strecke\w*|distanz\w*|gewicht\w*|länge\w*|breit\w*|masse|messen|geschwindigkeit\w*|hoehe|höhe\w*|volumen\w*|umrech\w*|wieviel|wie (?:viel|weit|gross|lang|schwer|hoch)|convert\w*|weight|size|length|distance|speed|temperatures?|weather|units?|how (?:far|long|tall|heavy|hot)|km|kg|miles?|met\w*|celsius|fahrenheit)\b",
+    "date": r"\b(?:\w*datum\w*|daten|termine?|zeit\w*|kalender\w*|wann|wochen\w*|tage?|monat\w*|dates?|when|schedule\w*|calendar|days?|week\w*|month\w*)\b",
+    "clock": r"\b(?:\w*zeit\w*|uhr\w*|termine?|stunden?|wann|time\w*|hours?|schedule\w*|when)\b",
+    "decimal": r"\b(?:zahl\w*|dezimal\w*|betrag\w*|beträg\w*|preise?|kosten\w*|rechn\w*|berechn\w*|values?|numbers?|decimal\w*|prices?|costs?)\b|\d[.,]\d",
+    "technology": r"\b(?:install\w*|update\w*|aktualisier\w*|einrichten|konfig\w*|configure|setup|deploy\w*|server\w*|container\w*|betriebssystem\w*|software|apps?|backup\w*|hosting|selfhost\w*|system\w*|programme?|programmi\w*|code|skript\w*|scripts?|terminal|befehle?|commands?|computer|rechner|laptop|pc)\b",
+}
+
+
+def _relevant(row, query):
+    if not row["automatic"]:
+        return True
+    key = _key(row["text"])
+    if not key:
+        return False
+    category, value = key
+    if category == "technology":
+        tool = value.split(".", 1)[1]
+        if re.search(r"\b" + re.escape(tool.split(" ")[0]) + r"\b", query):
+            return True
+        if tool in ("home assistant", "smart home"):
+            return bool(
+                re.search(r"\b(?:heimautomatisierung|smart home|hausautomation|zigbee|mqtt)\b", query)
+            )
+        if tool in ("python", "java", "rust", "typescript", "javascript", "powershell"):
+            return bool(
+                re.search(
+                    r"\b(?:programmier\w*|coding|code|skript\w*|scripts?|quelltext|algorithm\w*)\b", query
+                )
+            )
+        if value.startswith("interest."):
+            return False
+    test = _RELEVANCE.get(_family(key) if category == "format" else category)
+    return not test or bool(re.search(test, query))
 
 
 def enabled(p):
@@ -487,16 +792,20 @@ def eligible(c, p, body, local):
         return {}
     seen = set()
     result = {}
-    current = preference_key(body.text)
+    current = capture(body.text)
     for row in sorted(entries(c, p.id), key=lambda r: (r["automatic"], -r["updated"])):
         category = topic(row["text"])
-        key = (category, normalized(row["text"]) if category == GENERIC else "")
+        identity = _key(row["text"])
+        key = (
+            category,
+            normalized(row["text"]) if category == GENERIC else _family(identity) if identity else "",
+        )
         if key in seen:
             continue
         seen.add(key)
         if row["paused"] or row["id"] in body.exclude or (row["local"] and not local):
             continue
-        if current and category == current[0] and not equivalent(row["text"], body.text):
+        if current and _same_subject(current[0], current[0][0], row["text"]) and current[0] != identity:
             continue
         result[row["id"]] = row
     return result
@@ -517,11 +826,14 @@ def personalize(c, p, body, chat, local, sys, refs, visible, used_sources, recor
         return
     if enabled(p):
         words = keywords(body.text[:6000])
-        immediate = preference_key(body.text)
+        immediate = capture(body.text)
+        query = normalized(body.text[:6000])
         candidates = []
         for row in records.values():
             category = topic(row["text"])
-            if immediate and category == immediate[0]:
+            if immediate and _same_subject(immediate[0], immediate[0][0], row["text"]):
+                continue
+            if not _relevant(row, query):
                 continue
             relevance = len(words & keywords(row["text"]))
             if not relevance and category == GENERIC:

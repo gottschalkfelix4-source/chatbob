@@ -198,10 +198,12 @@ async function login(p: Page, name: string) {
   await expect(message(p)).toBeVisible();
   await expect(p.locator(".modelChoose")).toContainText("Werkstatt");
 }
-async function start(p: Page) {
+async function start(p: Page, layout: "focus" | "compact" = "focus") {
   await button(p, "Sprachchat").click();
   await expect(status(p)).toHaveText("Höre zu");
-  await expect(p.getByRole("dialog")).toHaveCount(0);
+  if (layout === "focus")
+    await expect(p.locator(".voiceDialog .focusVoice")).toBeVisible();
+  else await expect(p.getByRole("dialog")).toHaveCount(0);
 }
 async function phrase(p: Page, n = 0, cycle = 0, seconds?: number) {
   const source = await p.request.get(checks + n + ".wav");
@@ -302,7 +304,7 @@ test("T03 + T15 · XLSX und Beleg per OCR, echte lokale Sprachkette, Unterbrechu
   await expect(p.getByRole("dialog")).toHaveCount(0);
   await attachment(p, "Kosten.xlsx").click();
   await expect(p.locator('[data-cell="D5"]')).toContainText("3.300");
-  await start(p);
+  await start(p, "compact");
   await phrase(p);
   await speaking(p);
   await expect(p.locator(".reply .prose")).toContainText("2400 Euro");
@@ -661,7 +663,7 @@ test("T06 · A → B → A mit Entwürfen, Chat, Vorschau, Aufzeichnung, aktiver
   await attachment(p, "Kosten.xlsx").click();
   const preview = (await opened).url();
   await expect(p.locator('[data-cell="D5"]')).toContainText("3.300");
-  await start(p);
+  await start(p, "compact");
   await phrase(p);
   await speaking(p);
   expect((await state(p)).active).toBe(1);
@@ -891,11 +893,11 @@ test("§09 · Teiltranskript, korrigiertes Diktat und lokale Sprachbefehle ohne 
   await upload(p, "Kosten.xlsx");
   await button(p, "Datei schließen").click();
   await expect(p.locator('[data-cell="D5"]')).toHaveCount(0);
-  await start(p);
+  await start(p, "compact");
   await phrase(p);
   await expect(p.locator('[data-cell="D5"]')).toContainText("3.300");
   expect((await state(p)).active).toBe(0);
-  await start(p);
+  await start(p, "compact");
   await message(p).fill("Eigene Notiz");
   await phrase(p);
   await expect(p.getByLabel("Dateiname", { exact: true })).toHaveValue(

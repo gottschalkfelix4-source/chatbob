@@ -11,7 +11,11 @@
 
 ### Fokusansicht im klassischen Sprachchat
 
-Über das Symbol zum Vergrößern bleiben Mikrofon, Lautsprecher, Unterbrechen und Auflegen erreichbar. Die **Untertitel** zeigen den erkannten Satz oder den aktuellen Antwortabschnitt. Bei aktivierten Teilaufnahmen tragen Zwischenstände den Hinweis „vorläufig“. Erst das endgültige Ergebnis gelangt als Frage in den Chat.
+Der Sprachchat öffnet direkt die große Kugel. Bei geöffneten Dokumenten oder Anhängen startet er kompakt. Mit den Pfeilen wechselst du zwischen beiden Ansichten, ohne das Gespräch zu unterbrechen. Das Kreuz verkleinert die Ansicht. Zum Beenden drückst du auf den roten Hörer.
+
+Die Kugel reagiert auf den Mikrofonpegel und auf den aktuellen Abschnitt der Sprachausgabe. Die Bewegung entsteht im Browser. Für die Visualisierung wird kein zusätzlicher Ton übertragen oder gespeichert. Wenn sich der Pegel nicht auslesen lässt, bleibt die Bewegung an den Gesprächszustand gekoppelt. Die Systemeinstellung „Bewegung reduzieren“ hält die Kugel an.
+
+Die **Untertitel** zeigen den erkannten Satz oder den aktuellen Antwortabschnitt. Bei aktivierten Teilaufnahmen tragen Zwischenstände den Hinweis „vorläufig“. Erst das endgültige Ergebnis gelangt als Frage in den Chat.
 
 **Verlauf** zeigt bis zu 30 eigene Frage-Antwort-Paare des aktuellen Sprachgesprächs im aktiven Chat-Zweig. Tippe auf einen Beitrag, um zur entsprechenden Nachricht im Chat zu springen. Beim Zurückscrollen hält die Liste deine Leseposition. „Zum neuesten Beitrag“ setzt das Mitlesen fort. Bei unterbrochenen Antworten lässt sich die ungefähre Wiedergabegrenze aufklappen. Nach dem Auflegen beginnt die nächste Sprachsitzung mit leerer Liste. Die regulären Nachrichten unterliegen weiterhin den Aufbewahrungsregeln des Chats. Die Fokusansicht legt keine zusätzliche Transkriptdatei an.
 
@@ -71,6 +75,8 @@ Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien un
 * Minutenkontingente berücksichtigen die tatsächliche Mikrofonlaufzeit pro Aufruf und Schätzungen für Sprachausgabe. Ist ein Minutenlimit aktiv, müssen auch hochgeladene Audiodateien als prüfbares PCM-WAV vorliegen. Ein hartes Kostenlimit blockiert Anfragen mit unbekanntem Preis.
 
 ## Prüfprotokoll
+
+Für 0.6.1 prüfen die Chromium-Tests zusätzlich das Öffnen, Verkleinern und Wiederherstellen der Kugel, die Änderung der gerenderten Bildpunkte und den Wechsel zu reduzierter Bewegung während des Gesprächs. Ein weiterer Test aktiviert die [persönliche Automatik](MEMORY-CHECKS.md), lässt eine Vorliebe aus einer simulierten Spracherkennung übernehmen und entfernt sie wieder. Für die automatisierten Abläufe wird kein echtes Mikrofon benötigt.
 
 Für 0.6.0 liefen alle 18 Prüfungen der klassischen Sprachsteuerung in Chromium mit simuliertem Mikrofon. Der Test für die geänderte Auswahl blockierte den Modellaufruf. Die Prüfungen für Aufgabe und Gedächtnis öffneten den passenden Dialog und pausierten die Aufnahme. Im Fokusmodus blieben die Aktionen auf 340 × 670 und 667 × 375 Pixeln erreichbar. Der Verlauf der ersten Sitzung fehlte wie vorgesehen nach erneutem Start. Reproduzierbar mit `npx playwright test --config tests/voice/playwright.config.ts` bei installiertem Chromium und ohne `CHATBOB_LOCAL_VOICE_TEST`.
 

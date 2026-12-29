@@ -1,14 +1,14 @@
 import {test,expect,type Page} from '@playwright/test'
 import {shot} from '../media/session'
-import {real,button,status,question,details,setup,start,burst,realPhrase} from './session'
+import {real,button,status,question,details,setup,start,minimize,burst,realPhrase} from './session'
 
 test('T16 · denied, unreachable, and a subsequent typed reply',async({page:p})=>{
  await setup(p)
  await p.evaluate(()=>{(window as any).voiceTest.deny=true})
  await button(p,'Sprachchat').click()
- await expect(p.getByRole('dialog')).toHaveCount(0)
  await expect.poll(async()=>(await details(p)).asked).toBe(1)
  await expect(p.locator('.voiceBox')).toContainText('Website-Einstellungen')
+ await expect(p.getByRole('dialog')).toHaveCount(0)
  await expect(status(p)).toHaveText('Verbindung verloren')
  await p.evaluate(()=>{(window as any).voiceTest.deny=false})
  await p.route('**/api/voice/stt',r=>r.fulfill({status:503,json:{detail:'Sprachdienst nicht erreichbar'}}))
@@ -27,6 +27,7 @@ test('Permission pending at hangup, no auto-resume, no audio after navigation',a
  await p.evaluate(()=>{(window as any).voiceTest.delay=true})
  await button(p,'Sprachchat').click()
  await expect.poll(async()=> (await details(p)).tracks.length).toBe(1)
+ await expect(p.locator('.voiceOrb[data-state="connect"]:visible').last()).toBeVisible()
  await button(p,'Auflegen').click()
  await p.evaluate(()=>{const d=(window as any).voiceTest;d.delay=false;d.release()})
  await expect.poll(async()=> (await details(p)).tracks).toEqual(['ended'])
@@ -40,6 +41,7 @@ test('Permission pending at hangup, no auto-resume, no audio after navigation',a
  await expect(p.locator('.voiceBox')).toHaveCount(0)
  expect((await details(p)).tracks).toEqual(['ended','ended','ended'])
  await start(p)
+ await minimize(p)
  await button(p,'Aufgaben').first().click()
  expect((await details(p)).active).toBe(0)
 })
@@ -77,7 +79,7 @@ test('T15 · interruption keeps branch and workbook, with desktop and mobile con
  await p.getByText('Beispiel „Kosten.xlsx“',{exact:false}).click()
  await button(p,'Erstellen und öffnen').click()
  await expect(p.locator('[data-cell="D5"]')).toContainText('3.300')
- await start(p)
+ await start(p,'Sprachchat','compact')
  if(real)await realPhrase(p,'Wie hoch sind die Kosten?')
  else await burst(p)
  await expect(status(p)).toHaveText('Spreche')
@@ -106,7 +108,7 @@ test('T15 · interruption keeps branch and workbook, with desktop and mobile con
 
 test('Mobile speech bar keeps all controls inside viewport',async({page:p})=>{
  await p.setViewportSize({width:360,height:800})
- await setup(p);await start(p)
+ await setup(p);await start(p);await minimize(p)
  if(real)await realPhrase(p,'Was brauche ich für meine Planung?')
  else await burst(p)
  await expect(status(p)).toHaveText('Spreche')

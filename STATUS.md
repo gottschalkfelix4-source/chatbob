@@ -1,5 +1,11 @@
 # Chatbob · Arbeitsstand
 
+## 0.6.1
+
+- Der klassische Sprachchat öffnet die Fokusansicht direkt. Die Kugel reagiert auf die Aufnahme und die Wiedergabe. Bei Dateioperationen bleiben die Arbeitsfläche und die Freigabe sichtbar.
+- Die persönliche Automatik erkennt zusätzlich Vorlieben in längeren Nachrichten und abgeschickten Sprachbeiträgen. Sie nutzt feste deutsche und englische Sprachmuster. Eine Korrektur im Konfliktfall verlangt weiterhin eine Bestätigung.
+- Das Update ändert keine Kontoeinstellungen. Die Aktivierung erfolgt pro Konto. Bestehende Gespräche werden nicht nachträglich ausgewertet.
+
 ## 0.6.0
 
 - **Sprache und Dokumente (§ 09).** Im klassischen Sprachchat zeigt die Fokusansicht Untertitel, Sitzungsverlauf und Kontext. Eine Frage oder Antwort führt zum passenden Beitrag im Chat. „Erhöhe die markierte Zelle um zehn Prozent“ erzeugt einen prüfbaren Vorschlag. Bei einem Wechsel der Markierung während der Erkennung wird die Eingabe verworfen. [Sprachchat](docs/VOICE.md)

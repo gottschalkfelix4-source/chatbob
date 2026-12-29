@@ -1,16 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUpRight,
-  AudioLines,
-  Captions,
-  History,
-  Info,
-  Mic,
-  MicOff,
-  Pause,
-  Volume2,
-} from "lucide-react";
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { ArrowDown, ArrowUpRight, Captions, History, Info } from "lucide-react";
 import { type Msg, type Obj, type Ref, t } from "./api";
 import { lineage, useHub } from "./state";
 import { readableSpeech } from "./audioGate";
@@ -21,6 +16,7 @@ import Playback from "./Playback";
 // every time. No transcript cache or separate clipboard/history storage.
 export type VoiceTurn = { id: string; heard?: number };
 type Props = {
+  orb: ReactNode;
   mode: string;
   state: string;
   active?: string;
@@ -172,6 +168,7 @@ export default function VoiceFocus(p: Props) {
   const [view, setView] = useState<"live" | "history" | "context">("live");
   const [hold, stay] = useState(false);
   const area = useRef<HTMLDivElement>(null);
+  const caption = useRef<HTMLParagraphElement>(null);
   const model = h.catalog.models.find((m) => m.id === h.model);
   const messages = h.chat?.messages || [];
   const path = lineage(
@@ -190,24 +187,15 @@ export default function VoiceFocus(p: Props) {
   };
   useLayoutEffect(() => {
     if (!hold && view === "history") follow();
-    if (live && area.current) {
-      if (p.state === "speak") area.current.scrollTop = 0;
-      else follow();
+    if (live && caption.current) {
+      caption.current.scrollTop =
+        p.state === "speak" ? 0 : caption.current.scrollHeight;
     }
   }, [p.caption, p.state, view, progress, turns.length, hold]);
   const select = (x: typeof view) => {
     stay(false);
     setView(x);
   };
-  const Icon = p.paused
-    ? Pause
-    : p.state === "speak"
-      ? Volume2
-      : p.muted
-        ? MicOff
-        : p.input === "recording"
-          ? Mic
-          : AudioLines;
   const placeholder =
     p.state === "connect"
       ? t("Verbindung wird hergestellt …", "Connecting…")
@@ -281,13 +269,12 @@ export default function VoiceFocus(p: Props) {
         >
           {live ? (
             <div className="focusStage">
-              <div className="focusPulse" aria-hidden="true">
-                <Icon />
-              </div>
+              {p.orb}
               <div className="focusWho">{label}</div>
               <p
                 dir="auto"
                 className="voiceCaption"
+                ref={caption}
                 aria-live="polite"
                 aria-atomic="true"
               >

@@ -30,22 +30,33 @@
   flex-wrap: wrap;
 }
 .voiceOrb {
-  display: inline-grid;
-  place-items: center;
+  display: block;
   flex: none;
   width: 34px;
-  height: 34px;
-  color: #fff;
+  aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle at 28% 12%, #9ee3ff, #308ffc 52%, #134fbe);
-  box-shadow: 0 0 0 calc(var(--volume, 0) * 5px) var(--voice-bg);
 }
-.voiceOrb svg {
-  width: 19px;
-  height: 19px;
+.voiceOrb canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(
+    circle at 30% 14%,
+    #fff,
+    #81dcff 46%,
+    #185ed8 85%
+  );
+  border-radius: 50%;
 }
-.voiceBox:is([data-voice-state="mute"], [data-voice-state="pause"]) .voiceOrb {
-  filter: grayscale(1);
+.voiceOrb:is([data-state="paused"], [data-state="lost"], [data-state="muted"]) {
+  filter: grayscale(0.85);
+}
+.voiceOrb:is(
+  [data-state="process"],
+  [data-state="approval"],
+  [data-state="connect"]
+) {
+  filter: hue-rotate(27deg);
 }
 .voiceBox .voiceButtons {
   gap: 4px;
@@ -299,7 +310,6 @@
 .focusStage,
 .focusInterrupted,
 .focusLatest,
-.focusPulse,
 .focusTurn button {
   display: flex;
   align-items: center;
@@ -340,6 +350,7 @@
   flex: none;
 }
 .focusBody {
+  container-type: size;
   min-height: 0;
   flex: 1;
   position: relative;
@@ -366,32 +377,13 @@
   justify-content: center;
   gap: 12px;
 }
-.focusPulse {
-  flex: none;
-  justify-content: center;
-  color: white;
-  width: clamp(68px, 13dvh, 117px);
-  aspect-ratio: 1;
-  background: radial-gradient(
-    circle at 30% 14%,
-    #bbeaff,
-    #479efc 47%,
-    #0855be 85%
-  );
-  box-shadow:
-    0 0 0 9px color-mix(in srgb, var(--voice) 8%, transparent),
-    0 0 52px #338bfe30;
-  border-radius: 50%;
-  margin: 24px;
+.focusStage .voiceOrb {
+  width: clamp(72px, min(62cqh, 70cqw), 320px);
+  margin: clamp(4px, 2.4cqh, 15px) auto;
+  box-shadow: 0 12px 70px -10px #288aff40;
 }
-.focusPulse svg {
-  width: 44%;
-  height: 44%;
-  stroke-width: 1.55;
-}
-.focusVoice:is([data-voice-state="mute"], [data-voice-state="pause"])
-  .focusPulse {
-  filter: grayscale(1);
+.focusStage:has(.focusInterrupted) .voiceOrb {
+  width: clamp(72px, min(48cqh, 63cqw), 270px);
 }
 .focusWho {
   color: var(--voice);
@@ -403,9 +395,10 @@
   order: 0;
   flex: none;
   color: var(--voice-fg);
-  max-height: none;
-  overflow: visible;
-  font-size: var(--voice-font);
+  max-height: max(2.85em, 20cqh);
+  overflow: auto;
+  scrollbar-width: thin;
+  font-size: min(var(--voice-font), max(19px, 6cqh));
   line-height: 1.38;
   letter-spacing: -0.017em;
   text-align: center;
@@ -523,25 +516,6 @@
 .focusContext dd {
   margin: 0;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .focusVoice[data-voice-state="speak"] .focusPulse,
-  .focusVoice[data-voice-state="process"] .focusPulse {
-    animation: voiceReply 1.8s ease-in-out infinite;
-  }
-  .focusVoice[data-input="recording"] .focusPulse,
-  .focusVoice[data-input="partial"] .focusPulse {
-    transform: scale(calc(1 + 0.13 * var(--volume, 0)));
-    transition: transform 130ms ease-out;
-  }
-}
-@keyframes voiceReply {
-  50% {
-    transform: scale(1.075);
-    box-shadow:
-      0 0 0 14px color-mix(in srgb, var(--voice) 10%, transparent),
-      0 0 56px #339bff44;
-  }
-}
 @media (max-width: 600px) {
   .dialog.voiceDialog {
     width: 100%;
@@ -656,7 +630,9 @@
   .voiceDialog .voiceBox.focusVoice {
     gap: 4px;
   }
-  .focusPulse,
+  .focusStage .voiceOrb {
+    width: clamp(54px, 47cqh, 152px);
+  }
   .focusFoot {
     display: none;
   }

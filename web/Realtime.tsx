@@ -6,13 +6,13 @@ import {
   VolumeX,
   PhoneOff,
   Square,
-  Radio,
   X,
 } from "lucide-react";
 import { call, invalidate, t, url, type Obj, type Ref } from "./api";
 import { useHub, type Hub } from "./state";
 import { Issue, Icon } from "./ui";
 import { VoiceActivity } from "./audioGate";
+import VoiceOrb from "./VoiceOrb";
 import { Recording, RealtimeOutput } from "./realtimeAudio";
 import { microphoneConstraints } from "./microphone";
 import "./voice.css";
@@ -156,6 +156,7 @@ export default function Realtime(props: Props) {
   const initial = useRef<Obj>(request(h, props)),
     session = useRef<Session | undefined>(undefined),
     latest = useRef({ h, props });
+  const volume = useRef(0);
   const meter = useRef<HTMLSpanElement>(null),
     transcript = useRef<HTMLDivElement>(null);
   const [plan, show] = useState<Obj>(),
@@ -457,6 +458,7 @@ export default function Realtime(props: Props) {
       s.held,
       !!s.turn?.output.playing,
     );
+    volume.current = Math.min(1, event.rms * 8);
     if (meter.current)
       meter.current.style.transform =
         "scaleX(" + Math.min(1, 0.03 + event.rms * 6) + ")";
@@ -642,7 +644,22 @@ export default function Realtime(props: Props) {
         <>
           <div className="directStage">
             <div className="directState" role="status">
-              {paused ? <MicOff /> : <Radio />}
+              <VoiceOrb
+                state={
+                  paused
+                    ? "muted"
+                    : phase === "play"
+                      ? "speak"
+                      : phase === "reply"
+                        ? "process"
+                        : phase === "capture"
+                          ? "listen"
+                          : phase
+                }
+                level={() =>
+                  phase === "capture" || phase === "listen" ? volume.current : 0
+                }
+              />
               {paused
                 ? t("Mikrofon stumm", "Microphone muted")
                 : states[phase]()}

@@ -1,8 +1,11 @@
 import { memo, lazy, Suspense, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import "./memoryIntent.css";
 import Playback from "./Playback";
 import { AnswerProgress, codeFenceOpen } from "./AnswerActivity";
 import GeneratedFile, { DraftPreview } from "./GeneratedFile";
 import {
+  BookmarkCheck,
   Check,
   Copy,
   Download,
@@ -26,6 +29,8 @@ import {
   type Msg,
   type Ref,
   type Obj,
+  call,
+  del,
   good,
   fail,
   post,
@@ -41,7 +46,6 @@ import { useHub, descend } from "./state";
 import { newTurn, useStreamText } from "./streamMotion";
 import { ResearchActivity } from "./Research";
 import DocumentSources from "./DocumentSources";
-import { call, del } from "./api";
 
 export async function copy(text: string) {
   await navigator.clipboard.writeText(text);
@@ -133,6 +137,57 @@ function OutputNotice({ m, resume }: { m: Msg; resume?: () => void }) {
     </div>
   );
 }
+// A chat carries references, not a second copy of the user's preference.
+// Resolve the exact, still-current automatic entry with one shared read.
+function SavedPreference({ id, revision }: { id: string; revision: number }) {
+  const h = useHub();
+  const { data: entry, isError } = useQuery({
+    queryKey: ["memory", h.user.id, "notices"],
+    queryFn: ({ signal }) => call<Obj[]>("memory", "GET", undefined, signal),
+    staleTime: 0,
+    gcTime: 0,
+    select: (entries) =>
+      entries.find(
+        (x) =>
+          x.id === id && x.updated === revision && x.status === "automatic",
+      ),
+  });
+  if (!entry || isError) return null;
+  return (
+    <div className="memoryNotice memorySaved">
+      <div role="status" aria-atomic="true" className="memoryReceipt">
+        <small>
+          <BookmarkCheck aria-hidden="true" />
+          {t("Persönliche Präferenz gespeichert", "Personal preference saved")}
+          {entry.paused && t(" · Pausiert", " · Paused")}
+        </small>
+        <span dir="auto">{entry.text}</span>
+      </div>
+      <div className="memoryNoticeActions">
+        <Action
+          className="link"
+          onRun={async () => {
+            try {
+              await del("memory/" + id + "?base=" + revision);
+              good(t("Präferenz entfernt", "Preference removed"));
+            } finally {
+              await invalidate("memory", "chats");
+            }
+          }}
+        >
+          {t("Rückgängig", "Undo")}
+        </Action>
+        <button
+          type="button"
+          className="link"
+          onClick={() => h.open("memory", { focus: id })}
+        >
+          {t("Verwalten", "Manage")}
+        </button>
+      </div>
+    </div>
+  );
+}
 export function Answer({
   m,
   redo,
@@ -191,6 +246,17 @@ export function Answer({
           "edit",
         ].includes(meta.phase)));
   const own = m.owner === h.user.id;
+  const personal =
+    me &&
+    own &&
+    (meta.memorySaved || meta.memoryOffer) &&
+    h.can("memory") &&
+    h.chat?.id === m.chat &&
+    h.chat.owner === h.user.id &&
+    !h.chat.project &&
+    !h.chat.expires &&
+    !h.temp &&
+    !meta.omitFromContext;
   const act = h.chat?.editable;
   const f = (v: number) =>
     run(async () => {
@@ -228,61 +294,6 @@ export function Answer({
         <small>
           {t("Vom KI-Kontext ausgeschlossen", "Excluded from AI context")}
         </small>
-      )}
-      {me && own && meta.memorySaved && (
-        <div className="row wrap end">
-          <small>
-            {t(
-              "Persönliche Präferenz gespeichert",
-              "Personal preference saved",
-            )}
-          </small>
-          <Action
-            className="link"
-            onRun={async () => {
-              await del(
-                "memory/" + meta.memorySaved + "?base=" + meta.memorySavedBase,
-              );
-              await invalidate("memory", "chats");
-            }}
-          >
-            {t("Rückgängig", "Undo")}
-          </Action>
-        </div>
-      )}
-      {me && own && meta.memoryOffer && (
-        <div className="row wrap end">
-          <small>
-            {t(
-              "Als persönliche Präferenz übernehmen?",
-              "Save as a personal preference?",
-            )}
-          </small>
-          <Action
-            className="link"
-            onRun={async () => {
-              const entries = await call<Obj[]>("memory");
-              const o = entries.find((x) => x.id === meta.memoryOffer);
-              h.open("memory", {
-                o,
-                text: m.text,
-                source: m.chat,
-                message: m.id,
-              });
-            }}
-          >
-            {t("Prüfen", "Review")}
-          </Action>
-          <Action
-            className="link"
-            onRun={async () => {
-              await post("memory-offers/" + m.id + "/dismiss");
-              await invalidate("chats");
-            }}
-          >
-            {t("Nein", "No")}
-          </Action>
-        </div>
       )}
       {!me && (
         <div className={"from" + (comparison ? " showModel" : "")}>
@@ -327,7 +338,69 @@ export function Answer({
           </button>
         )}
       {me ? (
-        <div className="bubble">{m.text}</div>
+        <>
+          <div className="bubble">{m.text}</div>
+          {personal && meta.memorySaved && (
+            <SavedPreference
+              id={meta.memorySaved}
+              revision={meta.memorySavedBase}
+            />
+          )}
+          {personal &&
+            meta.memoryOffer &&
+            ["ask", "auto"].includes(h.user.prefs.memoryMode) && (
+              <div className="memoryNotice memoryOffer">
+                <small>
+                  {t(
+                    "Als persönliche Präferenz übernehmen?",
+                    "Save as a personal preference?",
+                  )}
+                </small>
+                <Action
+                  className="link"
+                  onRun={async () => {
+                    const preview = await call<{ text: string }>(
+                      "memory-offers/" + m.id + "/preview",
+                    );
+                    const o =
+                      meta.memoryOffer === "new"
+                        ? undefined
+                        : (await call<Obj[]>("memory")).find(
+                            (x) =>
+                              x.id === meta.memoryOffer &&
+                              x.updated === meta.memoryOfferBase,
+                          );
+                    if (meta.memoryOffer !== "new" && !o) {
+                      await invalidate("memory", "chats");
+                      throw new Error(
+                        t(
+                          "Die Erinnerung hat sich geändert. Bitte prüfe den aktuellen Eintrag.",
+                          "This memory has changed. Check the current entry.",
+                        ),
+                      );
+                    }
+                    h.open("memory", {
+                      o,
+                      text: preview.text,
+                      source: m.chat,
+                      message: m.id,
+                    });
+                  }}
+                >
+                  {t("Prüfen", "Review")}
+                </Action>
+                <Action
+                  className="link"
+                  onRun={async () => {
+                    await post("memory-offers/" + m.id + "/dismiss");
+                    await invalidate("chats");
+                  }}
+                >
+                  {t("Nein", "No")}
+                </Action>
+              </div>
+            )}
+        </>
       ) : generated ? (
         <GeneratedFile m={m} />
       ) : preparing ? (

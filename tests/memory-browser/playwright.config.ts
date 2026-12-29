@@ -4,7 +4,11 @@ const host = "http://127.0.0.1:18440";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 export default defineConfig({
   testDir: "..",
-  testMatch: ["**/ui/privacy.spec.ts", "**/memory-browser/flows.spec.ts"],
+  testMatch: [
+    "**/ui/privacy.spec.ts",
+    "**/memory-browser/flows.spec.ts",
+    "**/memory-browser/automatic.spec.ts",
+  ],
   grep: /T17/,
   outputDir: root + "/.local/memory-browser/test-results",
   timeout: 45000,

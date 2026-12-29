@@ -8,7 +8,6 @@ import {
   Pause,
   Play,
   Square,
-  AudioLines,
   Maximize2,
   Minimize2,
   X,
@@ -26,6 +25,7 @@ import { Icon, Issue, Modal } from "./ui";
 import { microphoneConstraints } from "./microphone";
 import { officeSelection } from "./officeSelection";
 import VoiceFocus, { type VoiceTurn } from "./VoiceFocus";
+import VoiceOrb, { speechEnvelope } from "./VoiceOrb";
 import "./voice.css";
 
 export function wav(chunks: Float32Array[], rate: number) {
@@ -99,6 +99,7 @@ type Session = {
   turn?: Turn;
   playing?: {
     audio: HTMLAudioElement;
+    level?: (time: number) => number;
     chars: number;
     offset: number;
     checked?: boolean;
@@ -194,6 +195,7 @@ export default function Voice(props: Props) {
     [full, focus] = useState(false);
   const [language, choose] = useState(prefs.speechLang || "auto");
   const meter = useRef<HTMLMeterElement>(null);
+  const volume = useRef(0);
   const jumping = useRef(false);
   const current = useRef<Session | null>(null);
   const latest = useRef({ props, h, language });
@@ -207,6 +209,7 @@ export default function Voice(props: Props) {
     );
   }
   function updateMeter(value: number) {
+    volume.current = value;
     if (meter.current) {
       meter.current.value = value;
       meter.current.parentElement?.style.setProperty("--volume", String(value));
@@ -476,6 +479,17 @@ export default function Voice(props: Props) {
           try {
             await new Promise<void>((resolve, reject) => {
               s.playing = { audio, chars, offset };
+              if (
+                s.context &&
+                !matchMedia("(prefers-reduced-motion: reduce)").matches
+              )
+                void speechEnvelope(s.context, blob)
+                  .then((level) => {
+                    if (s.playing?.audio === audio) s.playing.level = level;
+                  })
+                  .catch(() => {
+                    /* Playback also works without a waveform. */
+                  });
               onStop(() => {
                 audio.onended = null;
                 audio.onerror = null;
@@ -831,6 +845,10 @@ export default function Voice(props: Props) {
       echoUntil: 0,
     };
     current.current = s;
+    volume.current = 0;
+    focus(
+      request === "talk" && !h.doc && !latest.current.props.attachments?.length,
+    );
     err("");
     status("connect");
     sound(output);
@@ -990,6 +1008,7 @@ export default function Voice(props: Props) {
     return (
       <div className="voiceBox stack tight">
         <div className="row">
+          <VoiceOrb state="lost" />
           <strong className="grow" role="status">
             {state === "missing"
               ? t("Sprache nicht verfügbar", "Voice unavailable")
@@ -1011,6 +1030,18 @@ export default function Voice(props: Props) {
     approval: t("Warte auf Freigabe", "Awaiting approval"),
   };
   const mic = !!s.stream;
+  const orb = (
+    <VoiceOrb
+      state={
+        approval ? "approval" : paused ? "paused" : muted ? "muted" : state
+      }
+      level={() =>
+        s.playing
+          ? (s.playing.level?.(s.playing.audio.currentTime) ?? 0)
+          : volume.current
+      }
+    />
+  );
   const bar = (
     <div
       className={"voiceBox stack tight " + (full ? "focusVoice" : "")}
@@ -1019,9 +1050,7 @@ export default function Voice(props: Props) {
     >
       <div className="row wrap">
         <div className="voiceState row">
-          <span className="voiceOrb" aria-hidden>
-            <AudioLines />
-          </span>
+          {!full && orb}
           <strong role="status">
             {approval
               ? labels.approval
@@ -1118,6 +1147,7 @@ export default function Voice(props: Props) {
       </div>
       {full && (
         <VoiceFocus
+          orb={orb}
           mode={s.mode}
           state={state}
           active={s.turn?.id}

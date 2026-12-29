@@ -34,7 +34,7 @@ test("T15 · Nur die markierte Zelle per Sprache ändern und am Bildschirm best�
   p.on("request", (r) => {
     if (r.url().endsWith("/api/voice/tts")) tts.push(r.postDataJSON().text);
   });
-  await start(p);
+  await start(p, "Sprachchat", "compact");
   await question(p).fill("Persönlicher Entwurf");
   const sent = p.waitForRequest("**/api/send");
   await burst(p);
@@ -45,6 +45,7 @@ test("T15 · Nur die markierte Zelle per Sprache ändern und am Bildschirm best�
     files: [{ rev: 1, anchor: "Planung!C3" }],
   });
   await expect(status(p)).toHaveText("Warte auf Freigabe");
+  await expect(p.locator('.voiceOrb[data-state="approval"]')).toBeVisible();
   await expect.poll(async () => (await details(p)).active).toBe(0);
   await expect(p.locator(".docHead")).toContainText("v1");
   await expect(question(p)).toHaveValue("Persönlicher Entwurf");
@@ -77,7 +78,7 @@ test("Späte Erkennung nach Zellwechsel löst keinen Modellaufruf aus", async ({
     await ready;
     await r.fulfill({ json: { text: "Ändere die markierte Zelle auf 165" } });
   });
-  await start(p);
+  await start(p, "Sprachchat", "compact");
   const pending = p.waitForRequest("**/api/voice/stt");
   await burst(p);
   await pending;
@@ -88,6 +89,17 @@ test("Späte Erkennung nach Zellwechsel löst keinen Modellaufruf aus", async ({
   await expect(status(p)).toHaveText("Höre zu");
   expect(sends).toBe(0);
   await button(p, "Auflegen").click();
+  // This interrupted turn leaves an unsent workbook in the shared test
+  // account's draft. Finish removing it before starting a plain voice chat.
+  const saved = p.waitForResponse(
+    (r) =>
+      r.url().includes("/api/drafts/") &&
+      r.request().method() === "PUT" &&
+      !r.request().postDataJSON().files?.length &&
+      r.ok(),
+  );
+  await button(p, "Entfernen Kosten.xlsx").click();
+  await saved;
 });
 
 for (const [label, text] of [
@@ -111,6 +123,7 @@ for (const [label, text] of [
       await p.route("**/api/voice/stt", (r) => r.fulfill({ json: { text } }));
       await start(p);
       await burst(p);
+      await expect(p.locator(".voiceDialog")).toHaveCount(0);
       const dialog = p.getByRole("dialog");
       await expect(dialog).toBeVisible();
       await expect(
@@ -126,3 +139,29 @@ for (const [label, text] of [
     },
   );
 }
+
+test("Sprachchat übernimmt eine dauerhafte Vorliebe aus dem endgültigen Transkript", async ({
+  page: p,
+}) => {
+  await setup(p);
+  await p.locator(".sidebar .profile").click();
+  await p.getByRole("menuitem", { name: "Einstellungen" }).click();
+  await button(p, "Gedächtnis").click();
+  const saved = p.waitForResponse(
+    (r) => r.url().endsWith("/api/profile") && r.request().method() === "PATCH",
+  );
+  await p.getByLabel("Neue Erinnerungen").selectOption("auto");
+  expect((await saved).ok()).toBe(true);
+  await button(p, "Chat").click();
+  const text = "Ich mag kurze und präzise Antworten. Wie funktioniert Docker?";
+  await p.route("**/api/voice/stt", (r) => r.fulfill({ json: { text } }));
+  await start(p);
+  await burst(p);
+  await expect(status(p)).toHaveText("Spreche");
+  await button(p, "Auflegen").click();
+  const receipt = p.locator(".question .memorySaved");
+  await expect(receipt).toContainText("Ich bevorzuge kurze Antworten.");
+  await expect(receipt).not.toContainText("Docker");
+  await button(p, "Rückgängig").click();
+  await expect(receipt).toHaveCount(0);
+});

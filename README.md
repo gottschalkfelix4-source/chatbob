@@ -2,10 +2,10 @@
 
 Selbst gehosteter KI-Arbeitsbereich für Text, Sprache und Dokumente. Die Oberfläche läuft im Browser, die Daten liegen auf deinem Server. Du entscheidest, welche Modellanbieter und Funktionen die einzelnen Konten verwenden dürfen.
 
-**Version 0.6.0 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+**Version 0.6.1 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
 
 **Bestehende Installation aktualisieren**
-Mit 0.6.0 kannst du im [Sprachchat](docs/VOICE.md) eine markierte Excel-Zelle ändern lassen, in der Fokusansicht zu einer Frage zurückspringen und die verwendeten Dienste einsehen. [Persönliche Präferenzen](docs/MEMORY-CHECKS.md) lassen sich per Text oder Sprache berichtigen. [Aufgaben](docs/TASKS.md) unterstützen unter anderem Monatsenden und Ausnahmen.
+In 0.6.1 startet der [Sprachchat](docs/VOICE.md) mit einer animierten Kugel, die auf Stimme und Antwort reagiert. Bei geöffneten Dokumenten bleibt sie klein. Unter **Einstellungen → Gedächtnis → Neue Erinnerungen** kannst du „Automatisch“ wählen. Chatbob erkennt [dauerhafte Vorlieben](docs/MEMORY-CHECKS.md) in neuen privaten Nachrichten und zeigt den gespeicherten Satz mit „Rückgängig“ an.
 
 Die [integrierte Websuche](docs/RESEARCH.md) kann Suchbegriffe automatisch an öffentliche Dienste übermitteln. Die Verwaltung kann die Suche abschalten oder einen eigenen Dienst zuordnen. Das Datenbankschema bleibt gegenüber 0.2.0 unverändert. Vor dem Update Datenverzeichnis und Tresorschlüssel geschützt sichern. Bei einem Wechsel von 0.1.x auf Schema 3 können ältere Programmversionen die aktualisierte Datenbank nicht öffnen. [Änderungen](STATUS.md) · [Upgrade und Rückweg](docs/UPGRADE-CHECKS.md).
 
@@ -29,10 +29,10 @@ Zum Pausieren und Weiterarbeiten genügen `docker compose stop` und `docker comp
 Eine neue Installation startet über das Unraid-Terminal. Das Skript richtet zwei DockerMan-Vorlagen ein, prüft die Images und fragt nach der Bindung des Webdienstes. Prüfe [Installationsweg und Voraussetzungen](docs/UNRAID.md) und [Skript](deploy/unraid/install.sh) vor dem Ausführen.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.6.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.6.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
-Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.6.0` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.6.0`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.6.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.6.0).
+Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.6.1` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.6.1`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.6.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.6.1).
 
 ## Möglichkeiten
 

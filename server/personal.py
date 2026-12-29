@@ -90,6 +90,8 @@ def notice(c, p, ctx, body, cid):
         return {}
     if (
         ctx["files"]
+        or ctx.get("teamPost")
+        or body.files
         or ctx.get("search")
         or body.assistant
         or body.collection
@@ -97,18 +99,21 @@ def notice(c, p, ctx, body, cid):
         or body.edit
         or body.regenerate
         or body.mode == "research"
-        or body.web != "off"
+        # The default "auto" only issues a search if ctx["search"] is set.
+        or body.web == "always"
+        or ctx.get("generate")
     ):
         return {"noHistory": 1}
-    text = body.text.strip()
-    if not mem.preference_key(text) or SECRET.search(text):
+    candidate = mem.capture(body.text)
+    if not candidate:
         return {}
+    _, text = candidate
     mode = p.prefs.get("memoryMode", "off")
     if mode not in ("auto", "ask") or "memory" not in p.rights:
         return {"noHistory": 1}
     chat = require(c, p, cid, "chat")
     if chat["owner"] != p.id or any(
-        chat["meta"].get(k) for k in ("exclude", "assistantTest", "sourceRestricted")
+        chat["meta"].get(k) for k in ("exclude", "noPersonal", "assistantTest", "sourceRestricted")
     ):
         return {"noHistory": 1}
     # The first response can itself repeat the preference. Keep both sides private.
@@ -213,6 +218,28 @@ def retire(c, record, *, keep_message=None):
         )
     finally:
         c.create_function("matches_retired_memory", 2, None)
+
+
+@router.get("/memory-offers/{mid}/preview")
+def preview_offer(mid: str, p: User):
+    """Reconstruct only the proposed preference. Never copy a mixed turn to memory."""
+    with db() as c:
+        p = personal(c, p, save=True)
+        row = c.one(
+            """SELECT chat,text,json_extract(meta,'$.memoryOffer') offer FROM messages
+                WHERE id=? AND owner=? AND role='user' AND state='done'
+                AND json_extract(meta,'$.memoryOffer') IS NOT NULL""",
+            mid,
+            p.id,
+        )
+        check(row, "Vorschlag nicht verfügbar", 404)
+        chat = memory_source(c, p, row["chat"])
+        check(not chat["meta"].get("exclude") and not chat["meta"].get("noPersonal"))
+        old = mem.entry(c, p.id, row["offer"])
+        offer_message(c, p.id, row["chat"], mid, row["offer"], old)
+        candidate = mem.capture(row["text"])
+        check(candidate, "Vorschlag nicht mehr eindeutig", 409)
+        return {"text": candidate[1]}
 
 
 @router.post("/memory-offers/{mid}/dismiss")

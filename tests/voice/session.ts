@@ -67,10 +67,18 @@ export async function setup(p:Page,preview=false){
  await login(p)
 }
 
-export async function start(p:Page,name='Sprachchat'){
+export async function start(p:Page,name='Sprachchat',layout:'compact'|'focus'=name==='Sprachchat'?'focus':'compact'){
  await button(p,name).click()
  await expect(status(p)).toHaveText('Höre zu')
+ if(layout==='focus')await expect(p.locator('.voiceDialog .focusVoice')).toBeVisible()
+ else await expect(p.getByRole('dialog')).toHaveCount(0)
+ if(name==='Sprachchat')await expect(p.locator('.voiceBox .voiceOrb[data-state="listen"]:visible').last()).toBeVisible()
+}
+
+export async function minimize(p:Page){
+ await button(p,'Fokusansicht schließen').click()
  await expect(p.getByRole('dialog')).toHaveCount(0)
+ await expect(p.locator('.voiceBox:not(.focusVoice) .voiceOrb')).toBeVisible()
 }
 
 export async function burst(p:Page,ms=330){
