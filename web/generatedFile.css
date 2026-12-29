@@ -16,6 +16,48 @@
 .generatedFile[data-format="pdf"] {
   --format: #cd4046;
 }
+.generatedSummary {
+  font-size: 16px;
+  line-height: 1.6;
+  margin-bottom: 6px;
+}
+.generatedSummary p {
+  margin: 8px 0 0;
+}
+.generatedFile.beside {
+  width: 100%;
+  background: var(--soft);
+  border-radius: 16px;
+}
+.generatedFile .fileLink {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 18px 20px;
+  gap: 14px;
+  font-weight: 600;
+  border: none;
+  text-align: left;
+  background: transparent;
+}
+.generatedFile .fileLink:hover {
+  background: var(--hover);
+}
+.generatedFile .fileLink .fileicon {
+  color: var(--format);
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.generatedFile .fileLink svg:last-child {
+  margin-left: auto;
+  width: 17px;
+  color: var(--muted);
+}
+:root[data-theme="dark"] .shell.document .bubble {
+  background: #193e72;
+  color: #fff;
+}
 .generatedFile .generatedPage {
   display: flex;
   align-items: flex-start;

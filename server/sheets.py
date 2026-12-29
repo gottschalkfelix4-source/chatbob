@@ -137,6 +137,13 @@ def render_book(raw):
                 "type": c.data_type,
             }
             cells[c.coordinate] = cell
+            font = c.font
+            if font.color is not None and font.color.type == "rgb":
+                cell["ink"] = font.color.rgb[-6:]
+            if font.sz and math.isfinite(font.sz) and font.sz != 11:
+                cell["size"] = min(32, max(8, font.sz))
+            if c.alignment.horizontal in ("center", "left", "right"):
+                cell["align"] = c.alignment.horizontal
             if rawval is not None:
                 title = f"{s.title}!{c.coordinate}"
                 text = f"{title} = {rawval}" + (f" → {display}" if c.data_type == "f" else "")
@@ -171,6 +178,20 @@ def render_book(raw):
                     )
                 except (AttributeError, KeyError, TypeError, ValueError, IndexError, ArithmeticError):
                     out["warnings"].append("Diagramm in der Druckansicht prüfen")
+        choices = []
+        # Literal lists only. Do not evaluate expressions, names, or external references.
+        for rule in s.data_validations.dataValidation:
+            literal = rule.formula1 or ""
+            if (
+                rule.type == "list"
+                and not rule.showDropDown
+                and re.fullmatch(r'"[^"\r\n]{1,255}"', literal)
+                and len(rule.sqref.ranges) <= 64
+                and not any(v.lstrip().startswith("=") for v in literal[1:-1].split(","))
+            ):
+                choices.append({"ranges": str(rule.sqref).split(), "values": literal[1:-1].split(",")})
+                if len(choices) == 64:
+                    break
         out["sheets"].append(
             {
                 "name": s.title,
@@ -181,6 +202,18 @@ def render_book(raw):
                 "freeze": s.freeze_panes,
                 "filter": s.auto_filter.ref,
                 "merged": [str(r) for r in s.merged_cells.ranges],
+                "gridLines": s.sheet_view.showGridLines is not False,
+                "widths": {
+                    key: min(60, max(3, dim.width))
+                    for key, dim in s.column_dimensions.items()
+                    if dim.width and math.isfinite(dim.width)
+                },
+                "heights": {
+                    key: min(64, max(12, dim.height))
+                    for key, dim in s.row_dimensions.items()
+                    if dim.height and math.isfinite(dim.height)
+                },
+                "choices": choices,
             }
         )
     return out

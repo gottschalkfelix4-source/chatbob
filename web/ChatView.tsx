@@ -69,6 +69,7 @@ import {
   useData,
 } from "./api";
 import { FileTag, Answer } from "./Answer";
+import { outputFile } from "./GeneratedFile";
 import { AnswerActivity } from "./AnswerActivity";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
@@ -293,6 +294,39 @@ export function ChatView() {
           leaf || "base",
         ].join(":");
   const [continueFiles, inherit] = useState(true);
+  // Only an explicit editing request on a file generated on this branch
+  // opts into document context. Opening an unrelated library file never does.
+  const opened = h.doc;
+  const followUp =
+    opened &&
+    !h.project &&
+    !opened.source &&
+    !opened.proposal &&
+    !attachments.length &&
+    !h.collection &&
+    !h.assistant &&
+    h.models.length === 1 &&
+    h.can("office") &&
+    editing === undefined &&
+    continueFiles &&
+    !edit &&
+    /^(?:(?:bitte|kannst du|könntest du|please|can you|und|jetzt)\s+)*(?:füll(?:e|en)?|fuell(?:e|en)?|befüll(?:e|en)?|trag(?:e)?|ändere|änder|korrigiere|ergänze|ersetze|füge|fill|populate|replace|edit|update)\b/iu.test(
+      text.trim(),
+    ) &&
+    path.some((m) => {
+      const file = outputFile(m);
+      return (
+        file &&
+        m.owner === h.user.id &&
+        file.id === opened.id &&
+        file.rev <= opened.rev &&
+        file.actions.includes("edit") &&
+        file.actions.includes("use") &&
+        ["xlsx", "docx", "pptx"].includes(file.ext)
+      );
+    })
+      ? opened
+      : undefined;
   const previousFiles = (path
     .slice()
     .reverse()
@@ -300,6 +334,7 @@ export function ChatView() {
     []) as Ref[];
   const reuse =
     !attachments.length &&
+    !followUp &&
     !h.assistant &&
     !h.collection &&
     editing === undefined &&
@@ -600,9 +635,34 @@ export function ChatView() {
     const generation = voiceEpoch.current;
     const value = (opts.text ?? text).trim();
     if (!value) return;
+    const inline =
+      !opts.voice && !opts.files && opts.text === undefined && !opts.skip
+        ? followUp
+        : undefined;
+    if (
+      inline &&
+      !window.dispatchEvent(
+        new CustomEvent("bob:document-ready", {
+          cancelable: true,
+          detail: inline.id,
+        }),
+      )
+    ) {
+      setError(
+        t(
+          "Schließe die Bearbeitung der Datei zuerst ab oder entferne sie aus der Nachricht.",
+          "Finish editing the file first or remove it from this message.",
+        ),
+      );
+      return;
+    }
     const fs =
       opts.files ??
-      (opts.voice && h.doc && !attachments.length ? [h.doc] : attachments);
+      (inline
+        ? [{ ...inline, anchor: undefined }]
+        : opts.voice && h.doc && !attachments.length
+          ? [h.doc]
+          : attachments);
     if (
       !opts.skip &&
       /^(?:das gilt nur für dieses projekt|this only applies to this project)[.!]?$/i.test(
@@ -626,6 +686,7 @@ export function ChatView() {
     }
     if (
       !opts.skip &&
+      !inline &&
       /^(merk dir|merke dir|vergiss |was wei[ßs]t du über mich|remember |forget |what do you remember|erinner[e]? mich |remind me |prüfe (?:jede|regelmäßig)|check every |ändere das|change that)/i.test(
         value,
       )
@@ -701,7 +762,7 @@ export function ChatView() {
         targets.every((mid) =>
           acceptsImages(h.catalog.models.find((m) => m.id === mid)),
         ),
-      edit: opts.continuation ? false : edit,
+      edit: opts.continuation ? false : edit || !!inline,
       continueFiles: !opts.skip && editing === undefined && continueFiles,
       exclude: opts.exclude,
       assistant: h.assistant?.id,
@@ -754,6 +815,17 @@ export function ChatView() {
       const direct =
         known &&
         samePath &&
+        !(
+          inline &&
+          inline.rev > 1 &&
+          target.external &&
+          !previousAnswer?.meta.context?.some(
+            (item: Obj) =>
+              item.kind === "file" &&
+              item.id === inline.id &&
+              item.rev === inline.rev,
+          )
+        ) &&
         plan.targets.length === 1 &&
         (!plan.search ||
           (plan.search.quick &&
@@ -1094,6 +1166,7 @@ export function ChatView() {
               />
 
               {(attachments.length > 0 ||
+                followUp ||
                 reuse.length > 0 ||
                 edit ||
                 editing !== undefined ||
@@ -1102,6 +1175,12 @@ export function ChatView() {
                 mode !== "auto" ||
                 web === "always") && (
                 <div className="chiprow">
+                  {followUp && (
+                    <ComposerTag
+                      name={t("Bearbeiten · ", "Edit · ") + followUp.name}
+                      clear={() => inherit(false)}
+                    />
+                  )}
                   {mode !== "auto" && (
                     <ComposerTag
                       name={modes[mode]}

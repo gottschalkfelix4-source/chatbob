@@ -67,6 +67,96 @@ def requested_file(text):
     return None
 
 
+def outline(parsed):
+    """Derive the chat summary from the saved document rather than a model claim."""
+    if parsed["type"] == "sheet":
+        sheets = parsed["sheets"]
+        first = sheets[0]
+        row = int(re.search(r"\d+", first.get("filter") or "A1")[0])
+        labels = [
+            str(cell["value"])[:60]
+            for coord, cell in first["cells"].items()
+            if re.fullmatch(rf"[A-Z]+{row}", coord) and cell.get("value") is not None
+        ]
+        return {
+            "headers": labels[:8],
+            "columns": len(labels),
+            "sheets": len(sheets),
+            "rows": max(0, first["rows"] - row),
+        }
+    if parsed["type"] == "slides":
+        return {"slides": len(parsed["slides"])}
+    if parsed["type"] == "pdf":
+        return {"pages": len(parsed["pages"])}
+    return {}
+
+
+def blank_table(parsed):
+    """Keep the original template bounds, never derive write targets from model text."""
+    if parsed["type"] != "sheet" or len(parsed["sheets"]) != 1:
+        return None
+    sheet = parsed["sheets"][0]
+    area = sheet.get("filter")
+    if not area:
+        return None
+    from openpyxl.utils import range_boundaries
+
+    left, top, right, bottom = range_boundaries(area)
+    if not (left == 1 and top and bottom and right and top < bottom and right <= 64):
+        return None
+    if any(
+        v.get("raw") is not None
+        for coord, v in sheet["cells"].items()
+        if int(re.search(r"\d+", coord)[0]) > top
+    ):
+        return None
+    return {"sheet": sheet["name"], "start": top + 1, "end": bottom, "columns": right}
+
+
+def fill_plan(f, body):
+    table = f["meta"].get("blankTable")
+    if (
+        f["meta"].get("origin") != "chat"
+        or not table
+        or f["rev"] != 1
+        or not re.search(
+            r"\b(?:ausfüll\w*|befüll\w*|füll\w*|fuell\w*|trag\w*|beispiel\w*|populate|fill|sample)\b",
+            body.text,
+            re.IGNORECASE,
+        )
+    ):
+        return None
+    return table
+
+
+def fill_operations(table, rows):
+    from openpyxl.utils import get_column_letter
+
+    check(
+        isinstance(rows, list) and 0 < len(rows) <= table["end"] - table["start"] + 1,
+        "Die Zeilen passen nicht in die Vorlage.",
+        422,
+    )
+    changes = []
+    for i, values in enumerate(rows, table["start"]):
+        check(
+            isinstance(values, list) and len(values) == table["columns"],
+            "Die Anzahl der Spalten stimmt nicht mit der Vorlage überein.",
+            422,
+        )
+        for j, value in enumerate(values, 1):
+            if value is None or value == "":
+                continue
+            check(
+                type(value) in (str, int, float) and not str(value).lstrip().startswith("="),
+                "Ungültiger Zellwert in der Vorlage",
+                422,
+            )
+            target = f"{table['sheet']}!{get_column_letter(j)}{i}"
+            changes.append({"target": target, "before": None, "value": value})
+    return changes
+
+
 def attach(c, p, chat_id, name, raw, parsed):
     """Persist validated output in the job transaction. Never overwrite an input file."""
     from .documents import store
@@ -81,14 +171,21 @@ def attach(c, p, chat_id, name, raw, parsed):
         p,
         "file",
         name,
-        {"ext": ext, "mime": media_type(raw, ext)},
+        {"ext": ext, "mime": media_type(raw, ext), "blankTable": blank_table(parsed)},
         local=policy_local(c, chat),
         temp=bool(chat["expires"]),
     )
     if chat["expires"]:
         c.run("UPDATE resources SET expires=? WHERE id=?", chat["expires"], f["id"])
     out = store(c, p, f, raw, parsed, "Im Chat erstellt", origin="chat")
-    return {"id": out["id"], "name": name, "rev": out["rev"], "kind": "file", "type": parsed["type"]}
+    return {
+        "id": out["id"],
+        "name": name,
+        "rev": out["rev"],
+        "kind": "file",
+        "type": parsed["type"],
+        "outline": outline(parsed),
+    }
 
 
 def visible_file(c, p, ref):

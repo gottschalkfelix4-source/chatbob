@@ -454,7 +454,7 @@ def equal(v, expected):
     )
 
 
-def prepare(p, oid, base, ops, anchor="", ai=False, copying=False):
+def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None):
     p.need("office")
     check(type(base) is int and 0 < base < 2**53, "Versionsnummer prüfen", 422)
     check(
@@ -473,6 +473,16 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False):
     original = view(row["data"], f)
     check(not original["readonly"], "Geschützte Leseansicht")
     starts = {a["anchor"]: a.get("raw", a["text"]) for a in original["anchors"]}
+    if fill:
+        from .chat_files import blank_table
+
+        check(
+            ai and base == 1 and not anchor and fill == blank_table(original), "Vorlage wurde geändert", 409
+        )
+        for op in ops:
+            # Only coordinates produced by fill_operations are eligible, and never existing values.
+            check(op["target"] not in starts, "Zelle ist bereits belegt", 409)
+            starts[op["target"]] = None
     choices = {anchor}
     if anchor and original["type"] == "sheet":
         choices = {s + "!" + a for s, a in addresses(anchor, original["sheets"][0]["name"])}
@@ -641,7 +651,7 @@ def commit(oid: str, body: dict, p: User):
         return {"file": out, "changes": changes, "view": public_view(result), "rev": out["rev"]}
 
 
-async def ai_draft(p, ref, text, guard):
+async def ai_draft(p, ref, text, guard, fill=None):
     try:
         clean = re.sub(
             r"^" + chr(96) * 3 + r"(?:json)?\s*|\s*" + chr(96) * 3 + r"$",
@@ -650,15 +660,21 @@ async def ai_draft(p, ref, text, guard):
             flags=re.IGNORECASE,
         )
         decoded = json.loads(clean)
-        check(
-            isinstance(decoded, dict) and set(decoded) == {"changes"},
-            "KI-Ausgabe ist keine Änderungsliste",
-            422,
-        )
-        ops = decoded["changes"]
+        if fill:
+            from .chat_files import fill_operations
+
+            check(isinstance(decoded, dict) and set(decoded) == {"rows"}, "Ungültige Tabellendaten", 422)
+            ops = fill_operations(fill, decoded["rows"])
+        else:
+            check(
+                isinstance(decoded, dict) and set(decoded) == {"changes"},
+                "KI-Ausgabe ist keine Änderungsliste",
+                422,
+            )
+            ops = decoded["changes"]
     except (ValueError, TypeError):
         raise HTTPException(422, "Modell lieferte keinen gültigen Änderungsvorschlag") from None
-    await run_in_threadpool(prepare, p, ref["id"], ref["rev"], ops, ref.get("anchor", ""), True)
+    await run_in_threadpool(prepare, p, ref["id"], ref["rev"], ops, ref.get("anchor", ""), True, fill=fill)
     guard()
     with db(True) as c:
         f = require(c, current(c, p.session), ref["id"], "file", "edit")

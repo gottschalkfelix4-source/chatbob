@@ -1,6 +1,6 @@
 [project]
 name = "chatbob"
-version = "0.2.3"
+version = "0.2.4"
 description = "Self-hosted AI workspace with private chat and versioned documents"
 requires-python = ">=3.12,<3.14"
 dependencies = [

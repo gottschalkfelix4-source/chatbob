@@ -118,7 +118,7 @@ def planning(c, p, body):
             p.need(right)
             ctx["refs"].append({"feature": right})
         ctx["generate"] = ext
-        ctx["messages"][0]["content"] += "\n" + instruction(ext)
+        ctx["messages"][0]["content"] += "\n" + instruction(ext, body.text)
     candidates = []
     for mid in body.models:
         m, co = get_model(c, p, mid, ctx["local"])
@@ -445,13 +445,13 @@ async def generate(jid, ctx, body, dest):
             from .documents import ai_draft
 
             guard()
-            extra["proposal"] = await ai_draft(p, ctx["files"][0], text, guard)
+            extra["proposal"] = await ai_draft(p, ctx["files"][0], text, guard, ctx.get("fill"))
         elif ext:
             from .formats import render
             from .office_generation import build
 
             write_part(jid, text, phase="build")
-            name, raw = await asyncio.to_thread(build, ext, text)
+            name, raw = await asyncio.to_thread(build, ext, text, body.text)
             write_part(jid, text, phase="preview")
             parsed = await asyncio.to_thread(render, raw, ext)
             guard()

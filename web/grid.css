@@ -1,0 +1,239 @@
+.workGrid {
+  min-width: 0;
+  background: #050505;
+  color: #e5e5e5;
+  --sheetEdge: #424242;
+  --sheetAccent: #2994ff;
+  --sheetInk: #202834;
+}
+.workGrid .formulaBar,
+.workGrid .bottomSheet,
+.workGrid .formatBar,
+.workGrid .sheetStats,
+.workGrid .gridFilter {
+  color-scheme: dark;
+  --paper: #090909;
+  --ink: #f6f6f6;
+  --muted: #bbb;
+  --hover: #242424;
+  color: var(--ink);
+  background: #050505;
+  border-color: #262626;
+}
+.workGrid .formatBar {
+  min-height: 33px;
+  padding: 1px 9px;
+}
+.workGrid .formatBar button,
+.workGrid .bottomSheet button,
+.workGrid .formulaBar button,
+.workGrid .gridFilter button {
+  color: #d8d8d8;
+}
+.workGrid .formulaBar {
+  padding: 4px 8px;
+  gap: 12px;
+  border-bottom: 1px solid #373737;
+}
+.workGrid .formulaBar input:not([type="checkbox"]) {
+  background: transparent;
+  color: #efefef;
+  font:
+    14px Arial,
+    sans-serif;
+}
+.workGrid .formulaBar input:first-of-type {
+  width: 85px;
+  border-right: 1px solid #292929;
+  border-radius: 0;
+  text-align: left;
+  padding-left: 12px;
+  font-weight: 600;
+}
+.workGrid .formulaBar i {
+  font:
+    italic 17px Georgia,
+    serif;
+  color: #aaa;
+}
+.workGrid .gridScroll {
+  background: white;
+  min-width: 0;
+  overscroll-behavior: contain;
+}
+.workGrid .cells {
+  font-family: Calibri, Arial, sans-serif;
+  min-width: 0;
+}
+.workGrid .cells th,
+.workGrid .cells td {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0 6px;
+  line-height: 1.12;
+}
+.workGrid .cells th {
+  border-color: var(--sheetEdge);
+  background: #242424;
+  padding: 0;
+  color: #ddd;
+  font-size: 1em;
+  font-weight: 400;
+}
+.workGrid .cells thead th:first-child {
+  z-index: 9;
+}
+.workGrid .cells th button {
+  display: block;
+  color: inherit;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+}
+.workGrid .cells th[data-active="true"] {
+  background: #263e54;
+  color: #d4eaff;
+}
+.workGrid .cells th:hover {
+  background: #374a5f;
+}
+.workGrid .cells td {
+  background: #fff;
+  color: var(--sheetInk);
+  border-color: #e4e6ea;
+  position: relative;
+}
+.workGrid .cells[data-lines="false"] td {
+  border-color: transparent;
+}
+.workGrid .cells td[aria-selected="true"] {
+  box-shadow: inset 0 0 0 100vh #2384ea25;
+}
+.workGrid .cells td.cursor {
+  outline: 2px solid var(--sheetAccent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+.workGrid .cells td.changed {
+  background: #ebfff5 !important;
+  color: #085233 !important;
+}
+.workGrid .cells td:has(input) {
+  padding: 0;
+}
+.workGrid .cells td input {
+  color: var(--sheetInk);
+  background: #fff;
+  outline: 2px solid var(--sheetAccent);
+  outline-offset: -2px;
+  height: calc(var(--ch) - 1px);
+}
+.workGrid .cells td[data-filter="true"],
+.workGrid .cells td[data-options="true"] {
+  padding-right: 25px;
+}
+.workGrid .cells .columnFilter,
+.workGrid .cells .cellChoice {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  padding: 0;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  min-width: 0;
+  width: 19px;
+  height: min(20px, calc(var(--ch) - 4px));
+  color: #fff;
+  border: 1px solid #ffffff4d;
+  background: #13191e;
+  border-radius: 3px;
+}
+.workGrid .cells .columnFilter[aria-expanded="true"] {
+  background: #1266bc;
+}
+.workGrid .columnFilter svg {
+  height: 13px;
+  width: 13px;
+}
+.workGrid .cells .cellChoice {
+  right: 4px;
+  color-scheme: dark;
+  text-indent: 30px;
+}
+.workGrid .cells .cellChoice option {
+  text-indent: 0;
+}
+.workGrid .gridFilter {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 10px;
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.workGrid .gridFilter > svg {
+  width: 15px;
+  flex: none;
+}
+.workGrid .gridFilter label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 28%;
+}
+.workGrid .gridFilter input {
+  flex: 1;
+  min-width: 0;
+  background: #1a1a1a;
+  color: white;
+  border: 1px solid #444;
+  font-size: 14px;
+  min-height: 30px;
+  padding: 3px 9px;
+}
+.workGrid .bottomSheet {
+  padding: 4px 9px;
+}
+.workGrid .bottomSheet button {
+  color: #ddd;
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 4px 12px;
+}
+.workGrid .bottomSheet button[aria-pressed="true"] {
+  color: white;
+  background: #202020;
+  border: 0;
+  font-weight: 500;
+}
+.workGrid .sheetStats {
+  color: #ccc;
+  font-size: 12px;
+}
+@media (pointer: coarse) {
+  .workGrid .cells .columnFilter,
+  .workGrid .cells .cellChoice {
+    width: 23px;
+    height: calc(var(--ch) - 2px);
+  }
+  .workGrid .bottomSheet button {
+    min-height: 36px;
+  }
+}
+@media (forced-colors: active) {
+  .workGrid .cells td[aria-selected="true"],
+  .workGrid .cells th[data-active="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

@@ -1,6 +1,7 @@
 """Synthetic files only. Run the existing Office image without networking or host mounts."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -57,7 +58,27 @@ def run(root):
 
     async def stream(cfg, key, mid, messages, settings, guard, stream):
         guard()
-        if "Python" in messages[-1]["content"]:
+        if "Populate the blank spreadsheet" in messages[0]["content"]:
+            rows = [
+                [
+                    f"K{i:03}",
+                    f"Beispiel {i}",
+                    "Max Muster",
+                    None,
+                    f"test{i}@example.org",
+                    None,
+                    "Aktiv",
+                    None,
+                ]
+                for i in range(1, 11)
+            ]
+            yield Chunk(json.dumps({"rows": rows}), finish="stop")
+        elif "kunden vorlage" in messages[-1]["content"]:
+            yield Chunk(
+                "# Kundenliste\n\n## Kontakte\n\n| Kundennr. | Firma | Kontaktperson | Telefon | E-Mail | Anschrift | Status | Notizen |\n|---|---|---|---|---|---|---|---|",
+                finish="stop",
+            )
+        elif "Python" in messages[-1]["content"]:
             yield Chunk("```python\nprint(12)\n")
             await asyncio.sleep(1)
             yield Chunk("```", finish="stop")

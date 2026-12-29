@@ -525,8 +525,8 @@ function SettingsForm({ tab }: { tab: string }) {
           />
           <CheckBox
             label={t(
-              "Dateien nach dem Hochladen öffnen",
-              "Open uploads automatically",
+              "Neue Dateien und Uploads automatisch öffnen",
+              "Open generated files and uploads automatically",
             )}
             value={d.autoOpen !== false}
             onChange={(v) => update("autoOpen", v)}

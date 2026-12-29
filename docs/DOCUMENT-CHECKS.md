@@ -2,13 +2,17 @@
 
 ## Dateien im Chat
 
+Neue Dateien öffnen sich direkt im Editor. Über den Trennbalken lässt sich die Breite anpassen. Auf dem Handy wechselt man zwischen **Chat** und **Datei**. Das Schließen beendet die Anzeige. Eine geschlossene Datei bleibt nach dem Neuladen geschlossen. Die Karte im Chat öffnet die ursprüngliche Version. Unter **Einstellungen** lässt sich **Neue Dateien und Uploads automatisch öffnen** ausschalten.
+
+Mit „Mach mir eine Excel-Vorlage für Kunden“ entsteht eine Arbeitsmappe mit Eingabezeilen. In der geöffneten, leeren Vorlage kannst du im privaten Chat beispielsweise „Füll die mal mit 10 Beispielkunden aus“ schreiben. Der Dateiname erscheint als abwählbare Markierung im Eingabefeld. Chatbob verwendet die gespeicherte Version. Erst **Annehmen** und **Version speichern** übernehmen die vorgeschlagenen Werte. Bei offenen Änderungen zuerst den Entwurf fertigstellen. Das automatische Füllen nutzt ein einzelnes leeres Tabellenblatt der ersten Version und unterstützt bis zu 250 Zelländerungen je Vorschlag.
+
 Im Einzelchat genügt ein Auftrag wie „Erstelle mir eine Excel-Datei mit den Spalten Artikel, Menge und Preis“ oder „Mach daraus eine Präsentation“. Chatbob erkennt gängige deutsche und englische Aufträge für DOCX, XLSX, PPTX und PDF. Am eindeutigsten ist ein einzelnes Zielformat pro Nachricht. Bei Modellvergleichen, Gruppenräumen und Zugriff über eingeschränkte API-Schlüssel ist die automatische Erstellung aus.
 
 Für neue Dateien braucht das Konto die Rechte **Office** und **Upload**, zum Herunterladen zusätzlich **Export** und die Downloadberechtigung der Datei. Neue Dateien sind privat und überschreiben keine vorhandene Version. In temporären Chats laufen sie mit dem Chat ab. Aus Modelltext erzeugte Tabellen übernehmen Daten und Zahlen. Formeln aus diesem Text werden nicht ausgeführt.
 
 Die Vorschau öffnet die gespeicherte Version. Office-Seiten rendert der Office-Container über den gemeinsamen Socket. Ist er nicht erreichbar, zeigt die Chatkarte nach Möglichkeit einen Auszug. PDF-Dateien rendert der Webcontainer direkt. Die vollständige Druckansicht ist im Editor erreichbar.
 
-Die acht Browserfälle unter `tests/officeview` prüfen manuelle Erstellung, Vorschau, Chatdateien, Öffnen, Download und die Codeanzeige. Sie benötigen ein lokal gebautes `chatbob-office:local`. Vor `npx playwright test --config tests/officeview/playwright.config.ts` den Frontend-Build mit `npm run build -- --outDir .local/office-browser/dist` erstellen.
+Die zehn Browserfälle unter `tests/officeview` prüfen manuelle Erstellung, Vorschau, Chatdateien, automatisches Öffnen, Folgefragen, Download und die Codeanzeige. Sie benötigen ein lokal gebautes `chatbob-office:local`. Vor `npx playwright test --config tests/officeview/playwright.config.ts` den Frontend-Build mit `npm run build -- --outDir .local/office-browser/dist` erstellen.
 
 ## Dokumentprüfung für T11 und T14
 

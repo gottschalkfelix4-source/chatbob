@@ -28,7 +28,64 @@ MARKUP = re.compile(r"\*\*([^*\n]{1,500})\*\*|__([^_\n]{1,500})__|" + "\\x60([^\
 BIG = "Dokument zu groß. Bitte in kürzere Abschnitte aufteilen."
 
 
-def instruction(ext: str) -> str:
+@dataclass(frozen=True)
+class Template:
+    count: int
+    customer: bool
+    english: bool
+    include_data: bool
+
+    @property
+    def fields(self):
+        if self.customer:
+            if self.english:
+                return ["Customer ID", "Company", "Contact", "Phone", "Email", "Address", "Status", "Notes"]
+            return [
+                "Kundennr.",
+                "Firma",
+                "Kontaktperson",
+                "Telefon",
+                "E-Mail",
+                "Anschrift",
+                "Status",
+                "Notizen",
+            ]
+        return ["Name", "Date", "Notes"] if self.english else ["Bezeichnung", "Datum", "Notizen"]
+
+
+def _template(request):
+    q = " ".join(request.casefold().split())
+    if not re.search(
+        r"\b(?:\w*vorlagen?|templates?|blanko\w*|vordruck|zum (?:ausfüllen|eintragen)|leere[ns]? (?:excel\w*|tabelle)|blank spreadsheet)\b",
+        q,
+    ):
+        return None
+    if re.search(r"\b(?:keine|ohne|not a|no|without a) (?:\w*vorlage|template)\b", q):
+        return None
+    match = re.search(
+        r"\b(\d+) *(?:(?:leere|freie|weitere|zusätzliche|empty|blank) )?(?:(?:eingabe|daten)?zeilen?|rows?|kunden|customers|plätze)\b",
+        q,
+    )
+    if match:
+        check(len(match[1]) <= 5 and int(match[1]) <= 5000, BIG, 413)
+    include = bool(
+        re.search(
+            r"\b(?:beispiel(?:e|en|daten|zeilen?|kunden|einträge|datensätze)?|musterdaten|testdaten|sample (?:data|rows?|customers?)|examples?|dummy data|meine[nr]? daten|folgenden daten|my data)\b",
+            q,
+        )
+    ) and not re.search(
+        r"\b(?:ohne|kein\w*|no|without) (?:\w+ )?(?:beispiel\w*|musterdaten|testdaten|sample\w*|examples?|dummy data)\b",
+        q,
+    )
+    return Template(
+        int(match[1]) if match else 30,
+        bool(re.search(r"\b(?:kunden\w*|customers?|clients?)\b", q)),
+        bool(re.search(r"\b(?:template|blank spreadsheet|customers?|clients?)\b", q) and "kunden" not in q),
+        include,
+    )
+
+
+def instruction(ext: str, request: str = "") -> str:
     check(ext in DEFAULT, "Dokumentformat nicht unterstützt", 422)
     purpose = {
         "docx": "Nutze ## und ### für Abschnitte, kurze Absätze, Listen und bei Bedarf Markdown-Tabellen.",
@@ -36,6 +93,20 @@ def instruction(ext: str) -> str:
         "xlsx": "Gib je Blatt eine ## Überschrift und eine Markdown-Tabelle mit eindeutigen Spaltennamen aus. Pro Zeile ein Datensatz. Zahlen als 1234,56, Daten als JJJJ-MM-TT, Prozent mit %, Geld mit Währung. Kennungen mit führenden Nullen beibehalten. Keine Formeln.",
         "pptx": "Trenne Folien mit einer eigenen Zeile ---. Jede Folie beginnt mit ## und kurzem Titel. Dann 3 bis 5 konkrete Stichpunkte oder eine kleine Markdown-Tabelle. Die erste Zeile # ist der Titel der Präsentation.",
     }
+    if ext == "xlsx" and (template := _template(request)):
+        purpose[ext] = (
+            "Excel-Vorlage mit ## Abschnitt und je einer Markdown-Tabelle mit eindeutigen Spaltennamen und Trennzeile. "
+            + (
+                "Nur ausdrücklich gewünschte Datensätze ergänzen. "
+                if template.include_data
+                else "Nur Tabellenkopf, keine Daten oder Beispielzeilen. "
+            )
+            + f"Die Datei ergänzt automatisch {template.count} leere Eingabezeilen. Keine Formeln."
+        )
+        if template.customer:
+            purpose[ext] += (
+                " Falls keine Spalten vorgegeben sind, verwende " + ", ".join(template.fields) + "."
+            )
     return (
         "Schreibe in der Sprache der Anfrage direkt den fertigen Dokumentinhalt in Markdown, beginnend mit # Titel. "
         + purpose[ext]
@@ -298,10 +369,56 @@ def _typed(value, header):
     return number, "#,##0.00####" if "." in num else "#,##0"
 
 
-def _excel(title, blocks):
+def _template_blocks(title, blocks, template):
+    if title == DEFAULT["xlsx"]:
+        if template.customer:
+            title = "Customer list" if template.english else "Kundenliste"
+        else:
+            title = "Template" if template.english else "Vorlage"
+    section = "Contacts" if template.english else "Kontakte"
+    if not template.customer:
+        section = "Entries" if template.english else "Einträge"
+    result = []
+    for b in blocks:
+        if b.kind in ("heading", "sub") and b.text != title:
+            section = b.text
+        if b.rows:
+            headers = b.rows[0]
+            if (
+                len(headers) == 2
+                and headers[0].casefold() in ("feld", "spalte", "column", "field")
+                and headers[1].casefold() in ("beschreibung", "description", "beispiel", "example")
+            ):
+                continue
+            rows = [headers]
+            if template.include_data:
+                rows.extend(row for row in b.rows[1:] if any(row))
+            result.extend([Block("heading", section), Block("table", rows=rows)])
+    if not result:
+        fields = template.fields
+        for b in blocks:
+            if b.kind not in ("body", "code"):
+                continue
+            line = re.sub(r"(?i)^(?:spalten|felder|columns|fields):\s*", "", _plain(b.text))
+            split = _cells(line) if "|" in line else re.split(r"[\t;,]\s*", line)
+            if (
+                1 < len(split) <= 64
+                and all(0 < len(s) <= 55 for s in split)
+                and not line.endswith((".", "!"))
+            ):
+                fields = split
+                break
+        result = [Block("heading", section), Block("table", rows=[fields])]
+    size = sum((len(b.rows) + template.count + 2) * len(b.rows[0]) for b in result if b.rows)
+    check(size <= 75000, BIG, 413)
+    return title, result
+
+
+def _excel(title, blocks, template=None):
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
 
     from .office import binary
 
@@ -325,22 +442,92 @@ def _excel(title, blocks):
         ws.page_setup.fitToWidth = 1
         ws.page_setup.fitToHeight = 0
         ws.sheet_properties.tabColor = TEAL
-        ws.freeze_panes = "A2"
-        ws.print_title_rows = "1:1"
+        head = 3 if template else 1
+        ws.freeze_panes = f"A{head + 1}"
+        ws.print_title_rows = f"1:{head}"
         widths = [min(51, max(14, max(len(r[col]) for r in rows) + 4)) for col in range(len(rows[0]))]
+        formats = [None] * len(widths)
+        if template:
+            ws.page_setup.orientation = "landscape"
+            ws.sheet_properties.tabColor = "243B50"
+            for y, label, size in [(1, title, 17), (2, name, 12)]:
+                cell = ws.cell(y, 1, label)
+                cell.data_type = "s"
+                cell.quotePrefix = label.lstrip().startswith(("=", "+", "-", "@"))
+                cell.font = Font(name="Calibri", size=size, bold=True, color="243B50")
+                cell.alignment = Alignment(vertical="center", indent=1, shrink_to_fit=True)
+                ws.row_dimensions[y].height = 34 if y == 1 else 25
+                if y == 1:
+                    cell.border = Border(bottom=Side(style="thin", color="ADCAD9"))
+                if len(widths) > 1:
+                    ws.merge_cells(start_row=y, start_column=1, end_row=y, end_column=len(widths))
+            rows = [*rows, *([[None] * len(widths)] * template.count)]
+            for i, label in enumerate(rows[0]):
+                key = re.sub(r"[\s.:-]+", "", label.casefold())
+                minimum = 19
+                if key in ("notizen", "notes", "adresse", "anschrift", "address", "bemerkungen"):
+                    minimum = 38
+                elif key in ("email", "emailadresse", "mail"):
+                    minimum = 33
+                elif key in ("firma", "company", "kontaktperson", "name", "ansprechpartner", "contact"):
+                    minimum = 27
+                widths[i] = min(55, max(widths[i], minimum, len(label) + 6))
+                if key in (
+                    "kundennr",
+                    "kundennummer",
+                    "kundenid",
+                    "customerid",
+                    "id",
+                    "telefon",
+                    "tel",
+                    "phone",
+                    "mobil",
+                    "mobilnummer",
+                    "telefonnummer",
+                    "plz",
+                    "postleitzahl",
+                    "zip",
+                    "postcode",
+                    "iban",
+                    "sku",
+                ):
+                    formats[i] = "@"
+                elif key in ("datum", "date", "geburtsdatum"):
+                    formats[i] = "dd.mm.yyyy"
+                if template.customer and key in ("status", "kundenstatus") and len(rows) > 1:
+                    criteria = (
+                        '"Prospect,Active,Inactive"' if template.english else '"Interessent,Aktiv,Inaktiv"'
+                    )
+                    validation = DataValidation(
+                        type="list",
+                        formula1=criteria,
+                        allow_blank=True,
+                        showDropDown=False,
+                        showErrorMessage=True,
+                    )
+                    ws.add_data_validation(validation)
+                    col = get_column_letter(i + 1)
+                    validation.add(f"{col}4:{col}{len(rows) + 2}")
         for x, width in enumerate(widths, 1):
             ws.column_dimensions[get_column_letter(x)].width = width
         fonts = [
             Font(name="Calibri", size=11, color=color, bold=bold)
             for color, bold in (("FFFFFF", True), (INK, False))
         ]
-        fills = [PatternFill("solid", fgColor=v) for v in (TEAL, SOFT, "FFFFFF")]
+        colors = ("243B50", "FFFCF2", "FFF5D9") if template else (TEAL, SOFT, "FFFFFF")
+        fills = [PatternFill("solid", fgColor=v) for v in colors]
         align = Alignment(vertical="center", wrap_text=True)
-        for y, row in enumerate(rows, 1):
+        heading = Alignment(horizontal="center", vertical="center", wrap_text=True) if template else align
+        for y, row in enumerate(rows, head):
             lines = 1
             for x, text in enumerate(row, 1):
                 cell = ws.cell(y, x)
-                val, fmt = _typed(text, rows[0][x - 1]) if typed and y > 1 else (text, None)
+                if y == head or not typed:
+                    val, fmt = text, None
+                elif text is None or formats[x - 1] == "@":
+                    val, fmt = text, formats[x - 1]
+                else:
+                    val, fmt = _typed(text, rows[0][x - 1])
                 if isinstance(val, str):
                     check(len(val) <= 32767, BIG, 413)
                     cell.value = val
@@ -352,12 +539,12 @@ def _excel(title, blocks):
                     cell.value = val
                 if fmt:
                     cell.number_format = fmt
-                cell.font = fonts[int(y != 1)]
-                cell.fill = fills[0 if y == 1 else 1 + y % 2]
-                cell.alignment = align
-            ws.row_dimensions[y].height = min(390, max(28 if y == 1 else 21, lines * 16 + 6))
+                cell.font = fonts[int(y != head)]
+                cell.fill = fills[0 if y == head else 1 + y % 2]
+                cell.alignment = heading if y == head else align
+            ws.row_dimensions[y].height = min(390, max(28 if y == head else 21, lines * 16 + 6))
         if len(rows) > 1:
-            ws.auto_filter.ref = ws.dimensions
+            ws.auto_filter.ref = f"A{head}:{get_column_letter(len(widths))}{head + len(rows) - 1}"
 
     section = title
     notes = []
@@ -634,12 +821,16 @@ def _pdf(title, blocks):
     return output.getvalue()
 
 
-def build(ext: str, text: str) -> tuple[str, bytes]:
+def build(ext: str, text: str, request: str = "") -> tuple[str, bytes]:
     """Produce native bytes. The caller validates with the editor parser before storage."""
     check(ext in DEFAULT, "Dokumentformat nicht unterstützt", 422)
     try:
         title, blocks = _parse(ext, text)
-        raw = {"docx": _word, "pdf": _pdf, "pptx": _slides, "xlsx": _excel}[ext](title, blocks)
+        if ext == "xlsx" and (template := _template(request)):
+            title, blocks = _template_blocks(title, blocks, template)
+            raw = _excel(title, blocks, template)
+        else:
+            raw = {"docx": _word, "pdf": _pdf, "pptx": _slides, "xlsx": _excel}[ext](title, blocks)
         return _filename(title, ext), raw
     except HTTPException:
         raise

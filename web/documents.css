@@ -57,21 +57,109 @@
   padding: 3px;
 }
 .docHead {
-  height: var(--head);
+  min-height: 52px;
   border: 0;
   gap: 6px;
-  padding: 8px 14px;
+  padding: 6px 10px;
+  overflow: visible;
 }
-.docHead .grow {
+.docIdentity,
+.docActions,
+.docHead > .icon,
+.docHead .docZoom {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 37px;
+  background: color-mix(in srgb, var(--ink) 9%, var(--paper));
+  border-radius: 24px;
+  color: var(--ink);
+  border: 0;
+}
+.docIdentity {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: auto;
+  padding: 0 13px;
+  gap: 7px;
+}
+.docIdentity .fileicon {
+  width: 18px;
+  height: 18px;
+}
+.docIdentity .fileicon.docx {
+  color: #4385ec;
+}
+.docIdentity .fileicon.pptx {
+  color: #e97545;
+}
+.docIdentity .fileicon.xlsx {
+  color: #21ae6b;
+}
+.docIdentity strong {
+  min-width: 0;
+  font-weight: 600;
+  line-height: 1.3;
+  font-size: 14px;
+}
+.docSuffix {
+  text-transform: uppercase;
+  flex: none;
+  font: 600 11px/1.5 var(--font, sans-serif);
+  border-radius: 6px;
+  background: var(--paper);
+  padding: 0 5px;
+}
+.docIdentity small {
   display: flex;
-  flex-direction: column;
-}
-.docHead small {
+  align-items: center;
+  gap: 4px;
+  border-left: 1px solid var(--edge);
+  padding-left: 9px;
+  margin-left: 3px;
   font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
 }
-.docHead strong {
-  font-weight: 620;
-  font-size: 16px;
+.docIdentity small svg {
+  width: 14px;
+  height: 14px;
+}
+.docHead .docZoom {
+  padding: 0 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
+}
+.docHead .docZoom svg {
+  width: 13px;
+  height: 13px;
+}
+.docHead .icon,
+.docHead .docShare {
+  min-width: 37px;
+  width: 37px;
+  min-height: 37px;
+  height: 37px;
+  padding: 0;
+  justify-content: center;
+  color: var(--ink);
+  border-radius: 24px;
+}
+.docHead .docShare {
+  width: auto;
+  padding-inline: 9px;
+  gap: 6px;
+  font-size: 14px;
+}
+.docHead button:hover,
+.docHead button[data-state="open"] {
+  background: color-mix(in srgb, var(--ink) 14%, var(--paper));
+}
+.docHead button svg {
+  width: 17px;
+  height: 17px;
 }
 .editor > .tabs {
   padding: 0 16px;
@@ -828,4 +916,158 @@
 }
 .editor > .notice {
   display: block;
+}
+.docFoot b {
+  font-weight: inherit;
+}
+.docCompact .docFoot {
+  padding: 3px 8px calc(3px + env(safe-area-inset-bottom));
+  min-height: 38px;
+  gap: 4px;
+}
+.docCompact .docFoot button {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 13px;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+  border: none;
+}
+.docCompact .docFoot .icon {
+  min-width: 30px;
+  width: 30px;
+  height: 30px;
+}
+.docCompact .docFoot button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.docCompact .docFoot .primary {
+  color: var(--ink);
+}
+.docCompact .docFoot button svg {
+  display: block;
+}
+.docCompact:has(.workGrid) > :is(.docHead, .docFoot) {
+  --paper: #060606;
+  --ink: #f0f0f0;
+  --muted: #c5c5c5;
+  --line: #292929;
+  --edge: #565656;
+  --hover: #333;
+  background: var(--paper);
+  color: var(--ink);
+}
+.docCompact:has(.workGrid)
+  .docHead
+  > :is(.docIdentity, .docActions, .docZoom, .icon) {
+  background: #303030;
+}
+.docCompact:has(.workGrid) .docHead button:is(:hover, [data-state="open"]) {
+  background: #464646;
+}
+.docCompact:has(.workGrid) .docFoot button:focus-visible,
+.docCompact:has(.workGrid) .docHead button:focus-visible {
+  outline-color: #84bdff;
+}
+@container (max-width:720px) {
+  .docShare span {
+    display: none;
+  }
+  .docIdentity small:not(.docWorking) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    padding: 0;
+    border: 0;
+  }
+  .docIdentity .docWorking {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@container (max-width:570px) {
+  .docIdentity {
+    padding: 0 9px;
+    gap: 4px;
+    position: relative;
+  }
+  .docIdentity .docWorking {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    max-width: 270px;
+    z-index: 5;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 4px 7px;
+    pointer-events: none;
+  }
+  .docHead .icon,
+  .docHead .docShare,
+  .docHead .docZoom,
+  .docActions,
+  .docIdentity {
+    min-height: 32px;
+    height: 32px;
+  }
+  .docHead .icon,
+  .docHead .docShare {
+    width: 32px;
+    min-width: 32px;
+  }
+  .docHead .docZoom {
+    gap: 2px;
+    padding-inline: 7px;
+  }
+  .docHead .docZoom svg {
+    width: 11px;
+    height: 11px;
+  }
+  .docHead {
+    min-height: 43px;
+    padding-inline: 6px;
+    gap: 3px;
+  }
+  .docCompact .docFoot button:not(.primary) b {
+    display: none;
+  }
+}
+@container (max-width:430px) {
+  .docHead {
+    flex-wrap: wrap;
+  }
+  .docIdentity {
+    flex: 1 1 100%;
+    padding-inline: 8px;
+    background: transparent;
+    min-height: 24px;
+    height: 24px;
+  }
+  .docIdentity small:not(.docWorking),
+  .docIdentity small.docWorking {
+    position: static;
+    clip-path: none;
+    width: auto;
+    height: auto;
+    max-width: 42%;
+    padding: 0;
+    border: 0;
+    margin-left: auto;
+    background: none;
+  }
+  .docHead .docZoom {
+    margin-right: auto;
+  }
+  .docHead .docActions {
+    margin-left: auto;
+  }
+  .docCompact .docFoot button b {
+    display: none;
+  }
 }

@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useLayoutEffect } from "react";
 import {
   ArrowDownAZ,
-  ArrowUpAZ,
+  X,
   Bold,
   ChartColumn,
   ChevronDown,
@@ -9,12 +9,8 @@ import {
   ChevronRight,
   Filter,
   Plus,
-  Search,
-  TableCellsSplit,
-  TableProperties,
   Rows3,
   Columns3,
-  Sigma,
   Highlighter,
   PaintBucket,
   Pin,
@@ -22,7 +18,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { t, lang, type Obj } from "./api";
-import { Icon, Drop, Field, Modal, Find } from "./ui";
+import { Icon, Drop, Modal } from "./ui";
+import "./grid.css";
 import { useHub } from "./state";
 
 export interface EditorProps {
@@ -157,6 +154,14 @@ export function Grid({
     [address, go] = useState(adr),
     [start, row] = useState(0),
     [left, column] = useState(0);
+  const [filterCol, setFilterCol] = useState("");
+  const inputFilter = useRef<HTMLInputElement>(null);
+  const cancelFormula = useRef(false);
+  const extension = useRef<{
+    from: string;
+    to: string;
+    selection: string;
+  } | null>(null);
   const [filter, search] = useState(""),
     [charts, graph] = useState(true),
     [filterOpen, setFilter] = useState(false);
@@ -168,16 +173,65 @@ export function Grid({
   const csv = ext !== "xlsx";
   const locale = h.user.prefs.locale || (lang === "de" ? "de-DE" : "en-US");
   const choose = (x: string) => select(sheet.name + "!" + x);
-  const count = Math.max(sheet.rows + 5, 18),
-    cols = Math.max(sheet.cols + 3, 8);
+  const count = Math.min(50000, Math.max(sheet.rows + 5, 42, b, d)),
+    cols = Math.min(512, Math.max(sheet.cols + 3, 13, a, c));
+  const [filterStart, filterEnd] = (sheet.filter || "").split(":");
+  const [filterLeft, filterRow] = coord(filterStart);
+  const [filterRight, filterLast] = coord(filterEnd || filterStart);
+  function openFilter(letter = "") {
+    const opening = !filterOpen || letter !== filterCol;
+    setFilterCol(opening ? letter : "");
+    setFilter(opening);
+    search("");
+    row(0);
+    if (opening) requestAnimationFrame(() => inputFilter.current?.focus());
+  }
+  const spans = useMemo(() => {
+    const map = new Map<string, { key: string; start: number; end: number }>();
+    for (const rg of sheet.merged || []) {
+      const [x, y] = rg.split(":");
+      const [i, j] = coord(x),
+        [k, l] = coord(y);
+      if (
+        j !== l ||
+        k > 512 ||
+        i >= k ||
+        Math.floor((i - 1) / 20) !== Math.floor((k - 1) / 20)
+      )
+        continue;
+      for (let z = i; z <= k; z++)
+        map.set(col(z) + j, { key: x, start: i, end: k });
+    }
+    return map;
+  }, [sheet.merged]);
+  const options = useMemo(() => {
+    for (const rule of sheet.choices || []) {
+      for (const rg of rule.ranges) {
+        const [x, y] = rg.split(":");
+        const [i, j] = coord(x),
+          [k, l] = coord(y || x);
+        if (a >= i && a <= k && b >= j && b <= l)
+          return rule.values as string[];
+      }
+    }
+  }, [sheet.choices, a, b]);
+
   const width = Math.round(115 * zoom),
-    height = Math.round(32 * zoom);
-  useEffect(() => {
+    height = Math.round(24 * zoom);
+  const rowSize = (r: number) =>
+    Math.max(height, Math.round((sheet.heights?.[r] || 0) * 1.333 * zoom));
+  const columnSize = (l: string) =>
+    sheet.widths?.[l] ? Math.round((sheet.widths[l] * 7 + 8) * zoom) : width;
+  useLayoutEffect(() => {
     go(adr);
     type(String(value));
-    row(Math.max(0, Math.floor((b - 1) / 80) * 80));
+    const offset = rows.indexOf(b);
+    if (offset >= 0) row(Math.floor(offset / 80) * 80);
     column(Math.max(0, Math.floor((a - 1) / 20) * 20));
   }, [anchor, value]);
+  useEffect(() => {
+    if (query || !anchor) row(0);
+  }, [query]);
   useEffect(() => {
     const el = wrap.current?.querySelector("[aria-selected=true]");
     if (el && !drag.current)
@@ -194,24 +248,50 @@ export function Grid({
     const s = (filter || query).toLocaleLowerCase();
     if (!s) return Array.from({ length: count }, (_, i) => i + 1);
     const hits = new Set<number>();
+    if (filterCol && filter)
+      for (let i = 1; i <= Math.min(filterRow, count); i++) hits.add(i);
     for (const [k, v] of Object.entries(cells) as [string, Obj][])
       if (
-        String(v.value).toLowerCase().includes(s) ||
-        String(v.raw).toLowerCase().includes(s)
+        (!filterCol ||
+          !filter ||
+          (k === filterCol + coord(k)[1] && coord(k)[1] <= filterLast)) &&
+        (String(v.value ?? "")
+          .toLocaleLowerCase()
+          .includes(s) ||
+          String(v.raw ?? "")
+            .toLocaleLowerCase()
+            .includes(s))
       )
         hits.add(coord(k)[1]);
     return [...hits].sort((a, b) => a - b);
-  }, [filter, query, cells, count]);
+  }, [filter, filterCol, filterRow, filterLast, query, cells, count]);
   function update(s: string, key = first) {
     if (s !== String(cells[key]?.raw ?? "") && editable)
       apply({ target: sheet.name + "!" + key, value: s });
     enter("");
   }
   function move(x: number, y: number, extend = false) {
-    const pos =
-      col(Math.min(512, Math.max(1, a + x))) +
-      Math.max(1, Math.min(50000, b + y));
-    choose(extend ? range(first, pos) : pos);
+    const previous =
+      extension.current?.selection === anchor ? extension.current : null;
+    const origin = extend && previous ? previous.from : first;
+    const active = extend && previous ? previous.to : first;
+    const [u, v] = coord(active);
+    const span = spans.get(active);
+    const xx = x > 0 && span ? span.end : u;
+    const index = rows.indexOf(v);
+    const yy =
+      y && (filter || query)
+        ? (rows[Math.max(0, Math.min(rows.length - 1, index + y))] ?? v)
+        : v + y;
+    const next =
+      col(Math.min(512, Math.max(1, xx + x))) +
+      Math.max(1, Math.min(50000, yy));
+    const pos = spans.get(next)?.key || next;
+    const address = extend && origin !== pos ? range(origin, pos) : pos;
+    extension.current = extend
+      ? { from: origin, to: pos, selection: sheet.name + "!" + address }
+      : null;
+    choose(address);
   }
   function action(op: string, val: any) {
     apply({ op, target: sheet.name + "!" + adr, value: val });
@@ -250,14 +330,32 @@ export function Grid({
   }, []);
   // Keep the active cell reachable even when a frozen pane would occupy
   // the entire window after zooming or opening a software keyboard.
-  const pinnedRows = Math.max(
-    0,
-    Math.min(freezeRow - 1, Math.floor(space.height / height) - 3),
-  );
-  const pinnedCols = Math.max(
-    0,
-    Math.min(freezeCol - 1 - left, Math.floor((space.width - 42) / width) - 1),
-  );
+  const page = rows.slice(start, start + 80);
+  const tops = [height],
+    offsets = [42];
+  for (const r of page) tops.push(tops.at(-1)! + rowSize(r));
+  for (const l of letters) offsets.push(offsets.at(-1)! + columnSize(l));
+  const pinnedRows = page.filter(
+    (r, i) => r < freezeRow && tops[i + 1] <= space.height - height * 2,
+  ).length;
+  const pinnedCols = letters.filter(
+    (l, i) => i + left + 1 < freezeCol && offsets[i + 1] <= space.width - width,
+  ).length;
+  const chooseAddress = () => {
+    const addresses = address.split(":");
+    if (
+      !/^[A-Z]{1,2}[1-9]\d{0,4}(:[A-Z]{1,2}[1-9]\d{0,4})?$/.test(address) ||
+      !addresses.every((k) => coord(k)[0] <= 512 && coord(k)[1] <= 50000)
+    ) {
+      go(adr);
+      return;
+    }
+    choose(
+      addresses[1]
+        ? range(addresses[0], addresses[1])
+        : spans.get(address)?.key || address,
+    );
+  };
   useEffect(() => {
     const el = wrap.current?.querySelector(".cursor");
     if (el && !drag.current && space.height)
@@ -316,10 +414,8 @@ export function Grid({
         )}
         <Icon
           label={t("Filtern", "Filter")}
-          onClick={() => {
-            setFilter(!filterOpen);
-            search("");
-          }}
+          aria-pressed={filterOpen}
+          onClick={() => (filterOpen ? openFilter(filterCol) : openFilter())}
         >
           <Filter />
         </Icon>
@@ -404,14 +500,44 @@ export function Grid({
         )}
       </div>
       {filterOpen && (
-        <Find
-          value={filter}
-          onChange={(s) => {
-            search(s);
-            row(0);
-          }}
-          autoFocus
-        />
+        <div className="gridFilter">
+          <Filter aria-hidden="true" />
+          <label>
+            {filterCol
+              ? filterCol +
+                " · " +
+                String(cells[filterCol + filterRow]?.value || "")
+              : t("Alle Spalten", "All columns")}
+          </label>
+          <input
+            ref={inputFilter}
+            aria-label={t("Zeilen filtern", "Filter rows")}
+            placeholder={t("Enthält …", "Contains …")}
+            type="search"
+            value={filter}
+            onChange={(e) => {
+              search(e.target.value);
+              row(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                openFilter(filterCol);
+              }
+            }}
+          />
+          <span role="status">
+            {filter
+              ? Math.max(0, rows.length - (filterCol ? filterRow : 0))
+              : ""}
+          </span>
+          <Icon
+            label={t("Filter schließen", "Close filter")}
+            onClick={() => openFilter(filterCol)}
+          >
+            <X />
+          </Icon>
+        </div>
       )}
       <div className="formulaBar">
         <Icon
@@ -427,11 +553,11 @@ export function Grid({
           value={address}
           onChange={(e) => go(e.target.value.toUpperCase())}
           onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              /^[A-Z]{1,2}\d{1,5}(:[A-Z]{1,2}\d{1,5})?$/.test(address)
-            )
-              choose(address);
+            if (e.key === "Enter") chooseAddress();
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              go(adr);
+            }
           }}
         />
         <i>fx</i>
@@ -441,10 +567,15 @@ export function Grid({
           readOnly={!editable}
           value={formula}
           onChange={(e) => type(e.target.value)}
-          onBlur={() => update(formula)}
+          onBlur={() => {
+            if (!cancelFormula.current) update(formula);
+            cancelFormula.current = false;
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
             if (e.key === "Escape") {
+              e.stopPropagation();
+              cancelFormula.current = true;
               type(String(value));
               e.currentTarget.blur();
             }
@@ -465,34 +596,86 @@ export function Grid({
         className="gridScroll scroll"
         ref={wrap}
         style={{
-          scrollPaddingTop: (1 + pinnedRows) * height,
-          scrollPaddingLeft: 42 + pinnedCols * width,
+          scrollPaddingTop: tops[pinnedRows],
+          scrollPaddingLeft: offsets[pinnedCols],
         }}
       >
         <table
           className="cells"
           role="grid"
           aria-label={sheet.name}
+          aria-readonly={!editable}
+          aria-multiselectable="true"
+          data-lines={sheet.gridLines !== false}
+          aria-rowcount={count + 1}
+          aria-colcount={cols + 1}
           style={
             {
               "--ch": height + "px",
               "--cw": width + "px",
               fontSize: 14 * zoom + "px",
+              width: offsets.at(-1),
             } as React.CSSProperties
           }
         >
+          <colgroup>
+            <col style={{ width: 42 }} />
+            {letters.map((l) => (
+              <col key={l} style={{ width: columnSize(l) }} />
+            ))}
+          </colgroup>
           <thead>
             <tr>
-              <th></th>
-              {letters.map((l) => (
-                <th key={l}>{l}</th>
+              <th aria-label={t("Markierung", "Selection")}></th>
+              {letters.map((l, i) => (
+                <th
+                  key={l}
+                  scope="col"
+                  data-active={left + i + 1 >= a && left + i + 1 <= c}
+                  style={{
+                    left: i < pinnedCols ? offsets[i] : undefined,
+                    zIndex: i < pinnedCols ? 8 : 7,
+                  }}
+                >
+                  <button
+                    tabIndex={-1}
+                    aria-label={t("Spalte ", "Column ") + l}
+                    onClick={() =>
+                      choose(l + "1:" + l + Math.max(sheet.rows, b, 1))
+                    }
+                  >
+                    {l}
+                  </button>
+                </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {rows.slice(start, start + 80).map((r, ri) => (
-              <tr key={r}>
-                <th>{r}</th>
+            {page.map((r, ri) => (
+              <tr
+                key={r}
+                aria-rowindex={r + 1}
+                style={{ "--ch": rowSize(r) + "px" } as React.CSSProperties}
+              >
+                <th
+                  scope="row"
+                  data-active={r >= b && r <= d}
+                  style={
+                    ri < pinnedRows ? { top: tops[ri], zIndex: 7 } : undefined
+                  }
+                >
+                  <button
+                    tabIndex={-1}
+                    aria-label={t("Zeile ", "Row ") + r}
+                    onClick={() =>
+                      choose(
+                        "A" + r + ":" + col(Math.max(sheet.cols, a, 1)) + r,
+                      )
+                    }
+                  >
+                    {r}
+                  </button>
+                </th>
                 {letters.map((l, i) => {
                   const key = l + r,
                     z = cells[key] || {},
@@ -501,15 +684,22 @@ export function Grid({
                       r <= d &&
                       i + 1 + left >= a &&
                       i + 1 + left <= c;
+                  const span = spans.get(key);
+                  if (span && span.key !== key) return null;
+                  const isHeader =
+                    !!sheet.filter &&
+                    r === filterRow &&
+                    i + 1 + left >= filterLeft &&
+                    i + 1 + left <= filterRight;
                   const fixed: React.CSSProperties = {};
                   if (ri < pinnedRows) {
                     fixed.position = "sticky";
-                    fixed.top = (ri + 1) * height;
+                    fixed.top = tops[ri];
                     fixed.zIndex = 3;
                   }
                   if (i < pinnedCols) {
                     fixed.position = "sticky";
-                    fixed.left = 42 + i * width;
+                    fixed.left = offsets[i];
                     fixed.zIndex = fixed.top ? 5 : 2;
                   }
                   const inDark =
@@ -517,7 +707,20 @@ export function Grid({
                   const style = {
                     ...fixed,
                     background: z.fill ? "#" + z.fill : undefined,
-                    color: z.fill ? (inDark ? "white" : "#222") : undefined,
+                    color: z.ink
+                      ? "#" + z.ink
+                      : z.fill
+                        ? inDark
+                          ? "white"
+                          : "#222"
+                        : undefined,
+                    textAlign: z.align,
+                    fontSize: z.size
+                      ? Math.min(
+                          rowSize(r) - 4,
+                          Math.round(z.size * 1.333 * zoom),
+                        )
+                      : undefined,
                     fontWeight: z.bold ? 650 : undefined,
                   };
                   const label = display(z, locale);
@@ -526,6 +729,10 @@ export function Grid({
                       key={key}
                       tabIndex={key === first ? 0 : -1}
                       data-cell={key}
+                      aria-colindex={i + left + 2}
+                      colSpan={span ? span.end - span.start + 1 : undefined}
+                      data-filter={isHeader}
+                      data-options={editable && !!options && key === first}
                       aria-label={key + " " + label}
                       aria-selected={selected}
                       className={
@@ -538,7 +745,8 @@ export function Grid({
                       style={style}
                       title={key + " · " + (z.raw ?? "")}
                       onPointerDown={(e) => {
-                        if (edit === key) return;
+                        if (edit === key || e.button !== 0) return;
+                        extension.current = null;
                         drag.current = e.shiftKey ? first : key;
                         choose(e.shiftKey ? range(first, key) : key);
                       }}
@@ -562,6 +770,18 @@ export function Grid({
                           ArrowUp: [0, -1],
                           ArrowDown: [0, 1],
                         };
+                        if (e.ctrlKey && !e.altKey && e.code === "Space") {
+                          e.preventDefault();
+                          choose(l + "1:" + l + Math.max(sheet.rows, b, 1));
+                          return;
+                        }
+                        if (e.shiftKey && e.code === "Space") {
+                          e.preventDefault();
+                          choose(
+                            "A" + r + ":" + col(Math.max(sheet.cols, a, 1)) + r,
+                          );
+                          return;
+                        }
                         if (e.key in moves) {
                           e.preventDefault();
                           const [x, y] = moves[e.key];
@@ -589,13 +809,56 @@ export function Grid({
                           onKeyDown={(e) => {
                             if (e.key === "Enter") e.currentTarget.blur();
                             if (e.key === "Escape") {
+                              e.stopPropagation();
                               e.currentTarget.value = z.raw ?? "";
                               enter("");
                             }
                           }}
                         />
                       ) : (
-                        label
+                        <>
+                          {label}
+                          {isHeader && (
+                            <button
+                              className="columnFilter"
+                              aria-label={
+                                t("Spalte filtern", "Filter column") +
+                                " " +
+                                l +
+                                " · " +
+                                label
+                              }
+                              aria-expanded={filterOpen && filterCol === l}
+                              onFocus={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onClick={() => openFilter(l)}
+                            >
+                              {filterCol === l ? <Filter /> : <ChevronDown />}
+                            </button>
+                          )}
+                          {editable && options && key === first && !end && (
+                            <select
+                              className="cellChoice"
+                              aria-label={
+                                t("Auswahl für ", "Options for ") + key
+                              }
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              value={z.raw ?? ""}
+                              onChange={(e) => update(e.target.value, key)}
+                            >
+                              <option value="">{t("Leer", "Blank")}</option>
+                              {options.map((v, i) => (
+                                <option key={i} value={v}>
+                                  {v}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </>
                       )}
                     </td>
                   );
@@ -618,6 +881,10 @@ export function Grid({
               onClick={() => {
                 select(s.name + "!A1");
                 search("");
+                setFilterCol("");
+                setFilter(false);
+                enter("");
+                if (wrap.current) wrap.current.scrollTo(0, 0);
               }}
             >
               {s.name}
@@ -668,12 +935,14 @@ export function Grid({
           </div>
         )}
       </div>
-      <div className="sheetStats">
-        {adr} · {numeric.length} {t("Zahlen", "numbers")} · Σ{" "}
-        {sum.toLocaleString(locale)}
-        {numeric.length > 1 &&
-          " · Ø " + (sum / numeric.length).toLocaleString(locale)}
-      </div>
+      {(numeric.length > 0 || end) && (
+        <div className="sheetStats">
+          {adr} · {numeric.length} {t("Zahlen", "numbers")} · Σ{" "}
+          {sum.toLocaleString(locale)}
+          {numeric.length > 1 &&
+            " · Ø " + (sum / numeric.length).toLocaleString(locale)}
+        </div>
+      )}
       {plot && (
         <Modal
           title={t("Auswertung", "Analysis") + " · " + adr}

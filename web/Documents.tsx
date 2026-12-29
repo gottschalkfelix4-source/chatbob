@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, Component, type ReactNode } from "react";
 import {
   X,
+  ChevronDown,
+  Printer,
+  SlidersHorizontal,
+  Share,
+  Eye,
+  FileDiff,
   Maximize2,
   Minimize2,
   ChevronLeft,
@@ -228,6 +234,39 @@ function Editor({
   const changing = useRef(false),
     last = useRef(0),
     dirty = useRef(false);
+  const editor = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const ready = (event: Event) => {
+      if ((event as CustomEvent).detail !== file.id) return;
+      const active = document.activeElement;
+      if (
+        loading ||
+        !obj ||
+        !orig ||
+        !!q.error ||
+        !!error ||
+        !!draftError ||
+        busy ||
+        changing.current ||
+        unsaved.current ||
+        confirm ||
+        !!ops.length ||
+        !!future.length ||
+        !!proposal ||
+        !!file.proposal ||
+        !!file.source ||
+        obj.rev !== file.rev ||
+        (active &&
+          editor.current?.contains(active) &&
+          active.matches(
+            "textarea:not([readonly]), input:not([readonly]), [contenteditable=true]",
+          ))
+      )
+        event.preventDefault();
+    };
+    window.addEventListener("bob:document-ready", ready);
+    return () => window.removeEventListener("bob:document-ready", ready);
+  });
   const placed = file.anchor;
   const [checked, verify] = useState<Ref>();
   useEffect(() => {
@@ -270,7 +309,10 @@ function Editor({
         if (!file.proposal) etag.current = d._etag ?? null;
         if (d.base === file.rev && d.changes?.length) {
           edit(d.changes);
-          if (file.proposal) show("changes");
+          if (file.proposal)
+            show(
+              file.gridProposal && orig.type === "sheet" ? "edit" : "changes",
+            );
           propose(file.proposal || d.proposal);
         } else if (d.changes?.length && obj.rev === file.rev)
           setError(
@@ -479,13 +521,36 @@ function Editor({
       t("Änderungen", "Changes") +
       (changes.length ? " (" + changes.length + ")" : "");
   options.history = t("Versionen", "Versions");
+  const compact = office || ["csv", "tsv"].includes(ext);
+  const canShare =
+    !file.source &&
+    !obj.expires &&
+    obj.rev === file.rev &&
+    obj.owner === h.user.id &&
+    !obj.meta.team &&
+    h.can("share");
+  const suffix =
+    ext && obj.name.toLowerCase().endsWith("." + ext)
+      ? obj.name.slice(-ext.length - 1)
+      : "";
+  const analyze = h.can("office") && ["xlsx", "csv", "tsv"].includes(ext);
+  const zoomLabel = Math.round(zoom * 100) + " %";
   return (
-    <section className="editor">
+    <section ref={editor} className={"editor" + (compact ? " docCompact" : "")}>
       <header className="docHead">
-        <KindIcon ext={ext} />
-        <div className="grow">
-          <strong className="ellipsis">{obj.name}</strong>
-          <small>
+        <div className="docIdentity" title={obj.name}>
+          <KindIcon ext={ext} />
+          <strong className="ellipsis">
+            {suffix ? obj.name.slice(0, -suffix.length) : obj.name}
+          </strong>
+          {suffix && <b className="docSuffix">{suffix}</b>}
+          <small
+            role="status"
+            className={exporting || busy || ops.length ? "docWorking" : ""}
+          >
+            {!editable && !media && (
+              <Eye aria-label={t("Nur anzeigen", "View only")} />
+            )}
             {file.source && t("Quelle · ", "Source · ")}v{file.rev} ·{" "}
             {exporting ? (
               <OfficeStatus
@@ -506,60 +571,157 @@ function Editor({
             )}
           </small>
         </div>
-        {canDownload && (
+        {compact && (
           <Drop
             align="end"
             trigger={
-              <Icon label={t("Herunterladen", "Download")}>
-                <Download />
-              </Icon>
+              <button
+                className="docZoom quiet"
+                aria-label={"Zoom " + zoomLabel}
+              >
+                {zoomLabel}
+                <ChevronDown />
+              </button>
             }
             items={[
-              { label: obj.name, click: () => save(download, obj.name) },
-              ...(["csv", "tsv"].includes(ext)
-                ? ["csv", "tsv"].map((fmt) => ({
-                    label: t(
-                      "Sichere " + fmt.toUpperCase() + "-Datei",
-                      "Safe " + fmt.toUpperCase() + " file",
-                    ),
-                    click: () =>
-                      save(
-                        download + "&format=" + fmt,
-                        obj.name.replace(/\.\w+$/, "." + fmt),
-                      ),
-                  }))
-                : []),
-              (office || ["csv", "tsv", "md", "txt"].includes(ext)) && {
-                label: "PDF",
-                disabled: exporting,
-                click: async () => {
-                  setExporting(true);
-                  try {
-                    await save(
-                      download + "&format=pdf",
-                      obj.name.replace(/\.\w+$/, ".pdf"),
-                    );
-                  } finally {
-                    setExporting(false);
-                  }
-                },
-              },
-              ["csv", "tsv"].includes(ext) && {
-                label: "XLSX",
+              {
+                label: t("Vergrößern", "Zoom in"),
+                icon: Plus,
+                disabled: zoom >= 2.4,
                 click: () =>
-                  save(
-                    download + "&format=xlsx",
-                    obj.name.replace(/\.\w+$/, ".xlsx"),
-                  ),
+                  setZoom(Math.min(240, Math.round(zoom * 100) + 10) / 100),
               },
               {
-                label: t("Extrahierter Text", "Extracted text"),
-                click: () => save(download + "&format=txt", obj.name + ".txt"),
+                label: t("Verkleinern", "Zoom out"),
+                icon: Minus,
+                disabled: zoom <= 0.6,
+                click: () =>
+                  setZoom(Math.max(60, Math.round(zoom * 100) - 10) / 100),
               },
+              ...[60, 75, 90, 100, 110, 125, 150, 175, 200, 240].map((n) => ({
+                label: n + " %",
+                selected: Math.round(zoom * 100) === n,
+                click: () => setZoom(n / 100),
+              })),
             ]}
           />
         )}
-        <Icon label={t("Vollbild", "Full screen")} onClick={toggle}>
+        <div className="docActions">
+          {canDownload && (
+            <Drop
+              align="end"
+              trigger={
+                <Icon label={t("Herunterladen", "Download")}>
+                  <Download />
+                </Icon>
+              }
+              items={[
+                { label: obj.name, click: () => save(download, obj.name) },
+                ...(["csv", "tsv"].includes(ext)
+                  ? ["csv", "tsv"].map((fmt) => ({
+                      label: t(
+                        "Sichere " + fmt.toUpperCase() + "-Datei",
+                        "Safe " + fmt.toUpperCase() + " file",
+                      ),
+                      click: () =>
+                        save(
+                          download + "&format=" + fmt,
+                          obj.name.replace(/\.\w+$/, "." + fmt),
+                        ),
+                    }))
+                  : []),
+                (office || ["csv", "tsv", "md", "txt"].includes(ext)) && {
+                  label: "PDF",
+                  disabled: exporting,
+                  click: async () => {
+                    setExporting(true);
+                    try {
+                      await save(
+                        download + "&format=pdf",
+                        obj.name.replace(/\.\w+$/, ".pdf"),
+                      );
+                    } finally {
+                      setExporting(false);
+                    }
+                  },
+                },
+                ["csv", "tsv"].includes(ext) && {
+                  label: "XLSX",
+                  click: () =>
+                    save(
+                      download + "&format=xlsx",
+                      obj.name.replace(/\.\w+$/, ".xlsx"),
+                    ),
+                },
+                {
+                  label: t("Extrahierter Text", "Extracted text"),
+                  click: () =>
+                    save(download + "&format=txt", obj.name + ".txt"),
+                },
+              ]}
+            />
+          )}
+          {canShare && (
+            <button
+              className="quiet docShare"
+              aria-label={t("Teilen", "Share")}
+              title={t("Teilen", "Share")}
+              onClick={() => h.open("share", { o: obj })}
+            >
+              <Share />
+              <span>{t("Teilen", "Share")}</span>
+            </button>
+          )}
+          <Drop
+            align="end"
+            trigger={
+              <Icon label={t("Dokumentoptionen", "Document options")}>
+                <SlidersHorizontal />
+              </Icon>
+            }
+            items={[
+              ...Object.entries(options).map(([key, label]) => ({
+                label,
+                selected: tab === key,
+                icon:
+                  key === "history"
+                    ? History
+                    : key === "print"
+                      ? Printer
+                      : key === "changes"
+                        ? FileDiff
+                        : editable
+                          ? Pencil
+                          : Eye,
+                click: () => show(key),
+              })),
+              !media && {
+                label: openFind
+                  ? t("Suche schließen", "Close search")
+                  : t("Suchen", "Search"),
+                icon: Search,
+                click: () => {
+                  find(!openFind);
+                  term("");
+                },
+              },
+              analyze && {
+                label: t("Tabellen analysieren", "Analyze tables"),
+                icon: FileCog,
+                disabled: !!ops.length,
+                click: () => h.open("analysis", { file }),
+              },
+            ]}
+          />
+        </div>
+        <Icon
+          label={
+            full
+              ? t("Vollbild verlassen", "Exit full screen")
+              : t("Vollbild", "Full screen")
+          }
+          onClick={toggle}
+        >
           {full ? <Minimize2 /> : <Maximize2 />}
         </Icon>
         <Icon
@@ -569,44 +731,56 @@ function Editor({
           <X />
         </Icon>
       </header>
-      <Tabs tabs={options} value={tab} change={show} />
-      {!media && (
+      {!compact && <Tabs tabs={options} value={tab} change={show} />}
+      {!media && (!compact || !!ops.length || !!future.length) && (
         <div className="docTools">
-          {h.can("office") && ["xlsx", "csv", "tsv"].includes(ext) && (
+          {!compact && (
+            <>
+              {analyze && (
+                <Icon
+                  label={t("Tabellen analysieren", "Analyze tables")}
+                  disabled={ops.length > 0}
+                  onClick={() => h.open("analysis", { file })}
+                >
+                  <FileCog />
+                </Icon>
+              )}
+              <Icon
+                label={t("Suchen", "Search")}
+                onClick={() => {
+                  find(!openFind);
+                  term("");
+                }}
+              >
+                <Search />
+              </Icon>
+              <Icon
+                label={t("Verkleinern", "Zoom out")}
+                disabled={zoom <= 0.6}
+                onClick={() => setZoom(zoom - 0.1)}
+              >
+                <Minus />
+              </Icon>
+              <button className="quiet zoom" onClick={() => setZoom(1)}>
+                {Math.round(zoom * 100)}%
+              </button>
+              <Icon
+                label={t("Vergrößern", "Zoom in")}
+                disabled={zoom >= 2.4}
+                onClick={() => setZoom(zoom + 0.1)}
+              >
+                <Plus />
+              </Icon>
+            </>
+          )}
+          {compact && options.changes && (
             <Icon
-              label={t("Tabellen analysieren", "Analyze tables")}
-              disabled={ops.length > 0}
-              onClick={() => h.open("analysis", { file })}
+              label={tab === "changes" ? options.edit : options.changes}
+              onClick={() => show(tab === "changes" ? "edit" : "changes")}
             >
-              <FileCog />
+              <FileDiff />
             </Icon>
           )}
-          <Icon
-            label={t("Suchen", "Search")}
-            onClick={() => {
-              find(!openFind);
-              term("");
-            }}
-          >
-            <Search />
-          </Icon>
-          <Icon
-            label={t("Verkleinern", "Zoom out")}
-            disabled={zoom <= 0.6}
-            onClick={() => setZoom(zoom - 0.1)}
-          >
-            <Minus />
-          </Icon>
-          <button className="quiet zoom" onClick={() => setZoom(1)}>
-            {Math.round(zoom * 100)}%
-          </button>
-          <Icon
-            label={t("Vergrößern", "Zoom in")}
-            disabled={zoom >= 2.4}
-            onClick={() => setZoom(zoom + 0.1)}
-          >
-            <Plus />
-          </Icon>
           {editable && (
             <>
               <Icon
@@ -901,10 +1075,38 @@ function Editor({
         )}
       </Isolate>
       <footer className="docFoot">
+        {compact && (
+          <>
+            {tab !== "edit" ? (
+              <Icon label={options.edit} onClick={() => show("edit")}>
+                {editable ? <Pencil /> : <Eye />}
+              </Icon>
+            ) : (
+              office && (
+                <Icon label={options.print} onClick={() => show("print")}>
+                  <Printer />
+                </Icon>
+              )
+            )}
+            {analyze && (
+              <Icon
+                label={t("Tabellen analysieren", "Analyze tables")}
+                disabled={!!ops.length}
+                onClick={() => h.open("analysis", { file })}
+              >
+                <FileCog />
+              </Icon>
+            )}
+            <Icon label={options.history} onClick={() => show("history")}>
+              <History />
+            </Icon>
+          </>
+        )}
         <span className="ellipsis">
           {ops.length ? t("Entwurf", "Draft") : anchor}
         </span>
         <button
+          aria-label={t("Im Chat fragen", "Ask in chat")}
           disabled={!!ops.length}
           title={t(
             "Auswahl der bestätigten Version verwenden",
@@ -915,16 +1117,17 @@ function Editor({
           }
         >
           <MessageCircleQuestion />
-          {t("Im Chat fragen", "Ask in chat")}
+          <b>{t("Im Chat fragen", "Ask in chat")}</b>
         </button>
         {editable && ["sheet", "document", "slides", "text"].includes(type) && (
           <button
             className="primary"
+            aria-label={t("Mit KI bearbeiten", "Edit with AI")}
             disabled={!!ops.length}
             onClick={() => h.attach({ ...file, anchor }, true)}
           >
             <Pencil />
-            {t("Mit KI bearbeiten", "Edit with AI")}
+            <b>{t("Mit KI bearbeiten", "Edit with AI")}</b>
           </button>
         )}
       </footer>

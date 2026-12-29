@@ -1,5 +1,11 @@
 # Chatbob · Arbeitsstand
 
+## 0.2.4
+
+- Neue Dateien öffnen sich automatisch neben dem Chat. Auf schmalen Geräten wechselt man über **Chat** und **Datei**. Die Dateikarte öffnet die ursprüngliche Version erneut.
+- Für Excel-Vorlagen erstellt Chatbob Eingabezeilen, fixierte Überschriften, Filter und bei einer Statusspalte in Kundenvorlagen eine Auswahlliste.
+- Eine passende Folgefrage an die geöffnete Datei zeigt Änderungen zur Prüfung im Editor. Erst die Bestätigung speichert die nächste Version.
+
 ## 0.2.3
 
 Der Prüflauf von 0.2.2 stoppte vor dem Image-Build. 0.2.3 enthält die nachstehenden Änderungen und prüft die vergrößerte Vorschau der gespeicherten Dateiversion.

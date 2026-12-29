@@ -29,6 +29,7 @@ export interface Ref {
   source?: boolean;
   ext?: string;
   proposal?: string;
+  gridProposal?: boolean;
 }
 export interface Item extends Obj {
   id: string;

@@ -39,6 +39,24 @@ def test_intent(text, ext):
     assert chat_files.requested_file(text) == ext
 
 
+def test_fill_approved_template_coordinates_only():
+    from server.formats import render
+
+    _, data = office_generation.build("xlsx", "# Kundenliste", "Erstelle eine Excel Kundenvorlage")
+    parsed = render(data, "xlsx")
+    table = chat_files.blank_table(parsed)
+    assert table == {"sheet": "Kontakte", "start": 4, "end": 33, "columns": 8}
+    row = ["0042", "Beispiel", "Ada", None, None, None, "Aktiv", None]
+    changes = chat_files.fill_operations(table, [row] * 10)
+    assert changes[0] == {"target": "Kontakte!A4", "before": None, "value": "0042"}
+    assert changes[-1]["target"] == "Kontakte!G13"
+    for bad in ([row] * 31, [row[:-1]], [["=1+1", *row[1:]]], [[True, *row[1:]]]):
+        with pytest.raises(HTTPException):
+            chat_files.fill_operations(table, bad)
+    parsed["sheets"][0]["cells"]["A4"]["raw"] = "occupied"
+    assert chat_files.blank_table(parsed) is None
+
+
 @pytest.fixture
 def model(monkeypatch):
     phases = []

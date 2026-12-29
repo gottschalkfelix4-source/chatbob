@@ -50,6 +50,7 @@ import {
 } from "./api";
 import { Drop, Icon, Brand, Busy, Issue, type Option } from "./ui";
 import { ChatView } from "./ChatView";
+import { outputFile } from "./GeneratedFile";
 const Dialogs = lazy(() =>
   import("./Dialogs").then((m) => ({ default: m.Dialogs })),
 );
@@ -477,11 +478,11 @@ export function Workspace({
     [assistant, setAssistant] = useState<Item>(),
     [collection, setCollection] = useState<Item>();
   const [ratio, setRatio] = useState(
-    () => Number(localStorage.getItem("bob.split")) || 55,
+    () => Number(localStorage.getItem("bob.split")) || 64,
   );
   const width = useWidth(),
     mobile = width <= 820,
-    compact = width < 1060;
+    compact = width < 960;
   const { data: catalog } = useData<Catalog>("catalog", 30000),
     chats = useData<List>("items?kind=chat&limit=" + count),
     projects = useData<List>("items?kind=project");
@@ -500,7 +501,12 @@ export function Workspace({
   }, [cid, leaf, temp, chat?.id, chat?.expires, error, lastKey]);
   const doc = docs.find((d) => d.id === active);
   const pane = !!doc && page === "chat",
-    collapsedNow = collapsed || pane;
+    collapsedNow = collapsed || (pane && width < 1360 && !mobile);
+  const pendingFile = useRef<{
+    chat: string;
+    answer: string;
+    active?: string;
+  } | null>(null);
   const layout = useRef<HTMLDivElement>(null);
   const current = projects.data?.items.find(
     (i) => i.id === (chat?.project || pid),
@@ -544,6 +550,7 @@ export function Workspace({
     models,
   ]);
   function go(p: string) {
+    if (p !== "chat") pendingFile.current = null;
     if (p !== "chat") window.dispatchEvent(new Event("bob:hangup"));
     setPage(p);
     slide(false);
@@ -567,6 +574,7 @@ export function Workspace({
     );
   }
   function reset() {
+    pendingFile.current = null;
     window.dispatchEvent(new Event("bob:hangup"));
     go("chat");
     branch(undefined);
@@ -605,6 +613,7 @@ export function Workspace({
     void invalidate("chats/" + id);
   }
   function show(file: Ref) {
+    pendingFile.current = null;
     const prev = docs.find((f) => f.id === file.id);
     if (
       prev &&
@@ -620,6 +629,7 @@ export function Workspace({
     go("chat");
   }
   function hide(id?: string) {
+    pendingFile.current = null;
     if (!mayClose(id || active)) return;
     const rest = docs.filter((f) => f.id !== (id || active));
     files(rest);
@@ -629,6 +639,56 @@ export function Workspace({
       fullscreen(false);
     }
   }
+  // Arm one opening per local send. This also catches replies that finish
+  // before the first event-stream subscription without replaying old files.
+  useEffect(() => {
+    const pending = pendingFile.current;
+    if (!pending) return;
+    if (
+      pending.chat !== cid ||
+      pending.answer !== leaf ||
+      active !== pending.active
+    ) {
+      pendingFile.current = null;
+      return;
+    }
+    const answer = chat?.messages.find((m) => m.id === pending.answer);
+    if (!answer || ["waiting", "running"].includes(answer.state)) return;
+    pendingFile.current = null;
+    if (
+      page !== "chat" ||
+      dialog ||
+      drawer ||
+      answer.state !== "done" ||
+      answer.owner !== user.id ||
+      user.prefs.autoOpen === false
+    )
+      return;
+    const file = outputFile(answer);
+    if (file) {
+      show(file);
+      return;
+    }
+    const meta = answer.meta;
+    const target = meta.context?.find((x: Obj) => x.kind === "file");
+    if (
+      target &&
+      meta.proposal &&
+      !meta.proposalState &&
+      active === target.id &&
+      chat?.messages.some((m) => outputFile(m)?.id === target.id) &&
+      doc?.rev === target.rev &&
+      !doc?.proposal &&
+      window.dispatchEvent(
+        new CustomEvent("bob:document-ready", {
+          cancelable: true,
+          detail: active,
+        }),
+      )
+    ) {
+      show({ ...doc!, proposal: meta.proposal, gridProposal: true });
+    }
+  }, [chat, cid, leaf, active, page, drawer, dialog, user]);
   useEffect(() => {
     if (location.hash === "#notifications") {
       history.replaceState(null, "", location.pathname + location.search);
@@ -662,6 +722,7 @@ export function Workspace({
     page,
     go,
     started: (id: string, tip: string) => {
+      pendingFile.current = { chat: id, answer: tip, active };
       setCid(id);
       branch(tip);
       mark(undefined);
@@ -740,8 +801,12 @@ export function Workspace({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  const available = width - (collapsedNow ? 60 : 260);
+  const maxRatio = Math.min(72, Math.floor(100 - 38600 / available));
+  const minRatio = Math.max(36, Math.ceil(45900 / available));
+  const portion = Math.max(minRatio, Math.min(maxRatio, ratio));
   function split(v: number) {
-    const r = Math.max(36, Math.min(64, v));
+    const r = Math.max(minRatio, Math.min(maxRatio, v));
     setRatio(r);
     localStorage.setItem("bob.split", String(r));
   }
@@ -819,14 +884,14 @@ export function Workspace({
                 role="separator"
                 aria-label={t("Aufteilung", "Split view")}
                 aria-orientation="vertical"
-                aria-valuenow={Math.round(ratio)}
-                aria-valuemin={36}
-                aria-valuemax={64}
-                onDoubleClick={() => split(55)}
+                aria-valuenow={Math.round(portion)}
+                aria-valuemin={minRatio}
+                aria-valuemax={maxRatio}
+                onDoubleClick={() => split(64)}
                 onKeyDown={(e) => {
-                  if (e.key === "ArrowRight") split(ratio - 2);
-                  if (e.key === "ArrowLeft") split(ratio + 2);
-                  if (e.key === "Home") split(55);
+                  if (e.key === "ArrowRight") split(portion - 2);
+                  if (e.key === "ArrowLeft") split(portion + 2);
+                  if (e.key === "Home") split(64);
                 }}
                 onPointerDown={(e) =>
                   e.currentTarget.setPointerCapture(e.pointerId)
@@ -841,7 +906,7 @@ export function Workspace({
             {docs.length > 0 && (
               <div
                 className="docPane"
-                style={{ width: dual ? ratio + "%" : "100%" }}
+                style={{ width: dual ? portion + "%" : "100%" }}
                 hidden={!pane || (compact && !docView && !full)}
               >
                 <Suspense fallback={<Busy />}>

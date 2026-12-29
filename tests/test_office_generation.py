@@ -15,6 +15,69 @@ from server import formats
 from server.fileguard import filename
 from server.office_generation import build, instruction
 
+CUSTOMER_REQUEST = "mach mal eine kleine excel mit kunden vorlage"
+
+
+def test_customer_template_layout_and_empty_form_roundtrip():
+    assert "30 leere Eingabezeilen" in instruction("xlsx", CUSTOMER_REQUEST)
+    name, raw = build("xlsx", "Die Kundenvorlage ist fertig.", CUSTOMER_REQUEST)
+    assert name == "Kundenliste.xlsx"
+    sheet = load_workbook(BytesIO(raw))["Kontakte"]
+    assert sheet.freeze_panes == "A4" and sheet.auto_filter.ref == "A3:H33"
+    assert not sheet.sheet_view.showGridLines
+    assert {str(r) for r in sheet.merged_cells.ranges} == {"A1:H1", "A2:H2"}
+    assert sheet["A1"].value == "Kundenliste" and sheet["A2"].value == "Kontakte"
+    assert sheet["A1"].font.size > sheet["A3"].font.size
+    assert sheet["G3"].value == "Status"
+    assert sheet["A3"].font.bold and sheet["A3"].font.color.rgb.endswith("FFFFFF")
+    assert sheet["A3"].fill.fgColor.rgb.endswith("243B50")
+    assert sheet["A4"].fill.fgColor.rgb.endswith("FFFCF2")
+    assert sheet["A5"].fill.fgColor.rgb.endswith("FFF5D9")
+    assert sheet["A4"].number_format == sheet["D4"].number_format == "@"
+    assert sheet.column_dimensions["E"].width >= 30
+    assert sheet.max_row == 33 and sheet.max_column == 8
+    assert all(c.value is None for row in sheet.iter_rows(min_row=4) for c in row)
+    (validation,) = sheet.data_validations.dataValidation
+    assert validation.type == "list" and str(validation.sqref) == "G4:G33"
+    assert validation.formula1 == '"Interessent,Aktiv,Inaktiv"'
+    preview = formats.render(raw, "xlsx")["sheets"][0]["cells"]
+    assert preview["A3"]["fill"] == "243B50"
+    assert preview["G33"]["value"] is None
+
+
+def test_template_preserves_schema_filters_samples_and_escapes_titles():
+    data = "# =1+1\n## +Abschnitt\n|Kundennummer|PLZ|=1+2|\n|---|---|---|\n|0007|01234|Beispiel|\nHinweis: Nicht ins Blatt"
+    for qualifier, allow in (("", False), (" ohne Beispieldaten", False), (" mit Beispieldaten", True)):
+        _, raw = build("xlsx", data, "Kundenvorlage für 7 leere Zeilen" + qualifier)
+        book = load_workbook(BytesIO(raw))
+        assert len(book.worksheets) == 1
+        sheet = book.active
+        assert sheet.max_row == (11 if allow else 10)
+        assert sheet["A4"].value == ("0007" if allow else None)
+        assert sheet["B4"].number_format == "@"
+        assert sheet["C3"].value == "=1+2"
+        assert not any(c.data_type == "f" for row in sheet for c in row)
+        assert formats.render(raw, "xlsx")["type"] == "sheet"
+
+
+def test_example_template_does_not_authorize_example_rows():
+    _, raw = build("xlsx", "Kunde\tTelefon\nMuster\t012345", "Excel Beispielvorlage für Kunden")
+    assert load_workbook(BytesIO(raw)).active["A4"].value is None
+
+
+def test_template_header_without_rows_and_no_changes_to_regular_tables():
+    _, raw = build("xlsx", "Artikel\tDatum\tPreis", "Excel-Vorlage mit 15 Zeilen")
+    sheet = load_workbook(BytesIO(raw)).active
+    assert sheet["B3"].value == "Datum" and sheet["B4"].number_format == "dd.mm.yyyy"
+    assert sheet.auto_filter.ref == "A3:C18"
+    _, raw = build("xlsx", "Name\tAktiv\nBeispiel\tJa", "Excel mit Kundendaten, keine Vorlage")
+    sheet = load_workbook(BytesIO(raw)).active
+    assert sheet["A1"].value == "Name" and sheet["A2"].value == "Beispiel"
+    with pytest.raises(HTTPException) as exc:
+        build("xlsx", "Name\tAktiv", "Vorlage für 99999999999 Zeilen")
+    assert exc.value.status_code == 413
+
+
 TEXT = """# Haushaltsplan 2026
 ## Einführung
 Die **Auswertung** enthält reale Zahlen und Termine.

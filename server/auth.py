@@ -156,7 +156,7 @@ def boot(req: Request):
             "oidc": bool(c.setting("oidc")),
             "name": c.setting("name", "Chatbob"),
             "workspace": c.setting("name", "Chatbob"),
-            "version": "0.2.3",
+            "version": "0.2.4",
         }
 
 
