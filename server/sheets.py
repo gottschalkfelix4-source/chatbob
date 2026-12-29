@@ -18,6 +18,7 @@ from openpyxl.utils import get_column_letter
 from .db import check
 from .fileguard import xml
 from .formula import Calculator, addresses, bounds, safe, split_ref
+from .sheet_design import design_book, first_stripe, split_sheet_design
 from .sheet_sort import sort_records
 from .sheet_structure import Insertion
 from .table_growth import coordinates, extend_charts, growth_limit
@@ -181,6 +182,13 @@ def render_book(raw):
                 cell["size"] = min(32, max(8, font.sz))
             if c.alignment.horizontal in ("center", "left", "right"):
                 cell["align"] = c.alignment.horizontal
+            if (
+                c.alignment.wrap_text
+                and c.data_type == "s"
+                and isinstance(rawval, str)
+                and (len(rawval) > 36 or "\n" in rawval)
+            ):
+                cell["wrap"] = True
             if rawval is not None:
                 title = f"{s.title}!{c.coordinate}"
                 text = f"{title} = {rawval}" + (f" → {display}" if c.data_type == "f" else "")
@@ -258,9 +266,11 @@ def render_book(raw):
                 choices.append({"ranges": str(rule.sqref).split(), "values": literal[1:-1].split(",")})
                 if len(choices) == 64:
                     break
+        tab_color = s.sheet_properties.tabColor
         out["sheets"].append(
             {
                 "name": s.title,
+                "tabColor": tab_color.rgb[-6:] if tab_color and tab_color.type == "rgb" else None,
                 "cells": cells,
                 "rows": s.max_row,
                 "cols": s.max_column,
@@ -397,6 +407,9 @@ def _extend_rows(sheet, last):
         422,
     )
     extend_charts(sheet, bottom, last)
+    alternates = {"EBF4F4": "FFFFFF", "FFFCF2": "FFF5D9"}
+    if bottom == header + 1 and (stripe := first_stripe(sheet, header)):
+        alternates["FFFFFF"] = stripe
     for row in range(bottom + 1, last + 1):
         source = bottom if (row - bottom) % 2 == 0 or bottom == header + 1 else bottom - 1
         sheet.row_dimensions[row].height = sheet.row_dimensions[source].height
@@ -410,7 +423,7 @@ def _extend_rows(sheet, last):
             if not c.has_style:
                 c._style = copy.copy(sheet.cell(source, col)._style)
                 if bottom == header + 1 and (row - bottom) % 2 and c.fill.fgColor.type == "rgb":
-                    alternate = {"EBF4F4": "FFFFFF", "FFFCF2": "FFF5D9"}.get(c.fill.fgColor.rgb[-6:])
+                    alternate = alternates.get(c.fill.fgColor.rgb[-6:])
                     if alternate:
                         c.fill = PatternFill("solid", fgColor=alternate)
     sheet.auto_filter.ref = f"A{header}:{get_column_letter(width)}{last}"
@@ -465,8 +478,12 @@ def _extend_column(sheet, table, label):
 
 
 def edit_book(raw, ops, *, extend=None, table=None):
+    ops, design = split_sheet_design(ops)
     book = xl.load_workbook(io.BytesIO(raw), keep_links=False, rich_text=True)
     check(not book.security or not book.security.lockStructure, "Arbeitsmappe geschützt", 422)
+    if design and not ops:
+        check(not extend, "Keine neuen Zeilen angegeben", 422)
+        return design_book(raw, book, design)
     check(
         sum(op.get("op") in ("addRow", "addColumn") for op in ops) <= 16,
         "Bis zu 16 Einfügungen pro Version. Bitte zuerst speichern.",
@@ -565,8 +582,9 @@ def edit_book(raw, ops, *, extend=None, table=None):
     from .office_checks import verify_cells
 
     raw = save(book)
-    verify_cells(book, xl.load_workbook(io.BytesIO(raw), rich_text=True, keep_links=False))
-    return raw
+    reopened = xl.load_workbook(io.BytesIO(raw), rich_text=True, keep_links=False)
+    verify_cells(book, reopened)
+    return design_book(raw, reopened, design) if design else raw
 
 
 def csv_options(opts):

@@ -89,6 +89,144 @@ def test_live_office():
         print("AI proposal verified, v2 = 3360, v3 = 3525. Follow-up:", why["text"][:250])
 
 
+def test_live_large_customer_sheet():
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from .test_documents import change, get
+    from .test_office_followup import large_customers
+
+    with start() as api:
+        _, model = live_client(api)
+        f = large_customers(api)
+        response = send_live(
+            api,
+            question(
+                model,
+                "Ändere nur das Telefon von Sonnenhang auf 01234. Behalte die führende Null.",
+                edit=True,
+                files=[{"id": f["id"], "rev": 1}],
+            ),
+        )
+        eid = response["meta"]["proposal"]
+        draft = ok(api.get("/api/edits/" + eid))
+        assert draft["changes"] == [{"target": "Kunden!C448", "before": "0150446", "value": "01234"}]
+        ok(change(api, f, draft["changes"], proposal=eid, decision=True))
+        sheet = load_workbook(BytesIO(get(api, f))).active
+        assert sheet["C448"].value == "01234" and sheet["C449"].value == "0150447"
+
+
+def test_live_office_restyle_sequence():
+    """Keep the original file, its data and the user's last accepted version across short prompts."""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from server.sheet_design import PALETTES
+
+    from .test_documents import change, get
+
+    with start() as api:
+        _, model = live_client(api)
+        turn = send_live(
+            api,
+            question(
+                model,
+                "Erstelle eine Excel-Datei mit den Spalten Artikel und Menge. Nur zwei Zeilen Papier mit 12 und Ordner mit 6. Mengen nur als Zahlen. Keine Summenzeile.",
+            ),
+        )
+        f = turn["meta"]["generated"]
+        initial = get(api, f)
+        for base, instruction in enumerate(
+            (
+                "Mach die Formatierung schön.",
+                "Ändere die Menge für Papier auf 18 und mach das Layout grün.",
+                "Füge zwei weitere Zeilen hinzu. Trage Hefte mit Menge 9 und Stifte mit Menge 7 ein. Mach das Design violett.",
+                "Erhöhe jetzt nur die Menge für Hefte auf 11.",
+            ),
+            1,
+        ):
+            previous = get(api, f)
+            turn = send_live(
+                api,
+                question(
+                    model,
+                    instruction,
+                    chat=turn["chat"],
+                    parent=turn["id"],
+                    edit=True,
+                    files=[{"id": f["id"], "rev": base}],
+                ),
+            )
+            eid = turn["meta"]["proposal"]
+            draft = ok(api.get("/api/edits/" + eid))
+            assert draft["object"] == f["id"] and draft["base"] == base
+            ops = draft["changes"]
+            assert get(api, f) == previous
+            if base <= 3:
+                assert ops[-1]["op"] == "design"
+                if base == 1:
+                    assert len(ops) == 1
+            else:
+                assert len(ops) == 1 and ops[0]["value"] == 11
+            saved = ok(change(api, f, ops, base=base, proposal=eid, decision=True))
+            assert saved["rev"] == base + 1 and saved["file"]["id"] == f["id"]
+            sheet = load_workbook(BytesIO(get(api, f))).active
+            rows = list(sheet.values)
+            assert ("Papier", 12 if base == 1 else 18) in rows and ("Ordner", 6) in rows
+            if base >= 3:
+                assert ("Hefte", 9 if base == 3 else 11) in rows and ("Stifte", 7) in rows
+            theme = ops[-1]["value"] if base == 1 else "green" if base == 2 else "violet"
+            assert sheet["A1"].fill.fgColor.rgb.endswith(PALETTES[theme].header)
+            print("Verified revision", base + 1, theme)
+        assert get(api, f, 1) == initial
+
+
+@pytest.mark.parametrize(
+    "name,request_text,title",
+    [
+        (
+            "Bericht.docx",
+            "Ersetze nur die Überschrift Investition durch Investitionsplan und mach das Layout grün.",
+            "Investitionsplan",
+        ),
+        (
+            "Vortrag.pptx",
+            "Ersetze nur den Titel der dritten Folie durch Netzwerkplanung und mach das Layout grün.",
+            "Netzwerkplanung",
+        ),
+    ],
+)
+def test_live_mixed_design(name, request_text, title):
+    from io import BytesIO
+
+    from docx import Document
+    from pptx import Presentation
+
+    from .test_documents import change, get, upload
+
+    with start() as api:
+        _, model = live_client(api)
+        f = upload(api, name)
+        previous = get(api, f)
+        turn = send_live(api, question(model, request_text, edit=True, files=[{"id": f["id"], "rev": 1}]))
+        eid = turn["meta"]["proposal"]
+        draft = ok(api.get("/api/edits/" + eid))
+        data, style = draft["changes"]
+        assert data["value"] == title and style == {"target": "@design", "op": "design", "value": "green"}
+        assert get(api, f) == previous
+        saved = ok(change(api, f, draft["changes"], proposal=eid, decision=True))
+        assert saved["rev"] == 2 and saved["view"]["appearance"]
+        result = BytesIO(get(api, f))
+        if name.endswith(".docx"):
+            doc = Document(result)
+            assert doc.paragraphs[0].text == title and len(doc.tables) == len(doc.inline_shapes) == 1
+        else:
+            slide = Presentation(result).slides[2]
+            assert slide.shapes.title.text == title and slide.notes_slide.notes_text_frame.text == "Notiz 3"
+
+
 def test_live_docx_pptx():
     from io import BytesIO
 

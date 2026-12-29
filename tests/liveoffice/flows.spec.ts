@@ -1099,6 +1099,36 @@ for (const overlap of [true, false]) {
   );
 }
 
+test("Formatierung per Folgeprompt und danach weiter in derselben Excel-Datei arbeiten", async ({
+  page,
+}) => {
+  const v1 = await shopping(page);
+  await button(page, "Datei schließen").click();
+  const turn = await followUp(page, v1, "Mach die Formatierung schön", "edit");
+  const accept = button(page, "Annehmen");
+  await expect(accept).toBeEnabled();
+  const file = { ...v1.file, rev: 2 };
+  await expect(page.locator('.workGrid:visible [data-cell="B2"]')).toHaveText(
+    "12",
+  );
+  await expect(page.locator('.workGrid:visible [data-cell="A1"]')).toHaveCSS(
+    "background-color",
+    "rgb(20, 84, 64)",
+  );
+  await accept.click();
+  await expect(
+    page.locator('[role="dialog"] .designSummary:visible'),
+  ).toContainText("Grün");
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page).locator("small")).toContainText("v2");
+  await checkShopping(page, file, 12);
+  await acceptQuantity(page, { file, turn, quantity: 12 }, changeSecond, 18);
+  await expect(page.locator('.workGrid:visible [data-cell="A1"]')).toHaveCSS(
+    "background-color",
+    "rgb(20, 84, 64)",
+  );
+});
+
 test("Eine ausdrücklich genannte, gerade geschlossene Excel-Datei bleibt das Ziel", async ({
   page,
 }) => {

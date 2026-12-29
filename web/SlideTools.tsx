@@ -4,6 +4,7 @@ import { type Obj, region, t } from "./api";
 import { Field, Icon, Modal } from "./ui";
 import { useDraftInput, type ApplyDraft } from "./useDraftInput";
 import type { EditorProps } from "./Grid";
+import { officeRgb } from "./officeAppearance";
 
 type PointProps = Pick<
   EditorProps,
@@ -92,12 +93,18 @@ export function SlideMini({ slide, v }: { slide: Obj; v: Obj }) {
     h = (120 * v.height) / v.width;
   return (
     <svg className="slideMini" aria-hidden="true" viewBox={"0 0 120 " + h}>
+      <rect
+        width={120}
+        height={h}
+        fill={officeRgb(v.appearance?.[slide.id]?.fill) ?? "#fff"}
+      />
       {slide.shapes.slice(0, 40).map((obj: Obj) => {
         const w = obj.w * u,
           height = obj.h * u;
         const values: number[] = obj.chart?.[0]?.values?.slice(0, 12) ?? [];
         const max = Math.max(1, ...values.map((v) => Math.abs(v || 0)));
         const size = (obj.font || 18) * 12700 * u;
+        const colors = v.appearance?.[obj.id];
         return (
           <svg
             key={obj.id}
@@ -107,6 +114,9 @@ export function SlideMini({ slide, v }: { slide: Obj; v: Obj }) {
             height={height}
             overflow="hidden"
           >
+            {officeRgb(colors?.fill) && (
+              <rect width={w} height={height} fill={officeRgb(colors.fill)} />
+            )}
             {obj.image ? (
               <image href={obj.image} width={w} height={height} />
             ) : obj.table ? (
@@ -118,7 +128,11 @@ export function SlideMini({ slide, v }: { slide: Obj; v: Obj }) {
                     width={w}
                     y={(i * height) / obj.table.length}
                     height={(height / obj.table.length) * 0.8}
-                    fill={i ? "#b4d2e0" : "#28465c"}
+                    fill={
+                      officeRgb(
+                        v.appearance?.[obj.id + ".r" + (i + 1)]?.fill,
+                      ) ?? (i ? "#b4d2e0" : "#28465c")
+                    }
                   />
                 ))}
               </>
@@ -142,7 +156,7 @@ export function SlideMini({ slide, v }: { slide: Obj; v: Obj }) {
                     key={n}
                     x="1"
                     y={size * (1 + n * 1.25)}
-                    fill="#22364a"
+                    fill={officeRgb(colors?.ink) ?? "#22364a"}
                     fontSize={size}
                     fontWeight={obj.title || obj.bold ? 700 : 400}
                   >

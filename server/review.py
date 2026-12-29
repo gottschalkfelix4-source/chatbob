@@ -80,6 +80,10 @@ def _dependencies(expressions, selected, merge):
 
 
 def _groups(meta, ops, anchors, corrections):
+    if ops[-1].get("op") == "design":
+        data = [op for op in corrections if op.get("op") != "design"]
+        groups = _groups(meta, ops[:-1], anchors, data) if len(ops) > 1 else []
+        return [*groups, {"label": "Formatierung", "targets": ["@design"]}]
     targets = [op["target"] for op in ops]
     if all(op.get("op") == "appendRow" for op in ops):
         return [{"label": "Positionen und Berechnungen", "targets": targets}]
@@ -177,6 +181,7 @@ def _selection(ops, corrections):
             and change["target"] in available
             and change["target"] not in chosen
             and change.get("op", "set") == available[change["target"]]
+            and (change.get("op") != "design" or change == ops[-1])
             and isinstance(change.get("value"), (str, int, float)),
             _INVALID,
             422,

@@ -106,7 +106,6 @@ export function spokenTarget(
     !["xlsx", "csv", "tsv", "docx", "pptx", "txt", "md"].includes(ext)
   )
     return;
-  const grid = ["xlsx", "csv", "tsv"].includes(ext);
   const point =
     ext === "pptx" &&
     /^S\d+\.\d+\.(?:v\d+|r\d+c\d+)$/.test(cursor.anchor) &&
@@ -115,7 +114,7 @@ export function spokenTarget(
       text,
     );
   const wants =
-    wantsEdit(text, grid || point ? "xlsx" : ext) ||
+    wantsEdit(text, point ? "xlsx" : ext) ||
     (point &&
       wantsEdit(
         text.replace(/\b(?:powerpoint|pptx?|folie\w*|slide\w*)\b/giu, ""),

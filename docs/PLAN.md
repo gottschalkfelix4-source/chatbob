@@ -1,4 +1,6 @@
-# Masterprompt · Stand 0.8.0
+# Masterprompt · Stand 0.8.1
+
+0.8.1 ergänzt [Folgeaufträge für Office-Dateien](DOCUMENT-CHECKS.md#gestaltung-und-inhalt-per-folgeauftrag-ändern). Die Gestaltung gilt für die gesamte Datei. Werte und Gestaltung lassen sich vor dem Speichern getrennt auswählen.
 
 Ausgangspunkt für diese Version ist v0.7.1. Das Projekt verwendet FastAPI, SQLite, React und einen separaten Office-Dienst. Daten und Zugriffsbeschränkungen bestehender Installationen bleiben erhalten. Die [Prüfprotokolle](ABNAHME.md) und die [Versionsübersicht](../STATUS.md) trennen die einzelnen Stände.
 

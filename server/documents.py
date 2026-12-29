@@ -285,6 +285,7 @@ def restore(oid: str, body: dict, p: User):
             parsed = view(row["data"], obj)
             if parsed["type"] in ("pdf", "image"):
                 apply_ocr(parsed, decode(row["anchors"]))
+            obj["meta"].pop("officeTheme", None)
             return store(c, p, obj, row["data"], parsed, f"Wiederhergestellt · v{row['rev']}", body["base"])
         from .workspace import version_item
 
@@ -643,6 +644,7 @@ def diff(original, after, ops):
 
         return board_diff(original, after, ops)
     direct = {c["target"] for c in ops}
+    restyled = "@design" in direct
     output = []
     if original["type"] == "sheet":
         prev = {s["name"]: s for s in original["sheets"]}
@@ -661,7 +663,11 @@ def diff(original, after, ops):
             for k in dict.fromkeys((*sheet["cells"], *old)):
                 cell = sheet["cells"].get(k, {})
                 before = old.get(k, {})
-                if cell != before:
+                # One design has one review checkbox, even on a large spreadsheet.
+                if cell != before and (
+                    not restyled
+                    or any(cell.get(key) != before.get(key) for key in ("type", "raw", "value"))
+                ):
                     target = sheet["name"] + "!" + k
                     output.append(
                         {
@@ -720,12 +726,23 @@ def equal(v, expected):
 
 
 def prepare(
-    p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, column=None, *, normalized=None
+    p,
+    oid,
+    base,
+    ops,
+    anchor="",
+    ai=False,
+    copying=False,
+    fill=None,
+    column=None,
+    *,
+    normalized=None,
+    allow_design=False,
 ):
     p.need("office")
     check(type(base) is int and 0 < base < 2**53, "Versionsnummer prüfen", 422)
     check(
-        isinstance(ops, list) and 0 < len(ops) <= 250 and len(encode(ops)) <= 2000000,
+        isinstance(ops, list) and 0 < len(ops) <= 251 and len(encode(ops)) <= 2000000,
         "Änderungsliste prüfen",
         422,
     )
@@ -737,6 +754,16 @@ def prepare(
             p.need("upload")
             require(c, p, oid, "file", "download")
         opts = f["meta"].get("options", {})
+    from .sheet_design import split_design
+
+    ops, theme = split_design(ops)
+    check(len(ops) <= 250, "Änderungsliste prüfen", 422)
+    if theme:
+        check(
+            (not ai or allow_design) and not anchor and f["meta"]["ext"] in ("xlsx", "docx", "pptx"),
+            "Die Formatierung gilt für die gesamte Office-Datei.",
+            422,
+        )
     original = view(row["data"], f)
     check(not original["readonly"], "Geschützte Leseansicht")
     if ai and (segment := selected_text(anchor, original["type"], original["anchors"])):
@@ -900,11 +927,16 @@ def prepare(
                 entry["image"] = picture(r["data"], thumb=2400)
         validated.append(entry)
     try:
-        if table and all(op.get("op", "set") in ("set", "appendRow") for op in validated):
+        data_ops = validated
+        if theme:
+            style = {"op": "design", "target": "@design", "value": theme}
+            ops = [*ops, style]
+            validated = [*validated, style]
+        if table and data_ops and all(op.get("op", "set") in ("set", "appendRow") for op in data_ops):
             from .chat_files import table_position
             from .sheets import edit_book
 
-            last = max((table_position(table, op["target"]) or 0) for op in validated)
+            last = max((table_position(table, op["target"]) or 0) for op in data_ops)
             grow = appending or not table.get("calculation")
             extension = (table["sheet"], last) if grow and table["start"] <= last <= table["end"] else None
             raw = edit_book(row["data"], validated, extend=extension, table=table)
@@ -1035,10 +1067,14 @@ def commit(oid: str, body: dict, p: User):
                 p.id,
                 snapshot["id"],
             )
-        note = ", ".join(dict.fromkeys(op["target"] for op in ops))
+        note = ", ".join(
+            dict.fromkeys("Formatierung" if op.get("op") == "design" else op["target"] for op in ops)
+        )
         if result["type"] == "pdf":
             current_page_data = c.one("SELECT anchors FROM versions WHERE object=? AND rev=?", oid, base)
             apply_ocr(result, decode(current_page_data["anchors"]))
+        if ops[-1].get("op") == "design":
+            (target or f)["meta"]["officeTheme"] = ops[-1]["value"]
         out = store(
             c,
             user,
@@ -1059,7 +1095,7 @@ def commit(oid: str, body: dict, p: User):
         return {"file": out, "changes": changes, "view": public_view(result), "rev": out["rev"]}
 
 
-async def ai_draft(p, ref, text, guard, fill=None):
+async def ai_draft(p, ref, text, guard, fill=None, *, design=None):
     try:
         clean = re.sub(
             r"^" + chr(96) * 3 + r"(?:json)?\s*|\s*" + chr(96) * 3 + r"$",
@@ -1068,7 +1104,9 @@ async def ai_draft(p, ref, text, guard, fill=None):
             flags=re.IGNORECASE,
         )
         decoded = json.loads(clean)
-        if fill:
+        if design and design["only"]:
+            ops = []
+        elif fill:
             from .chat_files import fill_operations
 
             check(isinstance(decoded, dict) and set(decoded) == {"rows"}, "Ungültige Tabellendaten", 422)
@@ -1080,6 +1118,10 @@ async def ai_draft(p, ref, text, guard, fill=None):
                 422,
             )
             ops = decoded["changes"]
+        if design:
+            from .office_followup import with_design
+
+            ops = with_design(decoded, ops, design)
     except (ValueError, TypeError):
         raise HTTPException(422, "Modell lieferte keinen gültigen Änderungsvorschlag") from None
     accepted = []
@@ -1094,6 +1136,7 @@ async def ai_draft(p, ref, text, guard, fill=None):
         fill=fill,
         column=ref.get("addColumn"),
         normalized=accepted,
+        allow_design=bool(design),
     )
     guard()
     with db(True) as c:

@@ -1,5 +1,11 @@
 # Chatbob · Abnahmebericht
 
+## 0.8.1 · Office-Folgeaufträge
+
+Mit DeepSeek V4.1 Flash über AI Router wurden vier Szenarien mit synthetischen Dateien und jeweils nur einer laufenden Anfrage geprüft. Eine Excel-Tabelle durchlief fünf Versionen mit Gestaltung, Mengenänderung, zwei zusätzlichen Zeilen und einer weiteren Einzelkorrektur. In einer zweiten Tabelle mit 500 Datensätzen blieb beim Ändern der Telefonnummer in Zeile 448 die führende Null erhalten. In Word und PowerPoint wurden jeweils Titel und Gestaltung zusammen geändert und die gespeicherten Dateien wieder eingelesen.
+
+Die lokalen Browserprüfungen für Dokumente, CSV, Office-Ansicht und Live-Bearbeitung bestanden in 75 Fällen. Die Vorschau wurde auf Desktop und Mobilgeräten mit simulierten Modellantworten geprüft. Die Kontrolle der Dateiinhalte erfolgte mit den Office-Bibliotheken. Eine Sichtprüfung in Microsoft Office selbst steht aus.
+
 ## 0.8.0 · Ergebnis vom 29. Dezember 2026
 
 **Vorschau für den eigenen Server.** Die folgenden Prüfungen verwenden synthetische Konten und Dateien. Grundlage sind die [Arbeitsliste](PLAN.md), die [Testdateien](../tests/fixtures) und die [Browserprüfungen](BROWSER-REGRESSION.md). [Bildschirmansichten](BILDER.md) zeigen auch die Excel-Vorschau, Zellbezüge und Belegstellen mit schmalem und breitem Fenster.

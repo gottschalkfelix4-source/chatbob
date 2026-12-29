@@ -14,6 +14,7 @@ from lxml import etree
 
 from .db import check, digest
 from .fileguard import xml
+from .office_design import project_word_fills, verified_ops
 from .slide_data import TARGET, approved_updates, literal
 
 
@@ -58,6 +59,7 @@ def protected_content(raw, updated, ext, ops=()):
             return
         main = "word/document.xml"
         before, after = xml(src.read(main)), xml(dest.read(main))
+        project_word_fills(before, after, ops, signature)
         for kind in ("sectPr", "tblGrid", "trPr", "tcPr", "numPr", "fldSimple", "instrText"):
             expected = Counter(signature(node) for node in before.iter("{*}" + kind))
             actual = Counter(signature(node) for node in after.iter("{*}" + kind))
@@ -115,6 +117,7 @@ def _update_styles(row, op, attrs):
 
 
 def document(before, after, ops):
+    ops = verified_ops(after, ops)
     expected = {b["id"]: dict(b) for b in before["blocks"]}
     changed = defaultdict(set)
     marks = {}
@@ -205,6 +208,7 @@ def document(before, after, ops):
 
 
 def slides(before, after, ops):
+    ops = verified_ops(after, ops)
     check(
         before["width"] == after["width"] and before["height"] == after["height"],
         "Foliengröße verändert",
@@ -320,9 +324,11 @@ def slides(before, after, ops):
 
 
 def workbook(before, after, ops):
+    from .sheet_design import split_sheet_design
     from .sheet_structure import Insertion, validate_formulas
     from .table_growth import expected_growth, longer_reference
 
+    ops, design = split_sheet_design(ops)
     names = [s["name"] for s in before["sheets"]]
     names.extend(op["value"] for op in ops if op.get("op") == "addSheet")
     check(names == [s["name"] for s in after["sheets"]], "Blattname oder Reihenfolge verändert", 409)
@@ -330,6 +336,19 @@ def workbook(before, after, ops):
     titles = {op["target"]: op.get("value") for op in ops if op.get("op", "set") == "set"}
     insertions = [Insertion.from_op(op, names[0]) for op in ops if op.get("op") in ("addRow", "addColumn")]
     for original, updated in zip(before["sheets"], after["sheets"]):
+        if design and not ops:
+            invariant = ("rows", "cols", "charts", "filter", "freeze", "merged", "choices")
+            check(
+                all(original.get(k) == updated.get(k) for k in invariant)
+                and original["cells"].keys() == updated["cells"].keys()
+                and all(
+                    cell.get(k) == updated["cells"][address].get(k)
+                    for address, cell in original["cells"].items()
+                    for k in ("raw", "value", "type", "format", "state")
+                ),
+                "Werte, Formate oder Tabellenaufbau beim Gestalten verändert",
+                409,
+            )
 
         def sources(chart):
             return chart["kind"], chart["title"], chart["range"], chart["categories"]

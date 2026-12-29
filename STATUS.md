@@ -1,5 +1,12 @@
 # Chatbob · Arbeitsstand
 
+## 0.8.1
+
+- **Office-Folgeaufträge** wie „Mach die Formatierung schön“ beziehen sich im Einzelchat auf die zuletzt gespeicherte Excel-, Word- oder PowerPoint-Datei, wenn das Ziel eindeutig ist. Auch nach dem Schließen der Vorschau kannst du weiterarbeiten.
+- **Sieben Designs** stehen für die gesamte Datei zur Verfügung. Bei einem reinen Gestaltungsauftrag wählt das Modell nur das Farbschema. Chatbob erzeugt die Formatierung lokal und prüft das Ergebnis. Bei kombinierten Aufträgen kannst du Gestaltung und Inhalt getrennt übernehmen.
+- **Große Excel-Dateien** liefern dem Modell bei einer Suche nach einem Datensatz zusammengehörige Zellen und Spaltenüberschriften. Eine explizite Auswahl bleibt begrenzt.
+- **Update** · Beide Container auf 0.8.1 aktualisieren. Die Datenbank bleibt bei Schema 3. Speichere offene Entwürfe vor dem Update und lade die Oberfläche danach neu.
+
 ## 0.8.0
 
 - **Chat** zeigt auch die letzten Textstücke vor einer längeren Modellpause. Nach einem Verbindungsabbruch kann ein verspäteter Abruf des Verlaufs eine inzwischen weitergeschriebene Antwort nicht mehr zurücksetzen.

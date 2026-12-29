@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Msg } from "./api";
 import { editTarget, readTarget, wantsEdit } from "./fileFollowUp";
+import { spokenTarget } from "./officeSelection";
 
 describe("Work on the generated Excel file", () => {
   it.each([
@@ -284,4 +285,205 @@ it("links a question about a price difference to an accepted workbook only", () 
   ).toMatchObject({ id: "sheet", rev: 3 });
   expect(read("Warum sind das 60 Euro mehr?", [answer])).toBeUndefined();
   expect(read("Warum ist die Sonne rot?", [answer, accepted])).toBeUndefined();
+});
+
+it.each(["csv", "tsv"])(
+  "keeps cell changes but excludes design requests for %s",
+  (ext) => {
+    const input = { ...file, name: "Daten." + ext, ext, editableRev: 1 };
+    const path = [
+      { ...answer, role: "user", meta: { files: [input] } },
+      {
+        ...answer,
+        meta: { context: [{ kind: "file", id: input.id, rev: 1 }] },
+      },
+    ];
+    const cursor = { anchor: "Daten!B2", editable: true };
+    for (const text of [
+      "Mach das schöner",
+      "mach es in grün",
+      "schöner bitte",
+      "Mach die Formatierung schön",
+    ]) {
+      expect(target(path, undefined, text)).toBeUndefined();
+      expect(spokenTarget(text, input, cursor)).toBeUndefined();
+    }
+    const change = "Setze B2 auf 18";
+    expect(target(path, undefined, change)).toMatchObject({
+      id: input.id,
+      ext,
+    });
+    expect(spokenTarget(change, input, cursor)).toMatchObject({
+      id: input.id,
+      ext,
+      anchor: cursor.anchor,
+    });
+  },
+);
+
+describe.each(["xlsx", "docx", "pptx"])("casual %s follow-ups", (ext) => {
+  const out = { ...file, ext, name: "Entwurf." + ext };
+  const base = { ...answer, meta: { outputs: [out] } };
+  const active = { ...out, rev: 3 };
+  it.each([
+    "mach die Formatierung schön",
+    "verbesser noch dies das und jenes",
+    "mach das schöner",
+    "noch etwas moderner",
+    "mach es in grün",
+    "verbessere Layout und Texte",
+    "noch professioneller",
+    "Mach es schöner ohne die Daten zu ändern",
+    "Schöner bitte!",
+    "nochmal verbessern",
+    "Kannst du die Datei bitte in Blau gestalten?",
+    "Mach es in Rot",
+    "Mach es in Orange",
+    "Mach es in Petrol",
+    "Mach es in Violett",
+    "Mach es in Schiefergrau",
+    "Mach es mal etwas übersichtlicher und professioneller.",
+    "Formatiere das bitte einheitlich",
+    "Könntest du das Layout noch verbessern?",
+    "mach das schön und modern",
+    "bitte noch ein bisschen hübscher",
+    "Make it more professional",
+  ])("recognises the same request open or closed: %s", (text) => {
+    for (const opened of [undefined, active]) {
+      expect(target([base], opened, text)).toMatchObject({
+        id: out.id,
+        rev: 3,
+      });
+    }
+  });
+  it.each([
+    "Wie mache ich die Formatierung schön?",
+    "Kannst du mir zeigen, wie ich die Überschriften blau mache?",
+    "Wie könnte man das Layout noch verbessern?",
+    "Ist das noch professioneller?",
+    "Was wäre etwas moderner?",
+    "Wäre das schöner in grün?",
+    "Soll ich es in Grün machen?",
+    "Welche Farben würden das verbessern?",
+    "Nur im Chat antworten: mach die Formatierung schön",
+    "Bitte das Layout nicht verbessern.",
+    "Mach das bitte nicht schöner",
+    "Bitte nicht nochmal verbessern",
+    "Mach es schöner ohne die Datei zu ändern",
+    "ohne die Daten zu ändern",
+    "noch professioneller?",
+    "mach die Überschriften blau",
+    "Kannst du die Überschriften bitte dunkelblau machen?",
+    "Mach die Kopfzeile fett",
+    "Mach nur B2 fett",
+    "Mach es in Gelb",
+    "Mach es pink",
+    "Mach das grün und blau",
+    "Die Überschriften auf keinen Fall blau machen",
+    "Mach deine Antwort noch professioneller",
+    "Verbessere das Foto",
+    "Verbessere das Layout meiner Webseite",
+    "Mach das Logo grün",
+    "Mach das in der anderen Datei schöner",
+    "Mach das schön oder grün?",
+    "Verbessere diesen Prompt",
+    "Schreib mir eine Anleitung für ein professionelleres Layout",
+    "Erstelle eine neue Präsentation",
+    "Bitte als PDF exportieren",
+    "Ändere die Farbe meines Profils",
+    "„Mach es moderner“",
+  ])("does not turn a question or other subject into an edit: %s", (text) => {
+    expect(wantsEdit(text, ext)).toBe(false);
+  });
+  const prompt = {
+    ...answer,
+    role: "user",
+    id: "q",
+    parent: base.id,
+    text: "mach die Formatierung schön",
+    meta: { files: [], edit: false },
+  };
+  const plain = {
+    ...answer,
+    id: "a",
+    parent: prompt.id,
+    text: "Ich habe keinen Zugriff auf die Datei.",
+    meta: { context: [{ kind: "preferences" }], edit: false, inherited: [] },
+  };
+  const retry = "mach das noch etwas moderner";
+  it("can resume exactly one matching, unsuccessful plain chat turn", () => {
+    for (const state of ["done", "failed"]) {
+      for (const opened of [undefined, active]) {
+        expect(
+          target([base, prompt, { ...plain, state }], opened, retry),
+        ).toMatchObject({ id: out.id, rev: 3 });
+      }
+    }
+    for (const state of ["running", "restricted", "interrupted", "stopped"]) {
+      expect(
+        target([base, prompt, { ...plain, state }], undefined, retry),
+      ).toBeUndefined();
+    }
+    expect(
+      target([base, prompt, plain], undefined, "Wie sieht das aus?"),
+    ).toBeUndefined();
+    expect(
+      target([base, prompt, plain, prompt, plain], undefined, retry),
+    ).toBeUndefined();
+    expect(
+      target([base, prompt, plain], { ...active, rev: 1 }, retry),
+    ).toBeUndefined();
+    expect(
+      target([base, prompt, plain], { ...active, source: true }, retry),
+    ).toBeUndefined();
+    expect(
+      target([base, prompt, plain], { ...active, id: "other" }, retry),
+    ).toBeUndefined();
+    for (const change of [
+      { text: "Wie ist das Wetter?" },
+      { parent: "other" },
+      { owner: "other" },
+      { meta: { omitFromContext: 1 } },
+      { meta: { files: [out] } },
+      { meta: { edit: true } },
+    ])
+      expect(
+        target([base, { ...prompt, ...change }, plain], undefined, retry),
+      ).toBeUndefined();
+    for (const meta of [
+      { edit: true },
+      { proposalState: "rejected" },
+      { proposalState: "obsolete" },
+      { generate: ext },
+      { comparison: "pair" },
+      { sources: [{}] },
+      { context: [{ kind: "collection" }] },
+      { inherited: [{ kind: "file", id: "other" }] },
+    ])
+      expect(
+        target([base, prompt, { ...plain, meta }], undefined, retry),
+      ).toBeUndefined();
+    expect(
+      target(
+        [base, { ...plain, meta: { proposalState: "rejected" } }],
+        active,
+        retry,
+      ),
+    ).toBeUndefined();
+  });
+});
+
+it.each([
+  [
+    "xlsx",
+    "Mach die Formatierung schön und erhöhe die Menge für Papier auf 18",
+  ],
+  ["xlsx", "Füge zwei Kunden hinzu und mach es in grün"],
+  ["docx", "Mach das Layout moderner und kürze die Einleitung"],
+  ["pptx", "Mach das Layout moderner und kürze die Einleitung"],
+])("combines a %s content change and a visual request: %s", (ext, text) => {
+  const out = { ...file, ext, name: "Entwurf." + ext };
+  expect(
+    target([{ ...answer, meta: { outputs: [out] } }], undefined, text),
+  ).toMatchObject({ id: out.id, rev: 3 });
 });

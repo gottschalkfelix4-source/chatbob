@@ -16,7 +16,7 @@ from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Inches, Pt
 
-from . import slide_data, word_content
+from . import office_design, slide_data, word_content
 from .db import check
 from .fileguard import picture
 from .slide_objects import add_chart, add_table, position, table_cell, table_view
@@ -56,7 +56,10 @@ def replace_runs(p, text):
         422,
     )
     if not runs:
-        p.add_run(text) if isinstance(p, Paragraph) else setattr(p, "text", text)
+        if word:
+            office_design.insert_word_text(p, text)
+        else:
+            office_design.insert_slide_text(p, text)
         return
     old = "".join(r.text for r in runs)
     if old == text:
@@ -117,6 +120,7 @@ def doc_parts(doc):
 def render_doc(raw):
     doc = Document(BytesIO(raw))
     blocks = []
+    appearance = {}
     anchors = []
     pics = 0
     comments = {}
@@ -144,10 +148,13 @@ def render_doc(raw):
                 except HTTPException:
                     pass
         blocks.append(item)
+        if style := office_design.word_preview(p, kind == "table"):
+            appearance[key] = style
         anchors.append({"anchor": key, "text": text, "raw": text, "style": item["style"]})
         check(len(blocks) <= 10000, "Zu viele Absätze", 413)
     return {
         "type": "document",
+        "appearance": appearance,
         "blocks": blocks,
         "anchors": anchors,
         "warnings": [],
@@ -164,6 +171,7 @@ def render_doc(raw):
 
 
 def edit_doc(raw, ops):
+    ops, design = office_design.split_text_design(ops)
     doc = Document(BytesIO(raw))
     paragraphs = None
     for op in ops:
@@ -198,6 +206,8 @@ def edit_doc(raw, ops):
                 p.add_run().add_picture(BytesIO(op["image"]), width=WordInches(3))
             else:
                 raise HTTPException(422, "Unbekannte Textaktion")
+    if design:
+        office_design.word(doc, design)
     return binary(doc)
 
 
@@ -217,10 +227,12 @@ def render_slides(raw):
     check(0 < len(prs.slides) <= 250, "Folienzahl prüfen", 413)
     w, h = prs.slide_width, prs.slide_height
     result = []
+    appearance = {}
     anchors = []
     warnings = []
     for i, slide in enumerate(prs.slides):
         key = "S" + str(slide.slide_id)
+        office_design.slide_preview(slide, key, appearance)
         shapes = []
         for shape in slide.shapes:
             ident = f"{key}.{shape.shape_id}"
@@ -257,6 +269,7 @@ def render_slides(raw):
             if shape.has_table:
                 table_view(shape, item, anchors, i + 1)
                 text = "\n".join("\t".join(row) for row in item["table"])
+            office_design.shape_preview(shape, item, appearance)
             if shape.has_chart:
                 try:
                     chart = shape.chart
@@ -322,6 +335,7 @@ def render_slides(raw):
         anchors.append({"anchor": key + ".notes", "text": f"Folie {i + 1} Notizen: {notes}", "raw": notes})
     return {
         "type": "slides",
+        "appearance": appearance,
         "width": w,
         "height": h,
         "layouts": {
@@ -363,11 +377,13 @@ def replace_frame(frame, text):
     for line in lines[len(paragraphs) :]:
         p = frame.add_paragraph()
         p.text = line
+        office_design.new_slide_paragraph(frame, p)
         if following is not None:
             following.addprevious(p._p)
 
 
 def edit_slides(raw, ops):
+    ops, design = office_design.split_text_design(ops)
     prs = Presentation(BytesIO(raw))
     for op in ops:
         k, v = op.get("op", "set"), op.get("value", "")
@@ -461,4 +477,6 @@ def edit_slides(raw, ops):
                 sh._element.blipFill.blip.rEmbed = rid
             else:
                 raise HTTPException(422, "Objekt nicht bearbeitbar")
+    if design:
+        office_design.slides(prs, design)
     return binary(prs)

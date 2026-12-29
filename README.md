@@ -2,9 +2,9 @@
 
 Selbst gehosteter KI-Arbeitsbereich für Text, Sprache und Dokumente. Die Oberfläche läuft im Browser, die Daten liegen auf deinem Server. Du entscheidest, welche Modellanbieter und Funktionen die einzelnen Konten verwenden dürfen.
 
-**Version 0.8.0 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+**Version 0.8.1 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
 
-**Neu in 0.8.0** · Chatbob kann [Excel-Kostenpläne mit Formeln](docs/DOCUMENT-CHECKS.md#rechentabellen) erstellen. Beschreibe Mengen, Einzelpreise, Summenzeile und bei Bedarf ein Berichtsblatt mit Diagramm. In der Vorschau siehst du die Rechnung, kannst Zellbezügen folgen und mehrere Werte auf einmal einfügen. Frage im Chat nach dem Unterschied zur vorigen Version oder ergänze weitere Positionen.
+**Neu in 0.8.1** · Mit [Folgeaufträgen](docs/DOCUMENT-CHECKS.md#gestaltung-und-inhalt-per-folgeauftrag-ändern) kannst du Excel-, Word- und PowerPoint-Dateien weiterbearbeiten. „Ändere die Menge für Papier auf 18 und mach das Layout grün“ erzeugt einen Vorschlag, in dem du Werte und Gestaltung getrennt übernehmen kannst.
 
 Ein Klick auf die Quellennummer führt zur [Textstelle für die jeweilige Aussage](docs/RESEARCH.md#eine-aussage-prüfen). Im [Sprachchat](docs/VOICE.md) lassen sich [Termine und Dateiprüfungen](docs/TASKS.md) vorbereiten und verschieben. Die [Anbieterverwaltung](docs/PROVIDER-CHECKS.md#grenzen-und-parameter) zeigt, woher die Grenzen eines Modells kommen und welche Werte für die nächste Antwort gelten.
 
@@ -32,10 +32,10 @@ Zum Pausieren und Weiterarbeiten genügen `docker compose stop` und `docker comp
 Eine neue Installation startet über das Unraid-Terminal. Das Skript richtet zwei DockerMan-Vorlagen ein, prüft die Images und fragt nach der Bindung des Webdienstes. Prüfe [Installationsweg und Voraussetzungen](docs/UNRAID.md) und [Skript](deploy/unraid/install.sh) vor dem Ausführen.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
-Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.8.0` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.8.0`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.8.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.8.0).
+Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.8.1` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.8.1`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.8.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.8.1).
 
 ## Möglichkeiten
 

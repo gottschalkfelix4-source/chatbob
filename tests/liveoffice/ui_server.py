@@ -58,7 +58,7 @@ def paper_change(context, prompt):
     assert cells["Material!B1"] == "Menge" and cells["Material!A2"] == "Papier"
     previous = cells["Material!B2"]
     value = 18 if "18" in prompt else 15
-    assert (source["rev"], previous, value) in ((1, 12, 15), (2, 15, 18))
+    assert (source["rev"], previous, value) in ((1, 12, 15), (2, 15, 18), (2, 12, 18))
     operation = {"target": "Material!B2", "before": previous, "value": value}
     return source["rev"], json.dumps({"changes": [operation]})
 
@@ -131,6 +131,13 @@ def run(root):
         context, _, request = messages[-1]["content"].rpartition("\nEND DATA\n")
         prompt = request.lower()
         # Match the requested output schema, independent of the instruction wording.
+        if "Mach die Formatierung schön".casefold() in prompt:
+            (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
+            assert source["rev"] == 1 and not source["historical"]
+            assert '{"theme":' in messages[0]["content"]
+            yield Chunk('{"theme":"green"}', finish="stop")
+            current.events.append("done")
+            return
         if "markierte wort" in prompt:
             data = context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n")
             (source,) = json.loads(data)

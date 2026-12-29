@@ -462,7 +462,7 @@ async def generate(jid, ctx, body, dest):
             key = secret(c, co)
             if body.vision:
                 image_inputs(c, p, ctx, messages)
-        if ext or body.edit:
+        if ext or (body.edit and not (ctx.get("design") or {}).get("only")):
             draft = DraftStream(
                 jid,
                 verify_job,
@@ -544,7 +544,9 @@ async def generate(jid, ctx, body, dest):
             from .documents import ai_draft
 
             guard()
-            extra["proposal"] = await ai_draft(p, ctx["files"][0], text, guard, ctx.get("fill"))
+            extra["proposal"] = await ai_draft(
+                p, ctx["files"][0], text, guard, ctx.get("fill"), design=ctx.get("design")
+            )
         elif ext:
             from .formats import render
             from .office_generation import build, charts_requested

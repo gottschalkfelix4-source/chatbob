@@ -996,8 +996,14 @@ export function Grid({
                   }
                   const inDark =
                     z.fill && parseInt(z.fill.substring(0, 2), 16) < 135;
+                  const reviewed = changed.has(sheet.name + "!" + key);
+                  const keepDesign = Boolean(
+                    reviewed && changed.has("@design") && z.fill && z.ink,
+                  );
                   const style = {
                     ...fixed,
+                    "--review-fill": keepDesign ? "#" + z.fill : undefined,
+                    "--review-ink": keepDesign ? "#" + z.ink : undefined,
                     background: z.fill ? "#" + z.fill : undefined,
                     color: z.ink
                       ? "#" + z.ink
@@ -1021,6 +1027,10 @@ export function Grid({
                       key={key}
                       tabIndex={key === first ? 0 : -1}
                       data-cell={key}
+                      data-design-change={keepDesign || undefined}
+                      aria-description={
+                        keepDesign ? t("Geändert", "Changed") : undefined
+                      }
                       aria-colindex={i + left + 2}
                       colSpan={span ? span.end - span.start + 1 : undefined}
                       data-filter={isHeader}
@@ -1029,9 +1039,7 @@ export function Grid({
                       aria-selected={selected}
                       className={
                         (typeof z.value === "number" ? "num " : "") +
-                        (changed.has(sheet.name + "!" + key)
-                          ? "changed "
-                          : "") +
+                        (reviewed ? "changed " : "") +
                         (key === first && !activeChart ? "cursor" : "")
                       }
                       style={style}
@@ -1102,7 +1110,11 @@ export function Grid({
                         />
                       ) : (
                         <>
-                          {label}
+                          {z.wrap ? (
+                            <span className="cellWrap">{label}</span>
+                          ) : (
+                            label
+                          )}
                           {isHeader && (
                             <button
                               className="columnFilter"
@@ -1190,6 +1202,13 @@ export function Grid({
                 if (wrap.current) wrap.current.scrollTo(0, 0);
               }}
             >
+              {s.tabColor && (
+                <span
+                  aria-hidden="true"
+                  className="workTabColor"
+                  style={{ backgroundColor: "#" + s.tabColor }}
+                />
+              )}
               {s.name}
             </button>
           ))}

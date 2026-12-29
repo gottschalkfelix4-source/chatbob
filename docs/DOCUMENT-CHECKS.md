@@ -61,6 +61,14 @@ Sobald Chatbob eine Datei erstellt oder eine Änderung vorschlägt, öffnet sich
 
 Die schreibgeschützte Vorschau zeigt abgeschlossene Zeilen oder geprüfte Änderungen. Je nach Inhalt siehst du einen Ausschnitt mit bis zu zehn Datenzeilen und acht Spalten, zehn Textabschnitten oder drei Folien. Eine sehr schnelle oder am Stück übertragene Antwort kann direkt zur fertigen Datei führen. Endgültiges Layout, Diagramme, Quellenanhänge und leere Eingabezeilen der Vorlage entstehen beim Export. Die Karte im Chat öffnet die ursprüngliche Version.
 
+### Gestaltung und Inhalt per Folgeauftrag ändern
+
+Schreibe nach dem Erstellen einer Excel-, Word- oder PowerPoint-Datei zum Beispiel „Mach die Formatierung schön“. Chatbob zeigt die neue Gestaltung als Vorschlag für die gesamte Datei. Bei einem reinen Gestaltungsauftrag darf das Modell nur ein Farbschema auswählen. Inhalte und Formeln bleiben erhalten. Die fertige Gestaltung siehst du nach der Prüfung in der Vorschau.
+
+Mit „Ändere die Menge für Papier auf 18 und mach das Layout grün“ kannst du beide Änderungen in einem Schritt anfordern. Unter **Änderungen** lässt sich die Gruppe **Formatierung** getrennt von den Werten annehmen oder abwählen. Die Gestaltung gilt für die gesamte Datei. Zur Auswahl stehen Blau, Grün, Schiefergrau, Violett, Orange, Rot und Petrol. Für einzelne Zellen und eigene Farben nutze die Werkzeuge im Editor.
+
+Übernimm den Vorschlag mit **Annehmen** und **Version speichern**. Der nächste Folgeauftrag nutzt die gespeicherte Version. Wenn mehrere Dateien infrage kommen, öffne zuerst die gewünschte Datei. CSV und TSV können Werte speichern, aber keine Farben.
+
 ### In derselben Excel-Datei weiterarbeiten
 
 Im privaten Chat mit einem Modell kannst du nach „Mach mir eine Excel-Vorlage für Kunden“ direkt „Füll die mal mit 10 Beispielkunden aus“ schreiben. Auch „Ändere die Telefonnummer vom ersten Kunden“, „Füge noch 2 Beispielkunden hinzu“ oder „Ergänze eine Spalte Ort“ beziehen sich auf die gespeicherte Arbeitsmappe.

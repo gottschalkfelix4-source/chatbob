@@ -52,6 +52,51 @@ const prose =
 const referent =
   /\b(?:das|hier|dort|daraus|darin|sie|ihn|diesen|diese|dazu|it|this|that|there)\b/;
 
+// Short follow-ups often name only a desired result. Keep the vocabulary
+// closed: “mach es in grün” is actionable, “mach das Auto grün” is not.
+const restyle =
+  /^(?:verbesser(?:e|n)?|optimier(?:e|en)?|verschoener(?:e|n)?|modernisier(?:e|en)?|formatier(?:e|en)?|gestalt(?:e|en)?|improve|restyle|format)$/;
+const styleVerb = /^(?:mach(?:e|en)?|lass(?:en)?|faerb(?:e|en)?|make)$/;
+const styleSubject =
+  /^(?:es|das|sie|ihn|dies(?:e[nrs]?)?|jenes|alles|datei|dokument|bericht|vorlage|tabelle|arbeitsmappe|excel(?:datei)?|xlsx|word(?:dokument)?|docx|powerpoint|pptx|praesentation|texte?|inhalte?|layout|design|optik|formatierung(?:en)?|gestaltung|aufbau|farben?|farbschema|stil|it|this|document|formatting|colou?rs?)$/;
+const styleResult =
+  /^(?:(?:schoen|huebsch|modern|professionell|ansprechend|uebersichtlich|elegant|schlicht|dezent|minimalistisch)(?:er)?|lesbarer|besser|better|professional|prettier|beautiful)$/;
+const palette =
+  /^(?:blau|blue|marineblau|navy|gruen|green|dunkelgruen|rot|red|bordeaux|orange|tuerkis|petrol|teal|violett?|lila|purple|grau|schiefergrau|schiefer|anthrazit|slate|gr[ae]y)(?:e[nmrs]?)?$/;
+const styleModifier =
+  /^(?:die|den|der|dem|des|ein|eine|einen|bitte|mal|doch|noch|nochmal|erneut|auch|etwas|bisschen|wenig|deutlich|viel|mehr|ganz|komplett|weiter|gerne|richtig|nur|und|in|im|auf|mit|von|vom|fuer|neu|aussehen|aus|gesamte[nr]?|optisch|visuell|einheitlich|the|a|little|more|and|please)$/;
+
+function styleEdit(command: string, ext: string, question: boolean) {
+  if (!["xlsx", "docx", "pptx"].includes(ext) || command.length > 240)
+    return false;
+  const words = command.replace(/-/g, " ").split(" ");
+  const first = words[0],
+    last = words.at(-1)!;
+  const improve = restyle.test(first) || restyle.test(last);
+  const direct = improve || styleVerb.test(first) || styleVerb.test(last);
+  const brief =
+    !question &&
+    (/^(?:noch|nochmal|erneut|etwas|ein bisschen|mehr|more) /.test(command) ||
+      last === "bitte");
+  const colors = words.filter((s) => palette.test(s));
+  if (colors.length > 1) return false;
+  const result = colors.length === 1 || words.some((s) => styleResult.test(s));
+  if (
+    !(improve && (brief || words.some((s) => styleSubject.test(s)))) &&
+    !(result && (direct || brief))
+  )
+    return false;
+  return words.every(
+    (word, i) =>
+      styleSubject.test(word) ||
+      styleResult.test(word) ||
+      palette.test(word) ||
+      styleModifier.test(word) ||
+      ((i === 0 || i === words.length - 1) &&
+        (restyle.test(word) || styleVerb.test(word))),
+  );
+}
+
 function textEdit(command: string, ext: string) {
   if (
     /\b(?:neue[nrs]?|zweite[nrs]?|andere[nrs]?|new|another) (?:word\w*|docx|bericht|praesentation|powerpoint|pptx|presentation|document|letter)\b/.test(
@@ -60,7 +105,6 @@ function textEdit(command: string, ext: string) {
   )
     return false;
   const format = explicitFormat(command);
-  if (format && format !== ext) return false;
   if (
     /\b(?:antwort|antworten|meine frage|mein profil|meinen namen|e-mail|reply|my name|profile|mail|passwort|zugangsdaten|modell|preferences|meinen text|folgende[nrs]? text|folgendes|gedicht|poem|anfrage|wetter|the following|my text|nachricht|message|spracheinstellung\w*)\b/.test(
       command,
@@ -73,6 +117,12 @@ function textEdit(command: string, ext: string) {
   if (!subject && /\b(?:zeile\w*|spalte\w*|tabelle\w*)\b/.test(command))
     return false;
   const action = writingAction.exec(command) ?? change.exec(command);
+  if (
+    /\b(?:verbesser\w*|moderner)\b/.test(command) &&
+    !format &&
+    !prose.test(command)
+  )
+    return false;
   return (
     !!(
       action &&
@@ -82,7 +132,7 @@ function textEdit(command: string, ext: string) {
         ))
     ) ||
     (subject &&
-      /\b(?:kuerzer|praegnante[rn]?|einfacher|ausfuehrlicher|formeller|lesbarer|moderner|shorter|longer|more formal|clearer|simpler)\b/.test(
+      /\b(?:kuerzer|praegnante[rn]?|einfacher|ausfuehrlicher|formeller|lesbarer|shorter|longer|more formal|clearer|simpler)\b/.test(
         command,
       )) ||
     /^(?:mach[e]?|make) (?:es|ihn|sie|it) (?:kuerzer|laenger|ausfuehrlicher|shorter|longer)\b/.test(
@@ -124,7 +174,34 @@ export function wantsEdit(text: string, ext: string) {
     )
   )
     return false;
-  if (ext !== "xlsx") return textEdit(command, ext);
+  const format = explicitFormat(command);
+  if (format && format !== ext) return false;
+  if (
+    /\b(?:profil[es]?|webseit\w*|websites?|homepage|benutzeroberflaeche|chatantwort\w*|(?:meine|deine|letzte) (?:antwort|nachricht|frage))\b/.test(
+      command,
+    )
+  )
+    return false;
+  // Only ignore a precise request to preserve content, and only for a
+  // standalone design instruction. Never turn its final “ändern” into data edits.
+  const design = command.replace(
+    / ohne (?:(?:die|den) )?(?:daten|werte|zahlen|formeln|inhalte?|texte?) zu (?:aendern|veraendern)$/,
+    "",
+  );
+  const question = /\?\s*$/.test(text);
+  if (design !== command) return styleEdit(design, ext, question);
+  if (
+    /\b(?:nicht|keine[nmrs]?|niemals|keinesfalls|ohne|not|never|without)\b/.test(
+      command,
+    ) &&
+    /\b(?:mach\w*|gestalt\w*|verbesser\w*|formatier\w*|optimier\w*|modernisier\w*|layout|design|make|improve|format)\b/.test(
+      command,
+    )
+  )
+    return false;
+  if (styleEdit(command, ext, question)) return true;
+  // Delimited data supports cell edits, but has no persistent visual style.
+  if (!["xlsx", "csv", "tsv"].includes(ext)) return textEdit(command, ext);
   if (
     /\b(?:pptx|powerpoint|docx|word|pdf|praesentation|folie\w*|aufsatz|e-mail schreiben|(?:den|meinen|diesen) text|meinen namen|mein profil)\b/.test(
       q,
@@ -162,8 +239,43 @@ export function wantsEdit(text: string, ext: string) {
   );
 }
 
-// Only a unique file on this branch is eligible. An intervening answer
-// must cite it explicitly; a rejected or superseded edit cannot be resumed.
+// The previous instruction may have been answered as plain chat. Only step
+// over one such pair, and only if both requests target the same Office file.
+function plainTurn(message: Msg) {
+  const m = message.meta;
+  return (
+    !m.omitFromContext &&
+    !m.edit &&
+    !m.proposal &&
+    !m.proposalState &&
+    !m.outputs &&
+    !m.generated &&
+    !m.generate &&
+    !m.comparison &&
+    !m.files?.length &&
+    !m.sources?.length &&
+    !m.inherited?.some(
+      (x: {
+        kind: string;
+        id: string;
+        personal?: boolean;
+        history?: boolean;
+        copied?: boolean;
+      }) =>
+        x.kind !== "chat" ||
+        !x.personal ||
+        x.history ||
+        x.copied ||
+        x.id !== message.chat,
+    ) &&
+    !m.context?.some(
+      (x: { kind: string }) => !["memory", "preferences"].includes(x.kind),
+    )
+  );
+}
+
+// Only a unique file on this branch is eligible. A rejected or superseded
+// edit cannot be resumed, including while its old file is still open.
 function branchTarget(
   text: string,
   path: Msg[],
@@ -171,6 +283,7 @@ function branchTarget(
   opened: Ref | undefined,
   outputs: (m: Msg) => Output[],
   edit: boolean,
+  retry = true,
 ): Ref | undefined {
   const latest = path.at(-1);
   if (
@@ -180,9 +293,52 @@ function branchTarget(
     !latest ||
     latest.role !== "assistant" ||
     latest.owner !== owner ||
-    latest.state !== "done"
+    (edit &&
+      (latest.meta.edit || latest.meta.proposalState) &&
+      latest.meta.proposalState !== "accepted")
   )
     return;
+  if (
+    edit &&
+    retry &&
+    path.length >= 3 &&
+    (latest.state === "done" || latest.state === "failed") &&
+    plainTurn(latest)
+  ) {
+    const prompt = path.at(-2)!;
+    const prior = path.at(-3)!;
+    if (
+      prompt.role === "user" &&
+      prompt.owner === owner &&
+      prompt.state === "done" &&
+      prompt.chat === latest.chat &&
+      prior.chat === latest.chat &&
+      prompt.id === latest.parent &&
+      prior.id === prompt.parent &&
+      plainTurn(prompt)
+    ) {
+      const history = path.slice(0, -2);
+      const target = branchTarget(
+        text,
+        history,
+        owner,
+        opened,
+        outputs,
+        true,
+        false,
+      );
+      const ext = target?.name.split(".").at(-1)?.toLowerCase();
+      if (
+        target &&
+        ext &&
+        ["xlsx", "docx", "pptx"].includes(ext) &&
+        branchTarget(prompt.text, history, owner, opened, outputs, true, false)
+          ?.id === target.id
+      )
+        return target;
+    }
+  }
+  if (latest.state !== "done") return;
   const format = explicitFormat(normalized(text));
   const eligible = (f: Output) =>
     (!format || f.ext === format) &&
@@ -237,7 +393,7 @@ function branchTarget(
       !ext ||
       !["xlsx", "csv", "tsv", "docx", "pptx", "txt", "md"].includes(ext) ||
       (format && format !== ext) ||
-      !wantsEdit(text, ["csv", "tsv"].includes(ext) ? "xlsx" : ext)
+      !wantsEdit(text, ext)
     )
       return;
     return { id: input.id, rev: input.editableRev, name: input.name, ext };

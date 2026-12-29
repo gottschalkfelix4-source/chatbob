@@ -144,8 +144,24 @@
   box-shadow: none;
 }
 .workGrid .cells td.changed {
-  background: #ebfff5 !important;
-  color: #085233 !important;
+  background: var(--review-fill, #ebfff5) !important;
+  color: var(--review-ink, #085233) !important;
+}
+.workGrid .cells td[data-design-change]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 4px solid transparent;
+  border-left-color: currentColor;
+  border-top-color: currentColor;
+}
+.workGrid .cellWrap {
+  display: block;
+  max-height: calc(var(--ch) - 3px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 .workGrid .cells td:has(input) {
   padding: 0;
@@ -237,6 +253,15 @@
   background: #202020;
   border: 0;
   font-weight: 500;
+}
+.workGrid .workTabColor {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #ffffff59;
+  border-radius: 2px;
+  margin-inline-end: 6px;
+  vertical-align: 1px;
 }
 .workGrid .sheetStats {
   color: #ccc;

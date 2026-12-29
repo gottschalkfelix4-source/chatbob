@@ -22,6 +22,7 @@ import { useDraftInput } from "./useDraftInput";
 import { Write, PickImage } from "./EditorFields";
 export { Word } from "./WordSurface";
 import { textAnchor } from "./officeSelection";
+import { paint } from "./officeAppearance";
 import {
   InsertChart,
   InsertTable,
@@ -204,6 +205,7 @@ export function Slides({
     <div
       className="slideCanvas"
       style={{
+        ...paint(v.appearance?.[slide.id]),
         aspectRatio: v.width + "/" + v.height,
         maxWidth: present
           ? "calc((100dvh - 5rem) * " + v.width / v.height + ")"
@@ -213,6 +215,9 @@ export function Slides({
     >
       {slide.shapes.map((o: Obj) => {
         const style = {
+          ...paint(v.appearance?.[o.id]),
+          paddingInline:
+            o.title && v.appearance?.[o.id]?.fill ? "0.78cqw" : undefined,
           left: ((offset?.id === o.id ? offset!.x : o.x) / v.width) * 100 + "%",
           top: ((offset?.id === o.id ? offset!.y : o.y) / v.height) * 100 + "%",
           width: (o.w / v.width) * 100 + "%",
@@ -233,7 +238,10 @@ export function Slides({
               <table aria-label={o.name}>
                 <tbody>
                   {o.table.map((row: string[], i: number) => (
-                    <tr key={i}>
+                    <tr
+                      key={i}
+                      style={paint(v.appearance?.[o.id + ".r" + (i + 1)])}
+                    >
                       {row.map((x, j) => {
                         const id = o.id + ".r" + (i + 1) + "c" + (j + 1);
                         return (

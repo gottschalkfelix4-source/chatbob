@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import { useHub } from "./state";
 import { actionsFor } from "./selectionActions";
-import ChangeReview from "./ChangeReview";
+import ChangeReview, { DesignSummary } from "./ChangeReview";
 import MergeDraft, { type MergePlan } from "./MergeDraft";
 import { pasteBatch, splitUndo } from "./sheetClipboard";
 import VersionCompare from "./VersionCompare";
@@ -107,14 +107,20 @@ function Difference({ changes }: { changes: Obj[] }) {
       {changes.map((c, i) => (
         <div className="diff" key={i}>
           <div className="spread">
-            <b>{c.target}</b>
+            <b>
+              {c.target === "@design"
+                ? t("Formatierung", "Formatting")
+                : c.target}
+            </b>
             <span className={"tag " + (c.direct ? "warn" : "")}>
               {c.direct ? t("Direkt", "Direct") : t("Berechnet", "Calculated")}
             </span>
           </div>
-          {c.before === c.value &&
-          typeof c.value === "string" &&
-          c.value.startsWith("=") ? (
+          {c.target === "@design" ? (
+            <DesignSummary theme={c.value} />
+          ) : c.before === c.value &&
+            typeof c.value === "string" &&
+            c.value.startsWith("=") ? (
             <code>{c.value}</code>
           ) : (
             <div className="difference">

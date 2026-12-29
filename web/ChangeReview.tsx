@@ -16,6 +16,30 @@ type Props = {
 };
 type Fragment = { text: string; changed: boolean };
 
+const themes: Record<string, [string, string, string]> = {
+  blue: ["Blau", "Blue", "#164780"],
+  green: ["Grün", "Green", "#145440"],
+  orange: ["Orange", "Orange", "#873D0C"],
+  red: ["Rot", "Red", "#8E273C"],
+  teal: ["Petrol", "Teal", "#08565F"],
+  violet: ["Violett", "Violet", "#502F86"],
+  slate: ["Schiefergrau", "Slate", "#293B54"],
+};
+
+export function DesignSummary({ theme }: { theme: string }) {
+  const [de, en, color] = themes[theme] ?? [
+    "Standard",
+    "Default",
+    "currentColor",
+  ];
+  return (
+    <span className="designSummary">
+      <span aria-hidden="true" style={{ backgroundColor: color }} />
+      {t(de, en)} · {t("Gesamte Datei", "Entire file")}
+    </span>
+  );
+}
+
 function text(value: unknown) {
   if (value == null || value === "") return t("Leer", "Empty");
   if (typeof value === "object") return JSON.stringify(value);
@@ -394,6 +418,10 @@ export default function ChangeReview({
         const count = group.targets.filter((id) => chosen.has(id)).length;
         const multi = group.targets.length > 1;
         const mixed = count > 0 && count < group.targets.length;
+        const label =
+          group.targets[0] === "@design"
+            ? t("Formatierung", "Formatting")
+            : group.label;
         return (
           <section
             className="reviewGroup"
@@ -403,7 +431,7 @@ export default function ChangeReview({
             <label className="reviewGroupHead">
               <input
                 type="checkbox"
-                aria-label={group.label}
+                aria-label={label}
                 disabled={disabled || !!correcting}
                 checked={count === group.targets.length}
                 ref={(el) => {
@@ -411,7 +439,7 @@ export default function ChangeReview({
                 }}
                 onChange={(e) => choose(group.targets, e.target.checked)}
               />
-              <strong>{group.label}</strong>
+              <strong>{label}</strong>
               {multi && (
                 <small>
                   {count} / {group.targets.length}
@@ -423,6 +451,17 @@ export default function ChangeReview({
               const op = chosen.get(id);
               const comparison = op && direct.get(id);
               const proposal = op ?? remembered.current.get(id) ?? source;
+              if (source.op === "design")
+                return (
+                  <div
+                    key={id}
+                    className="reviewItem"
+                    data-target={id}
+                    data-included={!!op}
+                  >
+                    <DesignSummary theme={source.value} />
+                  </div>
+                );
               return (
                 <div
                   className={"reviewItem" + (comparison ? " diff" : "")}

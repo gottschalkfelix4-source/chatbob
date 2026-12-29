@@ -330,3 +330,15 @@
     border: 1px solid Highlight;
   }
 }
+.designSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.9rem;
+}
+.designSummary > span {
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 1px solid #8888;
+  border-radius: 0.35rem;
+}

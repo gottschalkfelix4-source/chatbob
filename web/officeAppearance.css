@@ -1,0 +1,29 @@
+.wordPage.printColors {
+  container-type: inline-size;
+  color-scheme: light;
+  --paper: #fff;
+  --soft: #f0f4f8;
+  --edge: #cdd9e5;
+  --line: #cdd9e5;
+  --tint: #e0e8f2;
+  --accent: #12599e;
+  --muted: #50647b;
+  color: #1c2c42;
+}
+.wordPage.printColors .paragraph .wordInput textarea {
+  background-color: transparent;
+  caret-color: currentColor;
+  color: inherit;
+}
+.wordPage.printColors .paragraph .wordInput:is(.Title, .Heading1) textarea {
+  field-sizing: content;
+  line-height: 1.24;
+  min-height: 1.95em;
+  padding: 0.25em;
+}
+.wordPage.printColors .paragraph.match {
+  outline: 2px solid #b7791f;
+}
+.wordPage.printColors .paragraph.selected {
+  outline: 2px solid var(--accent);
+}

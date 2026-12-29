@@ -26,6 +26,8 @@ import { type Obj, t } from "./api";
 import { type EditorProps } from "./Grid";
 import { Drop, Field, Icon, Modal } from "./ui";
 import { Write, PickImage } from "./EditorFields";
+import { paint, wordPaint, wordType } from "./officeAppearance";
+import "./officeAppearance.css";
 import "./word.css";
 
 type TableRows = {
@@ -75,9 +77,11 @@ function layout(blocks: Obj[]) {
 function WordTable({
   grid,
   paragraph,
+  appearance,
 }: {
   grid: TableRows;
   paragraph: (b: Obj) => ReactNode;
+  appearance?: Obj;
 }) {
   const title = t("Tabelle", "Table") + " " + grid.table;
   const covered = new Map<number, number>();
@@ -103,7 +107,12 @@ function WordTable({
               for (let index = col; index < col + colSpan; index++)
                 covered.set(index, row + rowSpan - 1);
               cells.push(
-                <td rowSpan={rowSpan} colSpan={colSpan} key={col}>
+                <td
+                  rowSpan={rowSpan}
+                  colSpan={colSpan}
+                  key={col}
+                  style={paint(appearance?.[items[0].id])}
+                >
                   {items.map(paragraph)}
                 </td>,
               );
@@ -399,6 +408,7 @@ export function Word({
           ? t("Fußzeile", "Footer")
           : b.id;
     const common = (b.style ?? "").replaceAll(" ", "");
+    const design = v.appearance?.[b.id];
     const number = numbers.get(b.id);
     const state = active === b;
     return (
@@ -414,7 +424,12 @@ export function Word({
             ? " match"
             : "")
         }
-        style={{ textAlign: b.align || undefined } as CSSProperties}
+        style={
+          {
+            ...wordPaint(design),
+            textAlign: b.align || undefined,
+          } as CSSProperties
+        }
         tabIndex={editing ? undefined : 0}
         role={editing ? "group" : "button"}
         onClick={() => {
@@ -449,6 +464,7 @@ export function Word({
             }
             style={{
               fontWeight: marked("bold") ? 650 : undefined,
+              ...wordType(design),
               fontStyle: marked("italic") ? "italic" : undefined,
               textDecoration: marked("underline") ? "underline" : undefined,
             }}
@@ -470,7 +486,7 @@ export function Word({
             )}
           </div>
         ) : (
-          <p className={common}>
+          <p className={common} style={wordType(design)}>
             {number && <span className="wordNumber">{number}. </span>}
             {richText(b, tagged)}
           </p>
@@ -657,12 +673,20 @@ export function Word({
         </small>
       )}
       <div className="paperScroll scroll" ref={root}>
-        <div className="wordPage" style={{ fontSize: zoom * 16 }}>
+        <div
+          className={
+            Object.keys(v.appearance ?? {}).length
+              ? "wordPage printColors"
+              : "wordPage"
+          }
+          style={{ fontSize: zoom * 16 }}
+        >
           {groups.map((b) =>
             b.table ? (
               <WordTable
                 key={"grid" + b.table}
                 grid={b as TableRows}
+                appearance={v.appearance}
                 paragraph={paragraph}
               />
             ) : (
