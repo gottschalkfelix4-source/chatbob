@@ -751,6 +751,7 @@ export function Workspace({
       );
       show({
         ...(base ?? target),
+        anchor: target.anchor,
         proposal: meta.proposal,
         gridProposal: generated,
       } as Ref);

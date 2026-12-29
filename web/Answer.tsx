@@ -337,8 +337,13 @@ export function Answer({
           {meta.proposalState === "accepted" ? (
             <>
               <p>
-                {t("Änderungen gespeichert", "Changes saved")} · v
-                {meta.acceptedRev}
+                {meta.acceptedTargets < meta.proposedTargets
+                  ? t(
+                      `${meta.acceptedTargets} von ${meta.proposedTargets} Änderungen gespeichert`,
+                      `${meta.acceptedTargets} of ${meta.proposedTargets} changes saved`,
+                    )
+                  : t("Änderungen gespeichert", "Changes saved")}{" "}
+                · v{meta.acceptedRev}
               </p>
               {files[0] && (
                 <button

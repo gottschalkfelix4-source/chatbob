@@ -247,6 +247,124 @@ test("Excel zeigt 2, 7 und 10 neue Zeilen, erst die Bestätigung speichert Versi
     expect(view.sheets[0].cells["B" + (i + 3)].value).toBe("Beispiel " + i);
 });
 
+async function openReview(page: Page) {
+  const context = await fillTemplate(page);
+  await expect(live(page).locator(".liveOfficeGrid")).toContainText(
+    "Beispiel 2",
+  );
+  await held(page, context.turn, "fill", "first");
+  await control(page, "release");
+  await expect(context.grid.locator('[data-cell="B13"]')).toHaveText(
+    "Beispiel 10",
+  );
+  await page.locator(".docTools .reviewToggle").click();
+  await expect(page.locator(".reviewGroup")).toHaveCount(10);
+  return context;
+}
+
+test("Kundenzeilen auswählen, korrigieren, wieder öffnen und beide Versionen vergleichen", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  const { file, original, turn } = await openReview(page);
+  const selectRow = (n: number) =>
+    page.getByRole("checkbox", { name: "Kontakte!" + n, exact: true });
+  await button(page, "Keine auswählen").click();
+  await expect(button(page, "Annehmen")).toBeDisabled();
+  await selectRow(4).check();
+  await selectRow(6).check();
+  await button(page, "Wert ändern · Kontakte!B4").click();
+  const field = page.getByLabel("Kontakte!B4", { exact: true });
+  await field.fill("Muster Handel");
+  await expect(button(page, "Annehmen")).toBeDisabled();
+  await button(page, "Korrektur übernehmen · Kontakte!B4").click();
+  const review = page.locator(".changeReview");
+  await expect(review).toContainText("Muster Handel");
+  await button(page, "Rückgängig").click();
+  await expect(review).not.toContainText("Muster Handel");
+  await button(page, "Wiederholen").click();
+  await expect(review).toContainText("Muster Handel");
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  await expect(button(page, "Annehmen")).toBeEnabled();
+  await page.screenshot({ path: ".local/liveoffice/review.png" });
+  await button(page, "Datei schließen").click();
+  await button(page, "Änderungen prüfen").click();
+  await expect(selectRow(4)).toBeChecked();
+  await expect(selectRow(5)).not.toBeChecked();
+  await expect(selectRow(6)).toBeChecked();
+  await expect(review).toContainText("Muster Handel");
+  await button(page, "Annehmen").click();
+  await expect(page.getByRole("dialog")).toContainText("10 von 50");
+  expect(await revisions(page, file)).toEqual([1]);
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page)).toContainText("v2");
+  const response = await page.request.get(
+    "./api/files/" + file.id + "/view?rev=2",
+    { headers },
+  );
+  const cells = (await response.json()).view.sheets[0].cells;
+  expect(cells.B4.value).toBe("Muster Handel");
+  expect(cells.B5?.value || "").toBe("");
+  expect(cells.B6.value).toBe("Beispiel 3");
+  expect((await native(page, file, "xlsx")).equals(original)).toBe(true);
+  expect((await answer(page, turn)).meta).toMatchObject({
+    acceptedTargets: 10,
+    proposedTargets: 50,
+  });
+  await button(page, "Versionen").click();
+  await button(page, "Versionen vergleichen").click();
+  const compare = page.locator(".versionCompare");
+  await expect(compare).toContainText("Muster Handel");
+  await expect(compare).not.toContainText("Beispiel 2");
+  await page.screenshot({ path: ".local/liveoffice/compare.png" });
+  await button(page, "Versionen tauschen").click();
+  await expect(compare.locator("select").first()).toHaveValue("2");
+  await expect(compare).toContainText("Muster Handel");
+  expect(await revisions(page, file)).toEqual([2, 1]);
+});
+
+test("Mobile Auswahl bleibt leer und verworfene Vorschläge werden nicht wiederhergestellt", async ({
+  page,
+}) => {
+  const { file, turn } = await openReview(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await button(page, "Keine auswählen").click();
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  await button(page, "Datei schließen").click();
+  await button(page, "Änderungen prüfen").click();
+  await expect(page.locator(".changeReview")).toContainText("0 von 50");
+  await expect(button(page, "Annehmen")).toBeDisabled();
+  await button(page, "Alle auswählen").click();
+  await expect(button(page, "Annehmen")).toBeEnabled();
+  await page.screenshot({ path: ".local/liveoffice/review-mobile.png" });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  ).toBe(true);
+  await button(page, "Verwerfen").click();
+  await expect(page.locator(".workGrid")).toBeVisible();
+  expect((await answer(page, turn)).meta.proposalState).toBe("rejected");
+  expect(await revisions(page, file)).toEqual([1]);
+});
+
+test("Neue Anfrage trägt die Basisversion ein und sendet nichts von selbst", async ({
+  page,
+}) => {
+  const { file, turn } = await openReview(page);
+  const retry = button(page, "Neu anfragen");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await retry.click();
+  await expect(page.locator(".changeReview")).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await retry.click();
+  await expect(page.locator(".chiprow")).toContainText(file.name);
+  await expect(page.locator(".changeReview")).toHaveCount(0);
+  expect((await answer(page, turn)).meta.proposalState).toBe("rejected");
+  expect(await revisions(page, file)).toEqual([1]);
+  expect(await control(page)).toEqual(["fill", "first", "second", "done"]);
+});
+
 test("Abbruch im Live-Editor kehrt zur unveränderten Kundenvorlage zurück", async ({
   page,
 }) => {

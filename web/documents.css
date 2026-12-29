@@ -207,6 +207,39 @@
   width: 16px;
   height: 16px;
 }
+.versionHistory .entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+  flex-wrap: wrap;
+}
+.versionHistory .entry > button.grow {
+  justify-content: start;
+  text-align: left;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  flex: 1 1 180px;
+}
+.versionHistory .entryName {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.versionHistory .entryName small {
+  color: var(--muted);
+}
+.docTools .icon.reviewToggle {
+  width: auto;
+  gap: 5px;
+}
+@container (max-width: 425px) {
+  .docTools .reviewLabel {
+    display: none;
+  }
+}
 .docTools .zoom {
   font-size: 13px;
   padding: 3px 4px;

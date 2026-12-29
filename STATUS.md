@@ -1,5 +1,12 @@
 # Chatbob · Arbeitsstand
 
+## 0.5.0
+
+- **Entwürfe prüfen (§ 08.2).** Einzelne KI-Vorschläge auswählen, korrigieren, zurücknehmen und wiederholen. Die Vorschau trennt direkte Änderungen von neu berechneten Werten. Beim Füllen einer Excel-Vorlage bleibt jede Zeile zusammen. Bei einer geänderten Formel prüft der Server zusätzlich die vorgeschlagenen Änderungen an ihren Eingaben.
+- **Speichern und nachfragen.** Die Auswahl lässt sich in dauerhaften Dateien wieder öffnen. Bei einem Konflikt mit einer zweiten Sitzung wird die Übernahme gestoppt. „Neu anfragen“ verwirft nach Bestätigung den Vorschlag und legt die gespeicherte Version für eine neue Anfrage in den Chat.
+- **Versionsvergleich.** Zwei gespeicherte Stände schreibgeschützt vergleichen, einschließlich Zellformeln, Ergebnissen, Texten, Folienobjekten und Notizen. [Anleitung und Grenzen](docs/DOCUMENT-CHECKS.md#änderungen-prüfen-und-versionen-vergleichen)
+- **Geprüft.** Bei einer Teilübernahme in Kosten.xlsx stieg der Bericht durch die Änderung von C3 auf 3.360 €. Im separaten Anbietertest mit fiktiven Daten wurden zwei von zehn Zeilen übernommen und ein Wert korrigiert. Die erste Version blieb bytegleich.
+
 ## 0.4.0
 
 - **Live-Ansicht für Dateien.** Rechts neben dem Chat erscheinen Tabellen, Absätze und Folien während der Erstellung. Bei mehreren Formaten öffnet sich anschließend die gewählte Ausgabe. Auf schmalen Bildschirmen kannst du zwischen Chat und Datei wechseln.

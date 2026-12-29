@@ -9,6 +9,7 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from . import review
 from .auth import User
 from .db import check, db, decode, digest, encode, ident, now
 from .document_ocr import apply_ocr, keep_native, pending, recognition, update_metadata
@@ -561,8 +562,12 @@ def preview_changes(oid: str, body: dict, p: User):
 @router.post("/files/{oid}/commit")
 def commit(oid: str, body: dict, p: User):
     base = body["base"]
-    ops = body["changes"]
+    ops = body.get("changes")
     copying = body.get("asCopy") is True
+    snapshot = None
+    if body.get("proposal") is not None:
+        check(body.get("decision") is True, "Vorschlag ausdrücklich bestätigen", 428)
+        snapshot, proposed, _ = review.plan(p, body["proposal"], oid=oid, base=base, corrections=ops)
     raw, result, changes = prepare(p, oid, base, ops, copying=copying)
     check(
         not result["warnings"] or body.get("ack") is True,
@@ -573,13 +578,20 @@ def commit(oid: str, body: dict, p: User):
         user = current(c, p.session)
         user.need("office")
         f = require(c, user, oid, "file", "edit")
+        if snapshot:
+            # Reject a changed version, rejection, revocation or concurrent
+            # acceptance even when the requested output is a separate copy.
+            review.verify(c, user, snapshot)
         tag = body.get("_ifMatch")
         row = c.one("SELECT data FROM drafts WHERE owner=? AND slot=?", p.id, "edit:" + oid)
         saved = decode(row["data"]) if row else {}
         same_draft = saved.get("_etag") == tag and (not row or saved.get("base") == base)
-        if "_ifMatch" in body and not copying and not body.get("proposal"):
+        # A copy also resolves the underlying AI proposal. It must not strand
+        # a newer selection saved against that same proposal in another tab.
+        same_proposal = snapshot and saved.get("proposal") == snapshot["id"]
+        if same_proposal or (not copying and ("_ifMatch" in body or (snapshot and row))):
             check(
-                same_draft,
+                same_draft and (not snapshot or not row or saved.get("proposal") == snapshot["id"]),
                 "Entwurf in einem anderen Fenster geändert · neu laden oder separate Kopie anlegen",
                 409,
             )
@@ -607,30 +619,27 @@ def commit(oid: str, body: dict, p: User):
             )
             if f["expires"]:
                 c.run("UPDATE resources SET expires=? WHERE id=?", f["expires"], target["id"])
-        if body.get("proposal"):
-            draft = c.one(
-                "SELECT * FROM edits WHERE id=? AND owner=? AND object=? AND state='pending' AND base=?",
-                body["proposal"],
-                p.id,
-                oid,
-                base,
-            )
-            check(draft, "Entwurf nicht mehr gültig", 409)
-            check(body.get("decision") is True, "Vorschlag ausdrücklich bestätigen", 428)
-            targets = {op["target"] for op in decode(draft["changes"])}
+        if snapshot:
             check(
-                all(op["target"] in targets and op.get("op", "set") == "set" for op in ops),
-                "Manuelle Änderungen außerhalb der Auswahl getrennt speichern",
-                422,
+                c.run(
+                    "UPDATE edits SET state='accepted',updated=? WHERE id=? AND owner=? AND state='pending'",
+                    now(),
+                    snapshot["id"],
+                    user.id,
+                ),
+                "Vorschlag erledigt oder überholt",
+                409,
             )
-            c.run("UPDATE edits SET state='accepted',updated=? WHERE id=?", now(), draft["id"])
             c.run(
-                """UPDATE messages SET meta=json_set(meta,'$.proposalState',?,'$.acceptedRev',?),seq=seq+1
+                """UPDATE messages SET meta=json_set(meta,'$.proposalState',?,'$.acceptedRev',?,
+                     '$.acceptedTargets',?,'$.proposedTargets',?),seq=seq+1
                   WHERE owner=? AND json_extract(meta,'$.proposal')=?""",
                 "copied" if copying else "accepted",
                 1 if copying else base + 1,
+                len(ops),
+                len(proposed),
                 p.id,
-                draft["id"],
+                snapshot["id"],
             )
         note = ", ".join(dict.fromkeys(op["target"] for op in ops))
         if result["type"] == "pdf":
@@ -646,7 +655,11 @@ def commit(oid: str, body: dict, p: User):
             None if copying else base,
             origin="copy" if copying else None,
         )
-        if same_draft and saved.get("proposal") == body.get("proposal") and saved.get("changes") == ops:
+        if (
+            same_draft
+            and saved.get("proposal") == body.get("proposal")
+            and (snapshot or saved.get("changes") == ops)
+        ):
             c.run("DELETE FROM drafts WHERE owner=? AND slot=?", p.id, "edit:" + oid)
         return {"file": out, "changes": changes, "view": public_view(result), "rev": out["rev"]}
 
@@ -694,31 +707,38 @@ async def ai_draft(p, ref, text, guard, fill=None):
 
 @router.get("/edits/{eid}")
 def proposal(eid: str, p: User):
+    draft, ops, groups = review.plan(p, eid)
     with db() as c:
-        draft = c.one("SELECT * FROM edits WHERE owner=? AND id=?", p.id, eid)
-        check(draft, "Vorschlag nicht verfügbar", 404)
-        f = require(c, p, draft["object"], "file", "edit")
-        check(
-            draft["state"] == "pending" and draft["base"] == f["rev"],
-            "Vorschlag erledigt oder überholt",
-            409,
-        )
-        return {**draft, "changes": decode(draft["changes"])}
+        review.verify(c, current(c, p.session), draft)
+    return {**draft, "changes": ops, "groups": groups}
 
 
 @router.delete("/edits/{eid}")
-def reject(eid: str, p: User):
+def reject(eid: str, p: User, ifMatch: str | None = None):
     with db(True) as c:
         p = current(c, p.session)
+        proposal = c.one("SELECT object FROM edits WHERE owner=? AND id=? AND state='pending'", p.id, eid)
+        check(proposal, "Vorschlag nicht verfügbar", 404)
+        slot = "edit:" + proposal["object"]
+        if ifMatch is not None:
+            row = c.one(
+                """SELECT data FROM drafts WHERE owner=? AND slot=? AND json_extract(data,'$.proposal')=?""",
+                p.id,
+                slot,
+                eid,
+            )
+            expected = decode(row["data"]).get("_etag") if row else None
+            check(ifMatch == (expected or ""), "Entwurf in einem anderen Fenster geändert · neu laden", 409)
         check(
             c.run("DELETE FROM edits WHERE owner=? AND id=? AND state='pending'", p.id, eid),
             "Vorschlag nicht verfügbar",
             404,
         )
         c.run(
-            """DELETE FROM drafts WHERE owner=? AND slot LIKE 'edit:%' AND
+            """DELETE FROM drafts WHERE owner=? AND slot=? AND
                  json_extract(data,'$.proposal')=?""",
             p.id,
+            slot,
             eid,
         )
         c.run(

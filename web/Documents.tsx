@@ -31,6 +31,8 @@ import {
   FileCog,
 } from "lucide-react";
 import { useHub } from "./state";
+import ChangeReview from "./ChangeReview";
+import VersionCompare from "./VersionCompare";
 import {
   type Obj,
   type Ref,
@@ -158,8 +160,18 @@ function Editor({
     [preview, setPreview] = useState<Obj>(),
     [printPage, setPrintPage] = useState("PDF1"),
     [exporting, setExporting] = useState(false),
-    [tab, show] = useState("edit"),
+    [tab, setTab] = useState("edit"),
+    [correcting, setCorrecting] = useState<string>(),
     [anchor, select] = useState(file.anchor || "");
+  function show(next: string) {
+    if (correcting) {
+      editor.current
+        ?.querySelector<HTMLElement>(".reviewCorrection :is(input,textarea)")
+        ?.focus();
+      return;
+    }
+    setTab(next);
+  }
   const [error, setError] = useState(""),
     [zoom, setZoom] = useState(1),
     [busy, wait] = useState(false),
@@ -172,6 +184,13 @@ function Editor({
     [proposal, propose] = useState(file.proposal),
     [notice, expand] = useState(false);
   const row = useData<Obj[]>(tab === "history" ? base + "/versions" : "");
+  const [proposalData, setProposalData] = useState<{
+    groups: { label: string; targets: string[] }[];
+    changes: Obj[];
+  }>();
+  const [pastSelections, setPastSelections] = useState<Obj[][]>([]);
+  const proposalAnchor = useRef(file.anchor);
+  const [nextSelections, setNextSelections] = useState<Obj[][]>([]);
   const draftKey = "drafts/edit:" + file.id;
   const etag = useRef<string | null>(null),
     writeQueue = useRef(Promise.resolve());
@@ -212,14 +231,14 @@ function Editor({
   }
   useEffect(() => {
     const leave = (e: BeforeUnloadEvent) => {
-      if (unsaved.current) {
+      if (unsaved.current || correcting) {
         e.preventDefault();
         e.returnValue = true;
       }
     };
     const close = (e: Event) => {
       if (
-        unsaved.current &&
+        (unsaved.current || correcting) &&
         (!(e as CustomEvent).detail || (e as CustomEvent).detail === file.id)
       )
         e.preventDefault();
@@ -230,7 +249,7 @@ function Editor({
       window.removeEventListener("beforeunload", leave);
       window.removeEventListener("bob:document-close", close);
     };
-  }, [file.id]);
+  }, [file.id, correcting]);
   const changing = useRef(false),
     last = useRef(0),
     dirty = useRef(false);
@@ -302,26 +321,51 @@ function Editor({
       load(false);
       return;
     }
-    const job = file.proposal ? "edits/" + file.proposal : draftKey;
-    void call(job)
-      .then((d) => {
+    // Reopening an AI review must resume this user's saved selection, including
+    // an empty one. Never take the write token of a different document draft.
+    async function openDraft(temporary: boolean) {
+      const saved = temporary ? {} : await call(draftKey);
+      if (!alive) return;
+      const id = file.proposal || (saved.base === file.rev && saved.proposal);
+      if (id) {
+        const original = await call("edits/" + id);
         if (!alive) return;
-        if (!file.proposal) etag.current = d._etag ?? null;
-        if (d.base === file.rev && d.changes?.length) {
-          edit(d.changes);
-          if (file.proposal)
-            show(
-              file.gridProposal && orig.type === "sheet" ? "edit" : "changes",
-            );
-          propose(file.proposal || d.proposal);
-        } else if (d.changes?.length && obj.rev === file.rev)
+        if (original.object !== file.id || original.base !== file.rev)
+          throw new Error(t("Veralteter Vorschlag", "Outdated proposal"));
+        const resume = saved.proposal === id && saved.base === file.rev;
+        if (resume) {
+          etag.current = saved._etag ?? null;
+          if (typeof saved.proposalAnchor === "string")
+            proposalAnchor.current = saved.proposalAnchor;
+        } else if (saved._etag)
+          saveIssue(
+            t(
+              "Es gibt einen anderen Entwurf. Öffne die Datei und schließe ihn zuerst ab.",
+              "Another draft exists. Open the file and finish that draft first.",
+            ),
+          );
+        setProposalData(original);
+        propose(id);
+        edit(resume ? saved.changes : original.changes);
+        show(
+          !resume && file.gridProposal && orig.type === "sheet"
+            ? "edit"
+            : "changes",
+        );
+      } else {
+        etag.current = saved._etag ?? null;
+        if (saved.base === file.rev && saved.changes?.length)
+          edit(saved.changes);
+        else if (saved.changes?.length && obj?.rev === file.rev)
           setError(
             t(
               "Älterer Entwurf vorhanden. Die Basis wurde inzwischen geändert.",
               "Older draft detected. Its base version changed.",
             ),
           );
-      })
+      }
+    }
+    void openDraft(!!obj.expires)
       .catch((e) => {
         if (alive) setError(e.message);
       })
@@ -337,13 +381,21 @@ function Editor({
     const serial = ++last.current;
     const abort = new AbortController();
     if (dirty.current) {
-      if (obj.expires) unsaved.current = !!ops.length;
+      if (obj.expires) unsaved.current = !!ops.length || !!proposal;
       else if (obj.rev === file.rev)
         void autosave(
-          ops.length ? { base: file.rev, changes: ops, proposal } : {},
+          ops.length || proposal
+            ? {
+                base: file.rev,
+                changes: ops,
+                proposal,
+                proposalAnchor: proposal ? proposalAnchor.current : undefined,
+              }
+            : {},
           serial,
         );
     }
+    if (proposal) setPreview(undefined);
     if (!ops.length) {
       setPreview(undefined);
       wait(false);
@@ -378,6 +430,30 @@ function Editor({
   }, [ops, loading]);
   const v = preview?.view || orig;
   const changes = preview?.changes || [];
+  function chooseSelection(
+    next: Obj[],
+    direction: "back" | "forward" | "change" = "change",
+  ) {
+    if (!proposal || changing.current || confirm) return;
+    dirty.current = true;
+    unsaved.current = true;
+    setPastSelections(
+      direction === "back"
+        ? pastSelections.slice(0, -1)
+        : [...pastSelections.slice(-49), ops],
+    );
+    setNextSelections(
+      direction === "back"
+        ? [...nextSelections, ops]
+        : direction === "forward"
+          ? nextSelections.slice(0, -1)
+          : [],
+    );
+    setPreview(undefined);
+    setError("");
+    risk(false);
+    edit(next);
+  }
   const editable = !!(
     obj &&
     !file.source &&
@@ -387,7 +463,7 @@ function Editor({
     !v?.readonly
   );
   function apply(op: Obj) {
-    if (!editable) return;
+    if (!editable || proposal) return;
     dirty.current = true;
     redo([]);
     setError("");
@@ -399,7 +475,12 @@ function Editor({
   async function discard() {
     await writeQueue.current;
     if (proposal)
-      await del("edits/" + proposal).catch((e) => {
+      await del(
+        "edits/" +
+          proposal +
+          "?ifMatch=" +
+          encodeURIComponent(etag.current ?? ""),
+      ).catch((e) => {
         if (e.status !== 404) throw e;
       });
     else if (!obj?.expires && etag.current && !draftError)
@@ -411,6 +492,9 @@ function Editor({
     redo([]);
     setPreview(undefined);
     propose(undefined);
+    setProposalData(undefined);
+    setPastSelections([]);
+    setNextSelections([]);
     show("edit");
     setError("");
     saveIssue("");
@@ -431,8 +515,12 @@ function Editor({
     review(true);
   }
   async function commit() {
-    if (!ops.length || changing.current) return;
+    if (!ops.length || changing.current || busy || !preview) return;
     await writeQueue.current;
+    if (changing.current || (unsaved.current && !obj?.expires && !asCopy)) {
+      review(false);
+      return;
+    }
     changing.current = true;
     saveStatus(t("Speichert …", "Saving…"));
     try {
@@ -494,7 +582,7 @@ function Editor({
     anchor,
     select,
     apply,
-    editable,
+    editable: editable && !proposal,
     zoom,
     ext,
     query: search,
@@ -552,7 +640,9 @@ function Editor({
               <Eye aria-label={t("Nur anzeigen", "View only")} />
             )}
             {file.source && t("Quelle · ", "Source · ")}v{file.rev} ·{" "}
-            {exporting ? (
+            {correcting ? (
+              t("Korrektur offen", "Correction pending")
+            ) : exporting ? (
               <OfficeStatus
                 inline
                 text={t("PDF wird erstellt …", "Preparing PDF…")}
@@ -562,7 +652,7 @@ function Editor({
                 inline
                 text={t("Änderungen werden geprüft …", "Checking edits…")}
               />
-            ) : ops.length ? (
+            ) : proposal || ops.length ? (
               saving || t("Entwurf", "Draft")
             ) : obj.rev === file.rev ? (
               t("Gesichert", "Saved")
@@ -732,133 +822,151 @@ function Editor({
         </Icon>
       </header>
       {!compact && <Tabs tabs={options} value={tab} change={show} />}
-      {!media && (!compact || !!ops.length || !!future.length) && (
-        <div className="docTools">
-          {!compact && (
-            <>
-              {analyze && (
-                <Icon
-                  label={t("Tabellen analysieren", "Analyze tables")}
-                  disabled={ops.length > 0}
-                  onClick={() => h.open("analysis", { file })}
-                >
-                  <FileCog />
-                </Icon>
-              )}
-              <Icon
-                label={t("Suchen", "Search")}
-                onClick={() => {
-                  find(!openFind);
-                  term("");
-                }}
-              >
-                <Search />
-              </Icon>
-              <Icon
-                label={t("Verkleinern", "Zoom out")}
-                disabled={zoom <= 0.6}
-                onClick={() => setZoom(zoom - 0.1)}
-              >
-                <Minus />
-              </Icon>
-              <button className="quiet zoom" onClick={() => setZoom(1)}>
-                {Math.round(zoom * 100)}%
-              </button>
-              <Icon
-                label={t("Vergrößern", "Zoom in")}
-                disabled={zoom >= 2.4}
-                onClick={() => setZoom(zoom + 0.1)}
-              >
-                <Plus />
-              </Icon>
-            </>
-          )}
-          {compact && options.changes && (
-            <Icon
-              label={tab === "changes" ? options.edit : options.changes}
-              onClick={() => show(tab === "changes" ? "edit" : "changes")}
-            >
-              <FileDiff />
-            </Icon>
-          )}
-          {editable && (
-            <>
-              <Icon
-                label={t("Rückgängig", "Undo")}
-                disabled={!ops.length}
-                onClick={() => {
-                  dirty.current = true;
-                  redo([...future, ops.at(-1)!]);
-                  edit(ops.slice(0, -1));
-                  setError("");
-                }}
-              >
-                <Undo2 />
-              </Icon>
-              <Icon
-                label={t("Wiederholen", "Redo")}
-                disabled={!future.length}
-                onClick={() => {
-                  dirty.current = true;
-                  edit([...ops, future.at(-1)!]);
-                  redo(future.slice(0, -1));
-                }}
-              >
-                <Redo2 />
-              </Icon>
-            </>
-          )}
-          <span className="grow" />
-          {ops.length > 0 && (
-            <>
-              <button
-                className="quiet danger"
-                aria-label={t("Verwerfen", "Discard")}
-                title={t("Verwerfen", "Discard")}
-                onClick={() => {
-                  if (
-                    type !== "board" ||
-                    window.confirm(
-                      t(
-                        "Whiteboard-Entwurf verwerfen?",
-                        "Discard the whiteboard draft?",
-                      ),
-                    )
-                  )
-                    run(discard);
-                }}
-              >
-                {type === "board" ? (
-                  <>
-                    <FileX2 className="boardDiscard" />
-                    <span>{t("Verwerfen", "Discard")}</span>
-                  </>
-                ) : (
-                  t("Verwerfen", "Discard")
+      {!media &&
+        (!compact || !!ops.length || !!future.length || !!proposal) && (
+          <div className="docTools">
+            {!compact && (
+              <>
+                {analyze && (
+                  <Icon
+                    label={t("Tabellen analysieren", "Analyze tables")}
+                    disabled={ops.length > 0}
+                    onClick={() => h.open("analysis", { file })}
+                  >
+                    <FileCog />
+                  </Icon>
                 )}
-              </button>
-              <button
-                className="primary"
-                disabled={
-                  busy ||
-                  !preview ||
-                  !!error ||
-                  !!draftError ||
-                  obj.rev !== file.rev
-                }
-                onClick={() => {
-                  copying(false);
-                  risk(false);
-                  review(true);
-                }}
+                <Icon
+                  label={t("Suchen", "Search")}
+                  onClick={() => {
+                    find(!openFind);
+                    term("");
+                  }}
+                >
+                  <Search />
+                </Icon>
+                <Icon
+                  label={t("Verkleinern", "Zoom out")}
+                  disabled={zoom <= 0.6}
+                  onClick={() => setZoom(zoom - 0.1)}
+                >
+                  <Minus />
+                </Icon>
+                <button className="quiet zoom" onClick={() => setZoom(1)}>
+                  {Math.round(zoom * 100)}%
+                </button>
+                <Icon
+                  label={t("Vergrößern", "Zoom in")}
+                  disabled={zoom >= 2.4}
+                  onClick={() => setZoom(zoom + 0.1)}
+                >
+                  <Plus />
+                </Icon>
+              </>
+            )}
+            {compact && options.changes && (
+              <Icon
+                label={tab === "changes" ? options.edit : options.changes}
+                className={proposal && tab !== "changes" ? "reviewToggle" : ""}
+                onClick={() => show(tab === "changes" ? "edit" : "changes")}
               >
-                <Save />
-                {proposal ? t("Annehmen", "Accept") : t("Speichern", "Save")}
-              </button>
-            </>
-          )}
-        </div>
-      )}
+                <FileDiff />
+                {proposal && tab !== "changes" && (
+                  <span className="reviewLabel">{t("Auswahl", "Select")}</span>
+                )}
+              </Icon>
+            )}
+            {editable && (
+              <>
+                <Icon
+                  label={t("Rückgängig", "Undo")}
+                  disabled={
+                    !!correcting ||
+                    (proposal ? !pastSelections.length : !ops.length)
+                  }
+                  onClick={() => {
+                    if (proposal)
+                      return chooseSelection(pastSelections.at(-1)!, "back");
+                    dirty.current = true;
+                    redo([...future, ops.at(-1)!]);
+                    edit(ops.slice(0, -1));
+                    setError("");
+                  }}
+                >
+                  <Undo2 />
+                </Icon>
+                <Icon
+                  label={t("Wiederholen", "Redo")}
+                  disabled={
+                    !!correcting ||
+                    (proposal ? !nextSelections.length : !future.length)
+                  }
+                  onClick={() => {
+                    if (proposal)
+                      return chooseSelection(nextSelections.at(-1)!, "forward");
+                    dirty.current = true;
+                    edit([...ops, future.at(-1)!]);
+                    redo(future.slice(0, -1));
+                  }}
+                >
+                  <Redo2 />
+                </Icon>
+              </>
+            )}
+            <span className="grow" />
+            {(ops.length > 0 || !!proposal) && (
+              <>
+                <button
+                  className="quiet danger"
+                  disabled={!!correcting}
+                  aria-label={t("Verwerfen", "Discard")}
+                  title={t("Verwerfen", "Discard")}
+                  onClick={() => {
+                    if (
+                      type !== "board" ||
+                      window.confirm(
+                        t(
+                          "Whiteboard-Entwurf verwerfen?",
+                          "Discard the whiteboard draft?",
+                        ),
+                      )
+                    )
+                      run(discard);
+                  }}
+                >
+                  {type === "board" ? (
+                    <>
+                      <FileX2 className="boardDiscard" />
+                      <span>{t("Verwerfen", "Discard")}</span>
+                    </>
+                  ) : (
+                    t("Verwerfen", "Discard")
+                  )}
+                </button>
+                <button
+                  className="primary"
+                  disabled={
+                    busy ||
+                    !!correcting ||
+                    !ops.length ||
+                    !preview ||
+                    !!error ||
+                    !!draftError ||
+                    obj.rev !== file.rev
+                  }
+                  onClick={() => {
+                    copying(false);
+                    risk(false);
+                    review(true);
+                  }}
+                >
+                  <Save />
+                  {proposal ? t("Annehmen", "Accept") : t("Speichern", "Save")}
+                </button>
+              </>
+            )}
+          </div>
+        )}
       {!media && openFind && <Find value={search} onChange={term} autoFocus />}
       {error && <Issue error={error} />}
       {draftError && <Issue error={draftError} />}
@@ -866,7 +974,10 @@ function Editor({
         ops.length > 0 &&
         canDownload &&
         h.can("upload") && (
-          <Action onRun={copyPreview}>
+          <Action
+            disabled={!!correcting || (!!proposal && obj.rev !== file.rev)}
+            onRun={copyPreview}
+          >
             {t("Als separate Kopie prüfen", "Review as a separate copy")}
           </Action>
         )}
@@ -893,7 +1004,19 @@ function Editor({
       <Isolate key={tab}>
         {tab === "changes" ? (
           <div className="pad scroll stack">
-            {ops.length ? (
+            {proposal && proposalData ? (
+              <ChangeReview
+                key={proposal}
+                original={proposalData.changes}
+                groups={proposalData.groups}
+                selected={ops}
+                changes={changes}
+                correcting={correcting}
+                onCorrect={setCorrecting}
+                disabled={!!draftError || !editable || confirm}
+                onSelect={chooseSelection}
+              />
+            ) : ops.length ? (
               <>
                 <h3>
                   {t("Entwurf gegen", "Draft compared with")} v{file.rev}
@@ -938,41 +1061,51 @@ function Editor({
             )}
           </div>
         ) : tab === "history" ? (
-          <div className="pad scroll dataList">
-            {row.data?.map((x) => (
-              <div key={x.rev} className="entry">
-                <button className="grow" onClick={() => selectVersion(x.rev)}>
-                  <div className="entryName">
-                    <strong>
-                      v{x.rev} · {x.author}
-                    </strong>
-                    <small>
-                      {date(x.created)} · {size(x.size)}
-                    </small>
-                    <small>{x.note}</small>
-                  </div>
-                </button>
-                {!file.source &&
-                  x.rev !== obj.rev &&
-                  obj.actions.includes("edit") && (
-                    <Action
-                      onRun={async () => {
-                        if (confirmRestore()) {
-                          const r = await post(base + "/restore", {
-                            base: obj.rev,
-                            rev: x.rev,
-                          });
-                          selectVersion(r.rev);
-                          await invalidate(base, "items");
-                        }
-                      }}
-                    >
-                      <RefreshCw />
-                      {t("Wiederherstellen", "Restore")}
-                    </Action>
-                  )}
-              </div>
-            ))}
+          <div className="pad scroll dataList versionHistory">
+            {row.error ? (
+              <Issue error={row.error} retry={row.refetch} />
+            ) : (
+              row.data &&
+              row.data.length > 1 && (
+                <VersionCompare file={file} versions={row.data} />
+              )
+            )}
+            {!row.error &&
+              row.data?.map((x) => (
+                <div key={x.rev} className="entry">
+                  <button className="grow" onClick={() => selectVersion(x.rev)}>
+                    <div className="entryName">
+                      <strong>
+                        v{x.rev} · {x.author}
+                      </strong>
+                      <small>
+                        {date(x.created)} · {size(x.size)}
+                      </small>
+                      <small>{x.note}</small>
+                    </div>
+                  </button>
+                  {!file.source &&
+                    x.rev !== obj.rev &&
+                    obj.actions.includes("edit") && (
+                      <Action
+                        disabled={!!ops.length || !!proposal || !!future.length}
+                        onRun={async () => {
+                          if (confirmRestore()) {
+                            const r = await post(base + "/restore", {
+                              base: obj.rev,
+                              rev: x.rev,
+                            });
+                            selectVersion(r.rev);
+                            await invalidate(base, "items");
+                          }
+                        }}
+                      >
+                        <RefreshCw />
+                        {t("Wiederherstellen", "Restore")}
+                      </Action>
+                    )}
+                </div>
+              ))}
           </div>
         ) : tab === "print" ? (
           <>
@@ -1119,16 +1252,48 @@ function Editor({
           <MessageCircleQuestion />
           <b>{t("Im Chat fragen", "Ask in chat")}</b>
         </button>
-        {editable && ["sheet", "document", "slides", "text"].includes(type) && (
-          <button
-            className="primary"
-            aria-label={t("Mit KI bearbeiten", "Edit with AI")}
-            disabled={!!ops.length}
-            onClick={() => h.attach({ ...file, anchor }, true)}
+        {editable && proposal ? (
+          <Action
+            disabled={!!correcting || !!draftError || !!error || busy}
+            onRun={async () => {
+              if (
+                !window.confirm(
+                  t(
+                    "Vorschlag mit deinen Korrekturen verwerfen und die gespeicherte Version für eine neue Anfrage in den Chat legen?",
+                    "Discard this proposal and your corrections, and attach the saved version for a new request?",
+                  ),
+                )
+              )
+                return;
+              await discard();
+              if (full) toggle();
+              h.attach(
+                {
+                  id: file.id,
+                  name: file.name,
+                  rev: file.rev,
+                  anchor: proposalAnchor.current,
+                },
+                true,
+              );
+            }}
           >
-            <Pencil />
-            <b>{t("Mit KI bearbeiten", "Edit with AI")}</b>
-          </button>
+            <RefreshCw />
+            {t("Neu anfragen", "Request revision")}
+          </Action>
+        ) : (
+          editable &&
+          ["sheet", "document", "slides", "text"].includes(type) && (
+            <button
+              className="primary"
+              aria-label={t("Mit KI bearbeiten", "Edit with AI")}
+              disabled={!!ops.length}
+              onClick={() => h.attach({ ...file, anchor }, true)}
+            >
+              <Pencil />
+              <b>{t("Mit KI bearbeiten", "Edit with AI")}</b>
+            </button>
+          )
         )}
       </footer>
       {confirm && (
@@ -1142,6 +1307,14 @@ function Editor({
               {file.name} · v{file.rev} →{" "}
               {asCopy ? t("Neue Kopie", "New copy") : "v" + (file.rev + 1)}
             </strong>
+            {proposalData && ops.length < proposalData.changes.length && (
+              <p>
+                {t(
+                  `Du übernimmst ${ops.length} von ${proposalData.changes.length} direkten Änderungen. Die übrigen werden verworfen.`,
+                  `You are accepting ${ops.length} of ${proposalData.changes.length} direct changes. The rest will be discarded.`,
+                )}
+              </p>
+            )}
             {asCopy && (
               <p>
                 {obj.project

@@ -553,6 +553,21 @@ def save_draft(slot: str, body: dict, p: User):
         if body:
             if obj:
                 check(body.get("base") == obj["rev"], "Veralteter Entwurf", 409)
+                if body.get("proposal") is not None:
+                    check(
+                        isinstance(body["proposal"], str)
+                        and isinstance(body.get("changes"), list)
+                        and c.one(
+                            """SELECT 1 FROM edits
+                               WHERE id=? AND owner=? AND object=? AND base=? AND state='pending'""",
+                            body["proposal"],
+                            p.id,
+                            obj["id"],
+                            obj["rev"],
+                        ),
+                        "Dieser Vorschlag ist nicht mehr verfügbar",
+                        409,
+                    )
             body = draft_refs(c, p, body)
             c.run("INSERT OR REPLACE INTO drafts VALUES(?,?,?,?)", p.id, slot, encode(body), now())
         else:

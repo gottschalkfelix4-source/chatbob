@@ -1,5 +1,17 @@
 # Dokumente und Vorschau
 
+## Änderungen prüfen und Versionen vergleichen
+
+1. Öffne beim fertigen Vorschlag **Änderungen prüfen** im Chat oder **Auswahl** in der Tabelle. Auf kleinen Bildschirmen zeigt das Symbol mit dem Plus- und Minuszeichen dieselbe Ansicht. Während des Live-Streams ist der Entwurf schreibgeschützt.
+2. Wähle die gewünschten Gruppen. In einer leeren Excel-Kundenvorlage kannst du beispielsweise **Keine auswählen** und anschließend nur die Zeilen 4 und 6 markieren. Das Stiftsymbol öffnet die Korrektur. Bestätige den Wert mit dem Häkchen oder Enter, bei Absätzen mit Strg+Enter. Escape bricht die Eingabe ab. Während eine Korrektur offen ist, bleibt **Annehmen** gesperrt.
+3. Die Vorschau berechnet die Auswirkungen der Auswahl neu. Wenn eine geänderte Formel auf ebenfalls geänderte Zellen verweist, gehören sie zusammen. Das gilt auch über mehrere Blätter hinweg. Bei unklaren Abhängigkeiten verlangt der Server die gemeinsame Übernahme. Neue Bezüge in einer manuellen Formelkorrektur können weitere Ziele erfordern.
+4. **Rückgängig** und **Wiederholen** ändern die Auswahl im geöffneten Entwurf. Auf **Entwurf gesichert** warten, bevor du schließt. Dauerhafte Dateien behalten die Auswahl einschließlich übernommener Korrekturen an ausgewählten Zielen. Die Rückgängig-Liste, abgewählte Korrekturen und temporäre Entwürfe bleiben nur in der geöffneten Ansicht.
+5. Prüfe die Zusammenfassung unter **Annehmen**. Erst **Version speichern** übernimmt die Auswahl und verwirft den übrigen Vorschlag. Bei einem anderen Bearbeitungsstand im zweiten Fenster neu laden. **Neu anfragen** verwirft nach Rückfrage den Vorschlag samt Korrekturen und legt die gespeicherte Datei in den Chat. Du formulierst und sendest die nächste Anfrage selbst.
+
+Unter **Versionen → Versionen vergleichen** zwei gespeicherte Stände wählen. Die Pfeile tauschen die Richtung. Der Vergleich lädt die beiden Leseansichten ohne Modellaufruf. Er zeigt Inhalte und ausgewählte Formatmerkmale von Tabellen, Dokumenten, Folien und Texten. Das Ergebnis ist auf 120 Unterschiede und bei Textdateien auf 20.000 Zeilen begrenzt. Für das genaue Seitenlayout die jeweilige Druckansicht verwenden. PDF-Dateien haben keinen Inhaltsvergleich.
+
+Tests für Auswahl, konkurrierende Fenster und Formelbezüge laufen mit `uv run --frozen pytest -q tests/test_review.py`. Die Browserprüfung im folgenden Abschnitt deckt auch das Korrigieren, Wiederöffnen, Verwerfen und Vergleichen ab.
+
 ## Dateien im Chat
 
 Rechts neben dem Chat öffnet sich automatisch der Live-Entwurf. Du kannst zoomen, die Ansicht vergrößern und den Trennbalken verschieben. Wenn du selbst scrollst, bleibt die Leseposition erhalten. Auf dem Handy wechselt man zwischen **Chat** und **Datei**. Schließen lässt die Erstellung weiterlaufen. Über **Live-Entwurf öffnen** kannst du wieder einsteigen. **Stoppen** bricht den Auftrag ab. Unter **Einstellungen** lässt sich **Live-Entwürfe, neue Dateien und Uploads automatisch öffnen** ausschalten.
