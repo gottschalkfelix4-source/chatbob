@@ -525,8 +525,8 @@ function SettingsForm({ tab }: { tab: string }) {
           />
           <CheckBox
             label={t(
-              "Neue Dateien und Uploads automatisch öffnen",
-              "Open generated files and uploads automatically",
+              "Live-Entwürfe, neue Dateien und Uploads automatisch öffnen",
+              "Open live drafts, generated files and uploads automatically",
             )}
             value={d.autoOpen !== false}
             onChange={(v) => update("autoOpen", v)}

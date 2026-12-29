@@ -41,6 +41,7 @@ import {
   cache,
   type Item,
   type Chat,
+  type Msg,
   type Catalog,
   type List,
   type Ref,
@@ -50,7 +51,7 @@ import {
 } from "./api";
 import { Drop, Icon, Brand, Busy, Issue, type Option } from "./ui";
 import { ChatView } from "./ChatView";
-import { outputFile, outputFiles } from "./GeneratedFile";
+import { outputFiles } from "./GeneratedFile";
 const Dialogs = lazy(() =>
   import("./Dialogs").then((m) => ({ default: m.Dialogs })),
 );
@@ -59,6 +60,7 @@ const Admin = lazy(() => import("./Admin"));
 const Pages = lazy(() => import("./Pages"));
 const TeamChat = lazy(() => import("./TeamChat"));
 const Documents = lazy(() => import("./Documents"));
+const LiveOffice = lazy(() => import("./LiveOffice"));
 export function itemOptions(
   h: ReturnType<typeof useHub>,
   o: Item,
@@ -500,13 +502,58 @@ export function Workspace({
     }
   }, [cid, leaf, temp, chat?.id, chat?.expires, error, lastKey]);
   const doc = docs.find((d) => d.id === active);
-  const pane = !!doc && page === "chat",
+  const [liveId, setLiveId] = useState<string>();
+  const live =
+    liveId && leaf === liveId && !error && page === "chat"
+      ? chat?.messages.find(
+          (m) =>
+            m.id === liveId &&
+            m.owner === user.id &&
+            ["waiting", "running"].includes(m.state),
+        )
+      : undefined;
+  const pane = (!!doc || !!live) && page === "chat",
     collapsedNow = collapsed || (pane && width < 1360 && !mobile);
   const pendingFile = useRef<{
     chat: string;
     answer: string;
     active?: string;
+    manual?: boolean;
+    format?: string;
   } | null>(null);
+  function dismissLive() {
+    pendingFile.current = null;
+    setLiveId(undefined);
+  }
+  function closeLive() {
+    dismissLive();
+    fullscreen(false);
+    if (!doc) setDocView(false);
+  }
+  function watchDraft(m: Msg) {
+    if (
+      m.owner !== user.id ||
+      m.chat !== cid ||
+      !["waiting", "running"].includes(m.state)
+    )
+      return;
+    if (liveId !== m.id) {
+      branch(m.id);
+      pendingFile.current = {
+        chat: m.chat,
+        answer: m.id,
+        active,
+        manual: true,
+      };
+      setLiveId(m.id);
+    }
+    setDocView(true);
+  }
+  function readyForProposal(id: string) {
+    return window.dispatchEvent(
+      new CustomEvent("bob:document-ready", { cancelable: true, detail: id }),
+    );
+  }
   const layout = useRef<HTMLDivElement>(null);
   const current = projects.data?.items.find(
     (i) => i.id === (chat?.project || pid),
@@ -550,7 +597,7 @@ export function Workspace({
     models,
   ]);
   function go(p: string) {
-    if (p !== "chat") pendingFile.current = null;
+    if (p !== "chat") dismissLive();
     if (p !== "chat") window.dispatchEvent(new Event("bob:hangup"));
     setPage(p);
     slide(false);
@@ -574,7 +621,7 @@ export function Workspace({
     );
   }
   function reset() {
-    pendingFile.current = null;
+    dismissLive();
     window.dispatchEvent(new Event("bob:hangup"));
     go("chat");
     branch(undefined);
@@ -613,7 +660,7 @@ export function Workspace({
     void invalidate("chats/" + id);
   }
   function show(file: Ref) {
-    pendingFile.current = null;
+    dismissLive();
     const prev = docs.find((f) => f.id === file.id);
     if (
       prev &&
@@ -629,7 +676,7 @@ export function Workspace({
     go("chat");
   }
   function hide(id?: string) {
-    pendingFile.current = null;
+    dismissLive();
     if (!mayClose(id || active)) return;
     const rest = docs.filter((f) => f.id !== (id || active));
     files(rest);
@@ -647,50 +694,72 @@ export function Workspace({
     if (
       pending.chat !== cid ||
       pending.answer !== leaf ||
-      active !== pending.active
+      active !== pending.active ||
+      error
     ) {
-      pendingFile.current = null;
+      closeLive();
       return;
     }
     const answer = chat?.messages.find((m) => m.id === pending.answer);
-    if (!answer || ["waiting", "running"].includes(answer.state)) return;
-    pendingFile.current = null;
-    if (
-      page !== "chat" ||
-      dialog ||
-      drawer ||
-      answer.state !== "done" ||
-      answer.owner !== user.id ||
-      user.prefs.autoOpen === false
-    )
-      return;
-    const file = outputFile(answer);
-    if (file) {
-      show(file);
+    if (!answer) return;
+    const meta = answer.meta;
+    const enabled =
+      page === "chat" &&
+      answer.owner === user.id &&
+      (pending.manual || user.prefs.autoOpen !== false);
+    if (["waiting", "running"].includes(answer.state)) {
+      if (
+        liveId ||
+        !enabled ||
+        drawer ||
+        dialog ||
+        (!meta.generate && !meta.liveTarget)
+      )
+        return;
+      if (doc && !readyForProposal(doc.id)) return;
+      setLiveId(answer.id);
+      setDocView(true);
       return;
     }
-    const meta = answer.meta;
+    const stayInChat = liveId === answer.id && compact && !docView && !full;
+    dismissLive();
+    if (!enabled || dialog || drawer || answer.state !== "done") {
+      if (liveId && !doc) {
+        setDocView(false);
+        fullscreen(false);
+      }
+      return;
+    }
+    const outputs = outputFiles(answer);
+    const file = outputs.find((f) => f.ext === pending.format) ?? outputs[0];
+    if (file) {
+      show(file);
+      if (stayInChat) setDocView(false);
+      return;
+    }
     const target = meta.context?.find((x: Obj) => x.kind === "file");
+    const base = docs.find((f) => f.id === target?.id);
     if (
       target &&
       meta.proposal &&
       !meta.proposalState &&
-      active === target.id &&
-      chat?.messages.some((m) =>
-        outputFiles(m).some((f) => f.id === target.id),
-      ) &&
-      doc?.rev === target.rev &&
-      !doc?.proposal &&
-      window.dispatchEvent(
-        new CustomEvent("bob:document-ready", {
-          cancelable: true,
-          detail: active,
-        }),
-      )
+      (!base || (base.rev === target.rev && !base.proposal && !base.source)) &&
+      readyForProposal(target.id)
     ) {
-      show({ ...doc!, proposal: meta.proposal, gridProposal: true });
+      const generated = chat?.messages.some((m) =>
+        outputFiles(m).some((f) => f.id === target.id),
+      );
+      show({
+        ...(base ?? target),
+        proposal: meta.proposal,
+        gridProposal: generated,
+      } as Ref);
+      if (stayInChat) setDocView(false);
+    } else if (liveId && !doc) {
+      fullscreen(false);
+      setDocView(false);
     }
-  }, [chat, cid, leaf, active, page, drawer, dialog, user]);
+  }, [chat, cid, leaf, active, page, drawer, dialog, user, liveId, error]);
   useEffect(() => {
     if (location.hash === "#notifications") {
       history.replaceState(null, "", location.pathname + location.search);
@@ -723,6 +792,8 @@ export function Workspace({
     can: (k: string) => user.rights.includes(k),
     page,
     go,
+    liveId: !compact || docView || full ? live?.id : undefined,
+    watchDraft,
     started: (id: string, tip: string) => {
       pendingFile.current = { chat: id, answer: tip, active };
       setCid(id);
@@ -905,15 +976,40 @@ export function Workspace({
                 }}
               />
             )}
-            {docs.length > 0 && (
+            {(docs.length > 0 || live) && (
               <div
-                className="docPane"
+                className={"docPane" + (live ? " showingLive" : "")}
                 style={{ width: dual ? portion + "%" : "100%" }}
                 hidden={!pane || (compact && !docView && !full)}
               >
-                <Suspense fallback={<Busy />}>
-                  <Documents full={full} toggle={() => fullscreen(!full)} />
-                </Suspense>
+                {docs.length > 0 && (
+                  <div hidden={!!live} style={{ height: "100%" }}>
+                    <Suspense fallback={<Busy />}>
+                      <Documents full={full} toggle={() => fullscreen(!full)} />
+                    </Suspense>
+                  </div>
+                )}
+                {live && (
+                  <Suspense fallback={<Busy />}>
+                    <LiveOffice
+                      message={live}
+                      key={live.id}
+                      full={full}
+                      toggle={() => fullscreen(!full)}
+                      close={closeLive}
+                      onFormat={(ext) => {
+                        if (pendingFile.current?.answer === live.id)
+                          pendingFile.current.format = ext;
+                      }}
+                      onStop={() =>
+                        run(async () => {
+                          await post("messages/" + live.id + "/stop");
+                          await invalidate("chats");
+                        })
+                      }
+                    />
+                  </Suspense>
+                )}
               </div>
             )}
             <Suspense fallback={<Busy />}>

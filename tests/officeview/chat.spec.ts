@@ -15,7 +15,12 @@ for (const extension of ["xlsx", "pptx", "docx", "pdf"]) {
       if (extension === "xlsx")
         await page.setViewportSize({ width: 375, height: 812 });
       await ask(page, "Erstelle eine Datei als " + extension);
-      await expect(page.locator('[data-phase="compose"]')).toBeVisible();
+      if (extension === "xlsx") {
+        await expect(page.locator(".liveOffice")).toContainText("Einkauf");
+        await expect(page.locator(".chatPane")).toBeHidden();
+      } else {
+        await expect(page.locator('[data-phase="compose"]')).toBeVisible();
+      }
       const card = page.locator(".generatedFile");
       await expect(page.locator(".docHead")).toContainText("." + extension);
       if (extension === "xlsx") {

@@ -287,7 +287,7 @@ test("Eine Recherche liefert eine Live-Vorschau und zwei eigenständig nutzbare 
   await control(page, "search");
   await control(page, "fetch");
   await control(page, "model");
-  const draft = page.locator(".generatedDraft");
+  const draft = page.locator(".liveOfficeGrid");
   await expect(draft).toContainText("Schwanenteich");
   await expect(draft.locator("button")).toHaveCount(0);
   await page.screenshot({ path: ".local/websearch/draft.png" });

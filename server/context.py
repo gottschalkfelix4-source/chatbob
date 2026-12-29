@@ -274,7 +274,9 @@ def pick_context(c, p, body, chat):
         check(len(file_refs) == 1, "Für einen Änderungsvorschlag eine Datei auswählen", 422)
         f = require(c, p, file_refs[0]["id"], "file", "edit")
         check(f["rev"] == file_refs[0]["rev"], "Veraltete Version · neu öffnen", 409)
-        refs.append({"id": f["id"], "kind": "file", "feature": "office", "action": "edit"})
+        refs.append(
+            {"id": f["id"], "kind": "file", "feature": "office", "action": "edit", "editBase": f["rev"]}
+        )
         from .chat_files import fill_plan
 
         if not file_refs[0].get("anchor"):

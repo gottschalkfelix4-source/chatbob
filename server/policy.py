@@ -305,6 +305,8 @@ def dependencies(c, p, refs, force_local=False):
             check(history_available(c, p, ref), "Verlaufsquelle nicht mehr verfügbar")
         if ref.get("id") and not ref.get("provider"):
             obj = require(c, p, ref["id"], ref.get("kind"), ref.get("action", "view"))
+            if "editBase" in ref:
+                check(obj["rev"] == ref["editBase"], "Die Basisversion hat sich geändert", 409)
             if ref.get("rev") and obj["kind"] in ("connection", "model", "tool", "assistant", "collection"):
                 check(obj["rev"] == ref["rev"], "Konfiguration geändert", 409)
             if obj["kind"] in ("project", "file", "chat", "collection", "assistant"):

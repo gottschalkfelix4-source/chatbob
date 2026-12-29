@@ -1,0 +1,147 @@
+"""Temporary native Office integration server with gated, synthetic model output.
+
+Build: npm run build -- --outDir .local/liveoffice/dist
+Run: npx playwright test -c tests/liveoffice/playwright.config.ts
+"""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import uvicorn
+from fastapi import Request
+from fastapi.staticfiles import StaticFiles
+
+HOST = "127.0.0.1"
+PORT = 18457
+
+TEMPLATE = (
+    "# Kundenliste\n\n## Kontakte\n\n"
+    "| Kundennr. | Firma | Kontaktperson | Telefon | E-Mail | Anschrift | Status | Notizen |\n"
+    "|---|---|---|---|---|---|---|---|\n"
+)
+TABLE = (
+    "# Einkauf\n\n## Material\n\n| Artikel | Menge |\n|---|---:|\n| Papier | 12 |\n",
+    "| Ordner | 7 |\n",
+    "| Stifte | 3 |\n",
+)
+NOTES = (
+    "# Gartenfest\n\n## Vorbereitung\n\n- Pavillon aufstellen\n",
+    "- Girlanden befestigen\n",
+    "- Lichterkette testen\n",
+)
+
+
+def customers():
+    rows = [
+        json.dumps(
+            [f"K{i:03}", f"Beispiel {i}", "Max Muster", None, f"test{i}@example.org", None, "Aktiv", None]
+        )
+        for i in range(1, 11)
+    ]
+    # The first two chunks are deliberately incomplete JSON documents.
+    return (
+        '{"rows":[' + ",".join(rows[:2]) + ",",
+        ",".join(rows[2:7]) + ",",
+        ",".join(rows[7:]) + "]}",
+    )
+
+
+class Gates:
+    def __init__(self):
+        self.events = []
+        self.pending = {stage: asyncio.Event() for stage in ("first", "second")}
+
+    async def hold(self, stage):
+        self.events.append(stage)
+        try:
+            await asyncio.wait_for(self.pending[stage].wait(), timeout=40)
+            # Even an immediate test response must cross the server's 55 ms stream coalescing interval.
+            await asyncio.sleep(0.075)
+        except asyncio.CancelledError:
+            self.events.append("cancelled")
+            raise
+
+    def release(self):
+        for gate in self.pending.values():
+            gate.set()
+
+
+def run(root):
+    for name in list(os.environ):
+        if name.startswith("CHATBOB_"):
+            del os.environ[name]
+    os.environ["CHATBOB_DATA"] = root
+    # Native OOXML previews use the app's own renderer. Never use an existing host socket.
+    os.environ["CHATBOB_BRIDGE"] = str(Path(root) / "absent.sock")
+    from server import chat, main, network
+    from server.db import check, migrate
+    from server.policy import actor
+    from server.protocols import Chunk
+    from tests.helpers import provider, start
+
+    main.ROOT = Path(__file__).resolve().parents[2] / ".local" / "liveoffice"
+    assets = main.ROOT / "dist"
+    if not (assets / "index.html").is_file():
+        raise RuntimeError("Run npm run build -- --outDir .local/liveoffice/dist first.")
+    main.app.router.routes[:] = [r for r in main.app.router.routes if getattr(r, "name", "") != "web"]
+    migrate()
+    provider(start(), f"http://{HOST}:{PORT}/unused")
+    gates = Gates()
+
+    @main.app.post("/api/__liveoffice/{action}", include_in_schema=False)
+    async def control(action: str, request: Request):
+        nonlocal gates
+        check(actor(request).admin)
+        if action == "reset":
+            gates.release()
+            gates = Gates()
+        elif action == "release":
+            gates.release()
+        elif action != "events":
+            check(
+                action in gates.pending and gates.events[-1:] == [action], "Not waiting for this gate", 409
+            )
+            gates.pending[action].set()
+        return gates.events
+
+    async def offline(*_, **__):
+        gates.events.append("unexpected-network")
+        raise AssertionError("This test never needs a network provider")
+
+    async def synthetic(cfg, key, mid, messages, settings, guard, stream):
+        guard()
+        current = gates
+        prompt = messages[-1]["content"].lower()
+        if "Populate the blank spreadsheet" in messages[0]["content"]:
+            kind, chunks = "fill", customers()
+        elif "kunden vorlage" in prompt:
+            current.events.append("template")
+            yield Chunk(TEMPLATE, finish="stop")
+            current.events.append("done")
+            return
+        elif "xlsx" in prompt:
+            kind, chunks = "xlsx", TABLE
+        elif "docx" in prompt or "pptx" in prompt:
+            kind, chunks = ("docx" if "docx" in prompt else "pptx"), NOTES
+        else:
+            raise AssertionError("Unexpected synthetic request")
+        current.events.append(kind)
+        yield Chunk(chunks[0])
+        await current.hold("first")
+        yield Chunk(chunks[1])
+        await current.hold("second")
+        yield Chunk(chunks[2], finish="stop")
+        current.events.append("done")
+
+    chat.stream_response = synthetic
+    network.resolve = offline
+    main.app.mount("/", StaticFiles(directory=assets), name="web")
+    uvicorn.run(main.app, host=HOST, port=PORT, access_log=False, log_level="warning")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="chatbob-liveoffice-") as root:
+        run(root)

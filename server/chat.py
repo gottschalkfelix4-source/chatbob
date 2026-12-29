@@ -12,6 +12,7 @@ from . import chat_files, file_sources, team
 from .auth import User
 from .context import parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
+from .live_stream import DraftStream, current_view
 from .policy import allowed, current, dependencies, make, require
 from .protocols import LIMIT_REASONS, stream_response
 from .providers import external, get_model, secret
@@ -404,6 +405,7 @@ async def generate(jid, ctx, body, dest):
     monitor = asyncio.create_task(watchdog(jid, asyncio.current_task()))
     ext = ctx.get("generate")
     output = None
+    draft = None
     phase = "edit" if body.edit else "compose" if ext else "writing"
 
     def guard():
@@ -417,6 +419,15 @@ async def generate(jid, ctx, body, dest):
             key = secret(c, co)
             if body.vision:
                 image_inputs(c, p, ctx, messages)
+        if ext or body.edit:
+            draft = DraftStream(
+                jid,
+                verify_job,
+                p,
+                ctx.get("formats", []),
+                ctx["files"][0] if body.edit else None,
+                ctx.get("fill"),
+            )
         if ctx.get("search"):
             from .research import investigate
 
@@ -453,6 +464,8 @@ async def generate(jid, ctx, body, dest):
                 if first is None:
                     first = now() - started
                     extra["providerFirstMs"] = max(0, first - extra.get("queueMs", 0))
+                if draft:
+                    draft.offer(text)
                 if now() - last >= 55:
                     coding = phase == "writing" and text.count("```") % 2
                     write_part(jid, text, phase="code" if coding else phase)
@@ -475,6 +488,8 @@ async def generate(jid, ctx, body, dest):
             from .research import check_citations
 
             text = check_citations(text, extra)
+        if draft:
+            await draft.finish(text)
         if body.edit:
             from .documents import ai_draft
 
@@ -509,6 +524,8 @@ async def generate(jid, ctx, body, dest):
             c.audit(None, "job.error", jid, type(e).__name__, code)
     finally:
         monitor.cancel()
+        if draft:
+            draft.close()
         finalize(jid, state, text, failure, usage, first, extra, output)
 
 
@@ -660,8 +677,23 @@ def accessible(c, p, msg):
             verify_job(c, msg["id"])
         except HTTPException:
             return {**msg, "text": "", "state": "interrupted", "meta": {"error": "Zugriff entzogen"}}
-    if meta.get("generate") and msg["state"] == "running" and msg["owner"] == p.id and msg["text"]:
-        meta["draftPreview"] = file_sources.preview(msg["text"], meta["generate"])
+        if msg["owner"] == p.id and p.scope is None:
+            if meta.get("edit"):
+                target = next((f for f in meta.get("context", []) if f.get("kind") == "file"), None)
+                if target:
+                    meta["liveTarget"] = {
+                        "id": target["id"],
+                        "name": target["name"],
+                        "rev": target["rev"],
+                        "ext": target["name"].rsplit(".", 1)[-1].lower(),
+                    }
+            if preview := current_view(msg["id"]):
+                meta["liveOffice"] = preview
+            if meta.get("generate") and msg["text"]:
+                meta["draftPreview"] = file_sources.preview(msg["text"], meta["generate"])
+    # An incomplete JSON change list isn't a chat answer or a checked preview.
+    if msg["role"] == "assistant" and meta.get("edit") and msg["state"] != "done":
+        msg = {**msg, "text": ""}
     if outputs := meta.get("outputs"):
         meta["outputs"] = [chat_files.visible_file(c, p, item) for item in outputs]
         meta["generated"] = meta["outputs"][0]

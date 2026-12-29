@@ -80,6 +80,7 @@ it("escapes cell content and bounds excerpts", () => {
 
 function message(meta: Msg["meta"], state = "done"): Msg {
   return {
+    id: "answer",
     state,
     role: "assistant",
     owner: "u",

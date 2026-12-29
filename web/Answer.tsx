@@ -312,12 +312,26 @@ export function Answer({
         />
       )}
       {!me && <ResearchActivity m={m} />}
+      {!me &&
+        busy &&
+        own &&
+        (preparing || meta.liveTarget) &&
+        h.liveId !== m.id && (
+          <button
+            className="quiet liveOpen"
+            type="button"
+            onClick={() => h.watchDraft(m)}
+          >
+            <Layers />
+            {t("Live-Entwurf öffnen", "Open live draft")}
+          </button>
+        )}
       {me ? (
         <div className="bubble">{m.text}</div>
       ) : generated ? (
         <GeneratedFile m={m} />
       ) : preparing ? (
-        <DraftPreview m={m} />
+        h.liveId !== m.id && <DraftPreview m={m} />
       ) : meta.proposalState ? (
         <div className="stack tight">
           {meta.proposalState === "accepted" ? (

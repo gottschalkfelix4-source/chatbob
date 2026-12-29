@@ -18,6 +18,8 @@ export interface Hub {
   fresh: (project?: string) => void;
   branch: (id?: string) => void;
   started: (id: string, tip: string) => void;
+  liveId?: string;
+  watchDraft: (m: Msg) => void;
   model: string;
   models: string[];
   choose: (ids: string[]) => void;

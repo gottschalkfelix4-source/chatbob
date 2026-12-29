@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Container version="2">
   <Name>chatbob</Name>
-  <Repository>ghcr.io/gottschalkfelix4-source/chatbob:0.3.0</Repository>
+  <Repository>ghcr.io/gottschalkfelix4-source/chatbob:0.4.0</Repository>
   <Registry>https://github.com/gottschalkfelix4-source/chatbob/pkgs/container/chatbob</Registry>
   <Network>bridge</Network>
   <MyIP/>
@@ -12,11 +12,11 @@
   <Overview>Selbst gehosteter KI-Arbeitsbereich für Chats und Dokumente. Die Weboberfläche ist zunächst nur lokal am Server erreichbar. Adresse und Port unter Zusätzliche Parameter zusammen mit der öffentlichen URL anpassen. Einrichtungscode nur im lokalen Terminal abrufen. Für Office auch chatbob-office installieren.</Overview>
   <Category>AI: Productivity: Status:Beta</Category>
   <WebUI>http://127.0.0.1:8177/</WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.3.0/deploy/unraid/chatbob.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.3.0/public/bob.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.4.0/deploy/unraid/chatbob.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.4.0/public/bob.png</Icon>
   <ExtraParams>--init --user=10001:10001 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=192 --log-driver=local --log-opt=max-size=10m --log-opt=max-file=3 --restart=unless-stopped --stop-timeout=45 --memory=2g --cpus=3 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777 --volume=chatbob-office-socket:/bridge:ro --publish=127.0.0.1:8177:8177/tcp</ExtraParams>
   <PostArgs/>
-  <ReadMe>https://github.com/gottschalkfelix4-source/chatbob/blob/v0.3.0/docs/UNRAID.md</ReadMe>
+  <ReadMe>https://github.com/gottschalkfelix4-source/chatbob/blob/v0.4.0/docs/UNRAID.md</ReadMe>
   <Requires>Unraid mit Docker auf x86-64</Requires>
   <Config Name="Instanzdaten" Target="/data" Default="/mnt/user/appdata/chatbob/data" Mode="rw" Description="Nur für diesen Dienst. Verzeichnis mit Eigentümer 10001:10001 und Modus 0700 vorab anlegen." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/chatbob/data</Config>
   <Config Name="Datenverzeichnis im Container" Target="CHATBOB_DATA" Default="/data/main" Mode="" Description="Neuer Pfad nur bei bewusstem Wechsel nach einer Wiederherstellung." Type="Variable" Display="advanced" Required="true" Mask="false">/data/main</Config>

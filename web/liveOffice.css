@@ -1,0 +1,590 @@
+.liveOffice {
+  --loTint: #3674cf;
+  container-type: inline-size;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  overflow: hidden;
+}
+.liveOffice:is([data-format="xlsx"], [data-format="csv"], [data-format="tsv"]) {
+  --loTint: #189863;
+}
+.liveOffice[data-format="pptx"] {
+  --loTint: #d05a27;
+}
+.liveOffice[data-format="pdf"] {
+  --loTint: #db4247;
+}
+.liveOffice :is(button, select) {
+  font: inherit;
+  cursor: pointer;
+}
+.liveOffice svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.liveOfficeHeader,
+.liveOfficeIdentity,
+.liveOfficeSize,
+.liveOfficeBar,
+.liveOfficeStatus,
+.liveOfficeFormats,
+.liveOfficeChange,
+.liveOfficeFoot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.liveOfficeHeader,
+.liveOfficeBar,
+.liveOfficeFoot,
+.liveOfficeChange {
+  flex: none;
+  padding: 9px 13px;
+  font-size: 14px;
+}
+.liveOfficeHeader {
+  padding-bottom: 4px;
+}
+.liveOfficeHeader button,
+.liveOfficeIdentity,
+.liveOfficeSize {
+  height: 38px;
+  min-height: 0;
+  border: 0;
+  border-radius: 22px;
+  background: var(--soft);
+  color: var(--ink);
+  padding: 0 12px;
+}
+.liveOfficeHeader button {
+  padding: 0;
+  width: 38px;
+  flex: none;
+}
+.liveOfficeIdentity {
+  margin-right: auto;
+  gap: 9px;
+}
+.liveOfficeIdentity strong,
+.liveOfficeFoot span,
+.liveOfficeChange > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.liveOfficeIdentity strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.liveOfficeIdentity .fileicon {
+  color: var(--loTint);
+  width: 20px;
+  height: 20px;
+}
+.liveOfficeIdentity b {
+  background: var(--bg);
+  font-size: 11px;
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+.liveOfficeSize {
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.liveOfficeSize:focus-within {
+  outline: 2px solid var(--focus);
+}
+.liveOfficeSize:hover {
+  background: var(--hover);
+}
+.liveOfficeSize svg {
+  width: 14px;
+}
+.liveOfficeZoom {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.liveOfficeBar {
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  gap: 10px;
+  padding-block: 6px;
+  flex-wrap: wrap;
+}
+.liveOfficeStatus {
+  flex: 1;
+  min-width: max-content;
+  gap: 9px;
+  color: var(--muted);
+}
+.liveOfficeStatus i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--loTint);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--loTint) 14%, transparent);
+}
+.liveOfficeFormats {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--soft);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.liveOfficeFormats button,
+.liveOfficeStop {
+  height: 28px;
+  min-height: 0;
+  background: transparent;
+  border: none;
+  border-radius: 18px;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+.liveOfficeFormats button {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.liveOfficeFormats button[aria-pressed="true"] {
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 620;
+  box-shadow: 0 1px 4px #0001;
+}
+.liveOffice .liveOfficeStop {
+  height: 32px;
+  background: var(--primary);
+  color: var(--inverse);
+  padding: 0 12px;
+}
+.liveOffice .liveOfficeStop:hover:not(:disabled) {
+  background: var(--primary);
+  opacity: 0.85;
+}
+.liveOfficeStop svg {
+  width: 11px;
+}
+.liveOfficeStage {
+  min-height: 0;
+  flex: 1;
+  position: relative;
+  isolation: isolate;
+}
+.liveOfficeScroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  background: var(--soft);
+  width: 100%;
+  height: 100%;
+  container-type: inline-size;
+  scrollbar-width: thin;
+  scroll-behavior: auto;
+}
+.liveOfficeScroll:focus-visible {
+  outline-offset: -2px;
+}
+.liveOfficeLoading {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  height: 100%;
+  gap: 16px;
+  padding: 12px;
+  color: var(--muted);
+}
+.liveOfficeLoading .fileicon {
+  width: 42px;
+  height: 42px;
+  color: var(--loTint);
+  stroke-width: 1.55;
+}
+.liveOfficeLoading p {
+  max-width: 31ch;
+  text-align: center;
+  font-size: 15px;
+}
+.liveOffice .liveOfficeLatest {
+  position: absolute;
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  border-radius: 24px;
+  padding: 9px 16px;
+  box-shadow: 0 3px 18px #0002;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  width: max-content;
+  max-width: calc(100% - 18px);
+  font-size: 14px;
+}
+.liveOfficeChange {
+  gap: 10px;
+  font-size: 14px;
+  background: var(--soft);
+  border-top: 1px solid var(--line);
+}
+.liveOfficeChange strong {
+  max-width: 35%;
+  font: 600 13px var(--mono);
+  flex: none;
+}
+.liveOfficeChange del {
+  color: var(--muted);
+}
+.liveOfficeChange ins {
+  text-decoration: none;
+  color: var(--good);
+  font-weight: 600;
+}
+.liveOfficeFoot {
+  padding: 8px 14px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  gap: 10px;
+}
+.liveOfficeFoot span:first-child {
+  margin-right: auto;
+  color: var(--ink);
+  font-weight: 550;
+}
+.liveOfficeFoot span:not(:first-child) {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.liveOfficeSheet {
+  min-width: 100%;
+  width: max-content;
+  background: white;
+  min-height: 100%;
+}
+.liveOfficeGrid {
+  --loCell: calc(clamp(102px, (100cqw - 52px) / 8, 148px) * var(--loZoom));
+  --loRow: calc(29px * var(--loZoom));
+  width: max-content;
+  min-width: 100%;
+  color: #223348;
+  line-height: 1.25;
+  border-spacing: 0;
+  border-collapse: separate;
+  table-layout: fixed;
+  font:
+    calc(14px * var(--loZoom))/1.25 Calibri,
+    Arial,
+    sans-serif;
+}
+.liveOfficeGrid :is(td, th) {
+  position: relative;
+  width: var(--loCell);
+  max-width: var(--loCell);
+  min-width: var(--loCell);
+  height: var(--loRow);
+  padding: 0 0.6em;
+  border: 0;
+  border-bottom: 1px solid #e4e9ef;
+  border-right: 1px solid #e4e9ef;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  background: white;
+}
+.liveOfficeGrid tbody tr:nth-child(even) td {
+  background: #f8fafc;
+}
+.liveOfficeGrid th {
+  color: #e4e7ec;
+  background: #262728;
+  font-weight: 400;
+  border-color: #404341;
+  text-align: center;
+}
+.liveOfficeGrid thead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+.liveOfficeGrid th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: 3.35em;
+  max-width: 3.35em;
+  min-width: 3.35em;
+  padding: 0;
+}
+.liveOfficeGrid thead tr:nth-child(2) th:not(:first-child) {
+  height: calc(var(--loRow) * 1.25);
+  background: #243c50;
+  color: white;
+  font-weight: 600;
+  border-color: #334d64;
+}
+.liveOfficeGrid th[data-active="true"] {
+  background: #263f55;
+  color: #d4eaff;
+}
+.liveOfficeGrid tbody tr td[data-changed="true"] {
+  background: #e2f5ee;
+  color: #16543d;
+}
+.liveOfficeGrid [data-live-latest="true"] {
+  outline: 2px solid #2087f7;
+  outline-offset: -2px;
+}
+.liveOfficeGrid tbody tr td[data-live-latest="true"] {
+  background: #e4f2ff;
+  color: #113f71;
+}
+.liveOfficePaper,
+.liveOfficeDeck {
+  width: calc(min(850px, 100cqw - 40px) * var(--loZoom));
+  margin: 20px auto;
+  font-size: calc(clamp(13px, 2.2cqw, 17px) * var(--loZoom));
+  color: #1c2b3c;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.liveOfficePaper,
+.liveOfficeSlide {
+  box-sizing: border-box;
+  background: white;
+  box-shadow: 0 2px 14px #0002;
+  border-radius: 4px;
+}
+.liveOfficePaper {
+  min-height: calc(min(850px, 100cqw - 40px) * var(--loZoom) * 1.414);
+  padding: 4.7em 4.5em;
+}
+.liveOfficePaper h2,
+.liveOfficeSlide h2 {
+  color: #20394f;
+  font-size: 2em;
+  line-height: 1.2;
+  font-family: var(--display);
+  letter-spacing: -0.03em;
+}
+.liveOfficePaper h2 {
+  font-size: 1.9em;
+  padding-bottom: 0.6em;
+  border-bottom: 2px solid #c9dbee;
+  margin-bottom: 1.2em;
+}
+.liveOfficePaper h2:before {
+  content: "";
+  display: block;
+  width: 1.6em;
+  height: 0.14em;
+  background: var(--loTint);
+  margin-bottom: 0.55em;
+}
+.liveOfficePaper p {
+  white-space: pre-wrap;
+  margin: 0 0 0.92em;
+}
+.liveOfficeTable {
+  color: #1c2b3c;
+  width: 100%;
+  border: 0;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.86em;
+}
+.liveOfficeTable :is(th, td) {
+  border: 1px solid #dae2eb;
+  padding: 0.4em 0.6em;
+  text-align: left;
+}
+.liveOfficeTable td {
+  color: #1c2b3c;
+}
+.liveOfficeTable th {
+  background: #213b55;
+  color: white;
+}
+.liveOfficeTable tr:nth-child(even) {
+  background: #f7fafc;
+}
+.liveOfficeDeck {
+  width: calc(min(1100px, 100cqw - 40px) * var(--loZoom));
+  font-size: calc(clamp(13px, 2.55cqw, 24px) * var(--loZoom));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.liveOfficeSlide {
+  position: relative;
+  min-height: calc(min(1100px, 100cqw - 40px) * var(--loZoom) * 0.5625);
+  padding: 2.1em 2.45em;
+  overflow: clip;
+}
+.liveOfficeSlide:before {
+  content: "";
+  display: block;
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0.45em;
+  background: var(--loTint);
+}
+.liveSlideTop {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  font-size: 0.7em;
+  color: #50657b;
+  margin-bottom: 1.8em;
+  font-weight: 600;
+}
+.liveSlideTop span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.liveSlideTop b {
+  margin-left: auto;
+  font: inherit;
+  color: #9c441e;
+}
+.liveOfficeSlide h2 {
+  font-size: 1.85em;
+  margin-bottom: 0.6em;
+}
+.liveOfficeSlide ul {
+  padding: 0;
+  margin: 0 0 0 1.2em;
+}
+.liveOfficeSlide li {
+  padding-left: 0.2em;
+  margin-bottom: 0.45em;
+}
+.liveOfficeSlide li::marker {
+  color: var(--loTint);
+}
+.liveOffice :is(.liveOfficePaper, .liveOfficeSlide) [data-live-latest="true"] {
+  background: #e9f4ff;
+  box-shadow: -0.15em 0 #2582e0;
+  outline: 2px solid #e9f4ff;
+}
+.liveOffice
+  :is(.liveOfficePaper, .liveOfficeSlide)
+  :is(li, p)[data-live-latest="true"]::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  background: #2582e0;
+  margin-inline-start: 0.2em;
+  vertical-align: text-bottom;
+}
+@container (max-width:580px) {
+  .liveOfficeBar {
+    gap: 6px;
+  }
+  .liveOfficeFormats {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: center;
+  }
+  .liveOfficeFormats button {
+    flex: 1 0 auto;
+  }
+  .liveOfficePaper,
+  .liveOfficeDeck {
+    margin: 10px auto;
+    width: calc((100cqw - 20px) * var(--loZoom));
+  }
+  .liveOfficePaper {
+    padding: 2.2em 1.65em;
+    min-height: calc((100cqw - 20px) * var(--loZoom) * 1.414);
+  }
+  .liveOfficeSlide {
+    padding: 1.5em 1.7em;
+  }
+  .liveOfficeHeader {
+    padding: 7px;
+    gap: 5px;
+  }
+  .liveOfficeIdentity {
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .liveOfficeIdentity b {
+    display: none;
+  }
+  .liveOfficeSize {
+    font-size: 13px;
+    padding: 0 8px;
+    gap: 2px;
+  }
+  .liveOfficeStop span {
+    display: none;
+  }
+  .liveOfficeChange,
+  .liveOfficeBar,
+  .liveOfficeFoot {
+    padding-inline: 9px;
+  }
+}
+@container (max-width:360px) {
+  .liveOfficeIdentity strong {
+    font-size: 13px;
+  }
+  .liveOfficeHeader button {
+    width: 33px;
+    height: 33px;
+  }
+  .liveOfficeSize svg {
+    display: none;
+  }
+  .liveOfficeFoot {
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .liveOfficeStatus i,
+  .liveOfficeLoading .fileicon {
+    animation: loPulse 1.65s ease-in-out infinite;
+  }
+  .liveOffice [data-live-latest="true"] {
+    animation: loReveal 0.35s ease-out;
+  }
+  .liveOffice
+    :is(.liveOfficePaper, .liveOfficeSlide)
+    [data-live-latest="true"]::after {
+    animation: loPulse 1s ease-in-out infinite;
+  }
+}
+@keyframes loPulse {
+  50% {
+    opacity: 0.42;
+  }
+}
+@keyframes loReveal {
+  from {
+    background-color: #b6dcff;
+  }
+}
+@media (forced-colors: active) {
+  .liveOffice [data-live-latest="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

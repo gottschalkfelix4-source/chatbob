@@ -1,0 +1,361 @@
+import { expect, test, type Page } from "@playwright/test";
+import { login } from "../ui/support";
+
+const headers = { "X-Chatbob": "1" };
+type Gate = "first" | "second";
+type Format = "xlsx" | "docx" | "pptx";
+type Turn = { chat: string; answer: string };
+type FileRef = { id: string; rev: number; name: string };
+const parts = {
+  xlsx: "xl/workbook.xml",
+  docx: "word/document.xml",
+  pptx: "ppt/presentation.xml",
+};
+
+async function control(
+  page: Page,
+  action: Gate | "reset" | "events" | "release" = "events",
+): Promise<string[]> {
+  const response = await page.request.post("./api/__liveoffice/" + action, {
+    headers,
+  });
+  expect(response.ok()).toBe(true);
+  return response.json();
+}
+
+const blocked = new WeakMap<Page, string[]>();
+test.beforeEach(async ({ page, baseURL }) => {
+  const requests: string[] = [];
+  blocked.set(page, requests);
+  await page.context().route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === baseURL) return route.continue();
+    requests.push(url.hostname);
+    return route.abort();
+  });
+  await login(page);
+  await control(page, "reset");
+});
+
+test.afterEach(async ({ page }) => {
+  try {
+    expect(await control(page, "release")).not.toContain("unexpected-network");
+    expect(blocked.get(page)).toEqual([]);
+  } finally {
+    blocked.delete(page);
+  }
+});
+
+async function ask(page: Page, text: string, editing = false): Promise<Turn> {
+  const input = page.getByLabel("Nachricht", { exact: true });
+  await input.fill(text);
+  if (editing)
+    await expect(page.locator(".chiprow")).toContainText("Kundenliste.xlsx");
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/send", {
+      timeout: 12000,
+    }),
+    input.press("Enter"),
+  ]);
+  expect(response.status()).toBe(200);
+  const sent = await response.json();
+  expect(sent.answers).toHaveLength(1);
+  return { chat: sent.chat, answer: sent.answers[0] };
+}
+
+async function answer(page: Page, turn: Turn) {
+  const response = await page.request.get("./api/chats/" + turn.chat, {
+    headers,
+  });
+  expect(response.ok()).toBe(true);
+  const data = await response.json();
+  return data.messages.find((m: { id: string }) => m.id === turn.answer);
+}
+
+async function held(page: Page, turn: Turn, kind: Format | "fill", gate: Gate) {
+  const events = [kind, "first", ...(gate === "second" ? ["second"] : [])];
+  await expect.poll(() => control(page)).toEqual(events);
+  const current = await answer(page, turn);
+  expect(current.state).toBe("running");
+  expect(current.meta.generated).toBeFalsy();
+  expect(current.meta.proposal).toBeFalsy();
+  if (kind === "fill") {
+    expect(current.text).toBe("");
+    expect(current.meta.liveOffice).toMatchObject({
+      mode: "edit",
+      rowCount: gate === "first" ? 2 : 7,
+    });
+  }
+}
+
+async function finished(page: Page, turn: Turn): Promise<FileRef> {
+  await expect.poll(async () => (await answer(page, turn)).state).toBe("done");
+  const result = await answer(page, turn);
+  expect(result.meta.liveOffice).toBeUndefined();
+  expect(result.meta.generated).toMatchObject({
+    rev: 1,
+    id: expect.any(String),
+  });
+  return result.meta.generated;
+}
+
+async function native(page: Page, file: FileRef, format: Format) {
+  expect(file.name.toLowerCase().endsWith("." + format)).toBe(true);
+  const response = await page.request.get(
+    "./api/files/" + file.id + "/download?rev=" + file.rev,
+    { headers },
+  );
+  expect(response.ok()).toBe(true);
+  const bytes = await response.body();
+  expect(bytes.subarray(0, 4).toString("hex")).toBe("504b0304");
+  expect(bytes.includes(Buffer.from(parts[format]))).toBe(true);
+  return bytes;
+}
+
+async function revisions(page: Page, file: FileRef) {
+  const response = await page.request.get(
+    "./api/files/" + file.id + "/versions",
+    { headers },
+  );
+  expect(response.ok()).toBe(true);
+  const versions: { rev: number }[] = await response.json();
+  return versions.map((v) => v.rev);
+}
+
+const live = (page: Page, format: Format = "xlsx") =>
+  page.locator('.docPane .liveOffice[data-format="' + format + '"]');
+const finalHead = (page: Page) => page.locator(".docPane .docHead:visible");
+const generated = (page: Page) => page.locator(".generatedFile");
+const prompt = (fmt: Format) => "Erstelle eine Datei als " + fmt;
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+
+for (const format of ["xlsx", "docx", "pptx"] as const) {
+  test(
+    format +
+      " zeigt zwei echte Zwischenstände vor dem Wechsel in den nativen Editor",
+    async ({ page }) => {
+      const turn = await ask(page, prompt(format));
+      const pane = live(page, format);
+      const sheet = format === "xlsx";
+      const preview = pane.locator(
+        sheet
+          ? ".liveOfficeGrid"
+          : format === "docx"
+            ? ".liveOfficePaper"
+            : ".liveOfficeSlide",
+      );
+      const first = sheet ? "Papier" : "Pavillon aufstellen";
+      const second = sheet ? "Ordner" : "Girlanden befestigen";
+      const last = sheet ? "Stifte" : "Lichterkette testen";
+      await expect(pane).toBeVisible();
+      await expect(page.locator(".chatPane")).toBeVisible();
+      await expect(
+        preview.getByText(first, { exact: false }).first(),
+      ).toBeVisible();
+      await expect(preview).not.toContainText(second);
+      await expect(finalHead(page)).toHaveCount(0);
+      await expect(generated(page)).toHaveCount(0);
+      await held(page, turn, format, "first");
+      await control(page, "first");
+      await expect(
+        preview.getByText(second, { exact: false }).first(),
+      ).toBeVisible();
+      await expect(preview).not.toContainText(last);
+      await held(page, turn, format, "second");
+      await control(page, "second");
+      await expect(finalHead(page)).toContainText("." + format);
+      await expect(pane).toHaveCount(0);
+      const editor = page.locator(".docPane .editor:visible");
+      const content = editor.locator(
+        sheet ? ".workGrid" : format === "docx" ? ".wordPage" : ".slideCanvas",
+      );
+      await expect(content).toContainText(last);
+      await expect(generated(page)).toBeVisible();
+      await native(page, await finished(page, turn), format);
+      expect(await control(page)).toEqual([format, "first", "second", "done"]);
+    },
+  );
+}
+
+async function fillTemplate(page: Page) {
+  const initial = await ask(
+    page,
+    "mach mal eine kleine excel mit kunden vorlage",
+  );
+  const grid = page.locator(".docPane .workGrid:visible");
+  await expect(grid.locator('[data-cell="B3"]')).toContainText("Firma");
+  const file = await finished(page, initial);
+  const original = await native(page, file, "xlsx");
+  expect(await control(page)).toEqual(["template", "done"]);
+  await control(page, "reset");
+  const turn = await ask(page, "füll die mal mit 10 beispielkunden aus", true);
+  expect(turn.chat).toBe(initial.chat);
+  return { turn, file, original, grid };
+}
+
+test("Excel zeigt 2, 7 und 10 neue Zeilen, erst die Bestätigung speichert Version 2", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  const { turn, file, original, grid } = await fillTemplate(page);
+  const pane = live(page);
+  const changed = (address: string) =>
+    pane.locator(
+      '.liveOfficeGrid [data-cell="' + address + '"][data-changed="true"]',
+    );
+  await expect(changed("B4")).toHaveText("Beispiel 1");
+  await expect(changed("B5")).toHaveText("Beispiel 2");
+  await expect(changed("B6")).toHaveCount(0);
+  await expect(pane.locator('[data-live-latest="true"]').first()).toBeVisible();
+  await expect(button(page, "Annehmen")).toHaveCount(0);
+  await held(page, turn, "fill", "first");
+  expect(await revisions(page, file)).toEqual([1]);
+  await control(page, "first");
+  await expect(changed("B10")).toHaveText("Beispiel 7");
+  await expect(changed("B11")).toHaveCount(0);
+  await held(page, turn, "fill", "second");
+  await page.screenshot({ path: ".local/liveoffice/edit.png" });
+  expect((await native(page, file, "xlsx")).equals(original)).toBe(true);
+  await control(page, "second");
+  await expect(pane).toHaveCount(0);
+  await expect(grid.locator('[data-cell="B13"]')).toHaveText("Beispiel 10");
+  const accept = button(page, "Annehmen");
+  await expect(accept).toBeEnabled();
+  const final = await answer(page, turn);
+  expect(final.meta.proposal).toBeTruthy();
+  expect(final.meta.liveOffice).toBeUndefined();
+  expect(await revisions(page, file)).toEqual([1]);
+  await accept.click();
+  const confirm = button(page, "Version speichern");
+  await expect(confirm).toBeEnabled();
+  expect(await revisions(page, file)).toEqual([1]);
+  await confirm.click();
+  await expect(finalHead(page).locator("small")).toContainText("v2");
+  expect(await revisions(page, file)).toEqual([2, 1]);
+  expect((await native(page, file, "xlsx")).equals(original)).toBe(true);
+  expect(
+    (await native(page, { ...file, rev: 2 }, "xlsx")).equals(original),
+  ).toBe(false);
+  const saved = await page.request.get(
+    "./api/files/" + file.id + "/view?rev=2",
+    { headers },
+  );
+  expect(saved.ok()).toBe(true);
+  const { view } = await saved.json();
+  for (let i = 1; i <= 10; i++)
+    expect(view.sheets[0].cells["B" + (i + 3)].value).toBe("Beispiel " + i);
+});
+
+test("Abbruch im Live-Editor kehrt zur unveränderten Kundenvorlage zurück", async ({
+  page,
+}) => {
+  const { turn, file, original, grid } = await fillTemplate(page);
+  const pane = live(page);
+  await expect(
+    pane.locator('[data-cell="B5"][data-changed="true"]'),
+  ).toHaveText("Beispiel 2");
+  await held(page, turn, "fill", "first");
+  await pane.locator(".liveOfficeStop").click();
+  await expect
+    .poll(() => control(page))
+    .toEqual(["fill", "first", "cancelled"]);
+  await expect(pane).toHaveCount(0);
+  await expect(finalHead(page).locator("small")).toContainText("v1");
+  await expect(grid.locator('[data-cell="B4"]')).not.toContainText(
+    "Beispiel 1",
+  );
+  await expect(button(page, "Annehmen")).toHaveCount(0);
+  const stopped = await answer(page, turn);
+  expect(stopped.state).toBe("stopped");
+  expect(stopped.meta.liveOffice).toBeUndefined();
+  expect(stopped.meta.proposal).toBeFalsy();
+  expect(await revisions(page, file)).toEqual([1]);
+  expect((await native(page, file, "xlsx")).equals(original)).toBe(true);
+});
+
+test("Geschlossene Live-Vorschau bleibt auch nach dem Speichern zu und lässt sich manuell öffnen", async ({
+  page,
+}) => {
+  const turn = await ask(page, prompt("xlsx"));
+  const pane = live(page);
+  await expect(pane.locator(".liveOfficeGrid")).toContainText("Papier");
+  await held(page, turn, "xlsx", "first");
+  await pane.locator(".liveOfficeClose").click();
+  await expect(pane).toHaveCount(0);
+  await expect(page.locator(".liveOpen")).toBeVisible();
+  await expect(page.locator(".generatedDraft")).toContainText("Papier");
+  await expect(page.locator(".generatedDraft button")).toHaveCount(0);
+  await control(page, "first");
+  await held(page, turn, "xlsx", "second");
+  await expect
+    .poll(async () =>
+      JSON.stringify((await answer(page, turn)).meta.liveOffice),
+    )
+    .toContain("Ordner");
+  await expect(page.locator(".docPane:visible")).toHaveCount(0);
+  await control(page, "second");
+  await expect(generated(page).locator(".generatedOpen")).toBeVisible();
+  await finished(page, turn);
+  await expect(page.locator(".docPane:visible")).toHaveCount(0);
+  await generated(page).locator(".generatedOpen").click();
+  await expect(finalHead(page)).toContainText(".xlsx");
+  await expect(page.locator(".workGrid")).toContainText("Stifte");
+});
+
+test("Stoppen im Chat beendet die Live-Vorschau und erzeugt keine Datei", async ({
+  page,
+}) => {
+  const turn = await ask(page, prompt("xlsx"));
+  await expect(live(page).locator(".liveOfficeGrid")).toContainText("Papier");
+  await held(page, turn, "xlsx", "first");
+  const [stopped] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === "/api/messages/" + turn.answer + "/stop",
+    ),
+    button(page, "Stoppen").click(),
+  ]);
+  expect(stopped.ok()).toBe(true);
+  await expect
+    .poll(() => control(page))
+    .toEqual(["xlsx", "first", "cancelled"]);
+  await expect(page.locator(".docPane:visible")).toHaveCount(0);
+  const result = await answer(page, turn);
+  expect(result.state).toBe("stopped");
+  expect(result.meta.generated).toBeFalsy();
+  await expect(generated(page)).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByLabel("Nachricht", { exact: true })).toBeVisible();
+  await expect(page.locator(".docPane:visible")).toHaveCount(0);
+});
+
+test("Mobil bleibt der Stream beim Wechsel zwischen Chat und Datei erhalten", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const turn = await ask(page, prompt("xlsx"));
+  const tabs = page.locator(".switch");
+  const file = tabs.getByRole("button", { name: "Datei", exact: true });
+  await file.click();
+  const body = live(page).locator(".liveOfficeGrid");
+  await expect(body).toContainText("Papier");
+  await held(page, turn, "xlsx", "first");
+  await tabs.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(page.locator(".chatPane")).toBeVisible();
+  await expect(body).not.toBeVisible();
+  await control(page, "first");
+  await held(page, turn, "xlsx", "second");
+  await file.click();
+  await expect(body).toBeVisible();
+  await expect(body).toContainText("Ordner");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  ).toBe(true);
+  await control(page, "second");
+  await expect(finalHead(page)).toContainText(".xlsx");
+  await expect(page.locator(".workGrid")).toContainText("Stifte");
+  await expect(live(page)).toHaveCount(0);
+});

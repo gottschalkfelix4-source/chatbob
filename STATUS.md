@@ -1,5 +1,11 @@
 # Chatbob · Arbeitsstand
 
+## 0.4.0
+
+- **Live-Ansicht für Dateien.** Rechts neben dem Chat erscheinen Tabellen, Absätze und Folien während der Erstellung. Bei mehreren Formaten öffnet sich anschließend die gewählte Ausgabe. Auf schmalen Bildschirmen kannst du zwischen Chat und Datei wechseln.
+- **Änderungen nachvollziehen.** Bei vorhandenen Dateien zeigt der Entwurf geprüfte Änderungen mit Ziel, altem und neuem Wert. Der Editor übernimmt nach Abschluss. Wer den Vorschlag annimmt und speichert, erstellt eine neue Version. Ein paralleler Versionswechsel beendet die laufende Bearbeitung.
+- **Grenzen.** Während der Ausgabe ist die Ansicht schreibgeschützt. Anzahl und Zeitpunkt der Zwischenstände hängen vom Modell und der Übertragung ab. [Bedienung und Tests](docs/DOCUMENT-CHECKS.md#dateien-im-chat)
+
 ## 0.3.0
 
 - **Chat und Arbeitsschritte (§ 06).** Der Verlauf erfasst Wechsel zwischen Suche, Abruf, Auswertung, Antwort, Code, Bearbeitung, Aufbau, Prüfung und Speichern. Die Anzeige nennt Zeiten, Formate und geprüfte Hostnamen. Sie enthält keine Modellgedanken.
