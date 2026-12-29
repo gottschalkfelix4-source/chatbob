@@ -114,6 +114,51 @@ def instruction(ext: str, request: str = "") -> str:
     )
 
 
+def charts_requested(request: str) -> bool:
+    q = " ".join(request.casefold().split())
+    return bool(
+        re.search(r"\b\w*(?:diagramm\w*|chart[s]?|grafik(?:en)?|graph[s]?|visualisier\w*)\b", q)
+    ) and not re.search(
+        r"\b(?:ohne|kein\w*|no|without|nicht)\s+(?:\w+ )?\w*(?:diagramm\w*|chart[s]?|grafik(?:en)?|graph[s]?|visualisier\w*)\b",
+        q,
+    )
+
+
+def instruction_for(formats: list[str], request: str) -> str:
+    """Use one text and one set of verified values for all selected renderers."""
+    check(bool(formats) and all(ext in DEFAULT for ext in formats), "Dokumentformat nicht unterstützt", 422)
+    if len(set(formats)) == 1:
+        result = instruction(formats[0], request)
+    else:
+        result = (
+            "Schreibe in der Sprache der Anfrage genau einen zusammenhängenden Markdown-Text für alle Dateien. "
+            "Beginne mit # Titel. Jeder Abschnitt beginnt mit ## und einer kurzen aussagekräftigen Überschrift. "
+            "Keine getrennten Fassungen, Dateinamen, Formatüberschriften, Codeblöcke, Downloadlinks oder Dateibefehle. "
+            "Die Anwendung verwendet denselben Inhalt für alle Formate."
+        )
+        if "pptx" in formats:
+            result += " Pro Folie ein ## Abschnitt mit 2 bis 4 kurzen Stichpunkten (- ). Nutze die Überschrift für die Kernaussage. "
+        if "xlsx" in formats and (template := _template(request)):
+            result += f" Für die Vorlage eine Markdown-Tabelle mit Spaltennamen und Trennzeile. {template.count} leere Zeilen werden automatisch ergänzt."
+            if not template.include_data:
+                result += " Keine Beispieldaten."
+            if template.customer:
+                result += " Ohne eigene Feldvorgaben verwende " + ", ".join(template.fields) + "."
+    if "xlsx" in formats or charts_requested(request):
+        result += (
+            " Erstelle einen eigenen ## Abschnitt für die Markdown-Tabelle mit Trennzeile. "
+            "Vergleichsobjekte als eindeutige Namen in der ersten Spalte, je Objekt genau eine Zeile. "
+            "Preise und Messwerte rein numerisch ohne Tausendertrennzeichen, Einheiten und Währung nur im Spaltenkopf. "
+            "Keine Formeln. Bei vorhandenen Quellen eine separate Spalte Quelle mit den jeweiligen [n] ergänzen."
+        )
+    result += (
+        " Verwende nur belegte Fakten und Zahlen. Fehlende Werte offenlassen und Unsicherheiten benennen. "
+        "Verweise auf vorhandene Quellen mit [n]. Keine Quellen oder Werte erfinden. "
+        "Gewünschte Empfehlungen im letzten Abschnitt aus dem Vergleich begründen."
+    )
+    return result
+
+
 @dataclass
 class Block:
     kind: str
@@ -414,7 +459,82 @@ def _template_blocks(title, blocks, template):
     return title, result
 
 
-def _excel(title, blocks, template=None):
+@dataclass
+class Comparison:
+    rows: list[list[str]]
+    column: int
+    title: str
+    values: list[int | float]
+    percentage: bool
+
+
+def _chart_label(text):
+    # python-pptx writes category and series strings through XlsxWriter.
+    # Keep formula and hyperlink candidates out of the embedded workbook.
+    return 0 < len(text) <= 68 and not re.search(
+        r"(?i)^\s*(?:[=+@-]|\{=)|(?:https?|ftp|mailto|file|external|internal):", text
+    )
+
+
+def _comparisons(blocks, request):
+    """Choose one comparison table with complete, like-for-like numeric series."""
+    if not charts_requested(request):
+        return []
+    plural = re.search(r"\b\w*(?:diagramme[n]?|charts|grafiken|graphs)\b", request, re.IGNORECASE)
+    options = []
+    for b in blocks:
+        rows = b.rows
+        if not rows or not 3 <= len(rows) <= 41:
+            continue
+        labels = [r[0] for r in rows[1:]]
+        if len(set(labels)) != len(labels) or not all(_chart_label(s) for s in labels):
+            continue
+        for i, header in enumerate(rows[0][1:], 1):
+            if not _chart_label(header) or re.search(
+                r"(?i)\b(?:jahr|year|rang|rank|quelle[n]?|source[s]?|index|nummer|modell|model|ref)\b",
+                header,
+            ):
+                continue
+            typed = [_typed(r[i], header) for r in rows[1:]]
+            if not all(type(v) in (float, int) and math.isfinite(v) for v, _ in typed):
+                continue
+            units = {fmt.split('"')[1] if '"' in fmt else "%" if "%" in fmt else "" for _, fmt in typed}
+            if len(units) != 1:
+                continue
+            unit = units.pop()
+            name = header if not unit or unit in header.upper() else f"{header} ({unit})"
+            options.append(Comparison(rows, i, name, [v for v, _ in typed], unit == "%"))
+    if not options:
+        return []
+    options.sort(
+        key=lambda series: (
+            not re.search(r"(?i)(?:preis|kosten|price|cost|€|eur|chf)", series.title),
+            -len(series.values),
+        )
+    )
+    return [s for s in options if s.rows is options[0].rows][: (2 if plural else 1)]
+
+
+def _sheet_chart(ws, series, offset):
+    from openpyxl.chart import BarChart, Reference
+
+    chart = BarChart()
+    chart.type = "bar" if len(series.values) > 6 else "col"
+    chart.title = series.title
+    chart.legend = None
+    chart.width = 19
+    chart.height = 10
+    chart.gapWidth = 60
+    end = len(series.rows)
+    chart.add_data(Reference(ws, min_col=series.column + 1, min_row=1, max_row=end), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=end))
+    chart.series[0].graphicalProperties.solidFill = TEAL if not offset else INK
+    if series.percentage:
+        chart.y_axis.numFmt = "0.0%"
+    ws.add_chart(chart, f"A{end + 2 + offset * 22}")
+
+
+def _excel(title, blocks, template=None, comparisons=()):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -545,6 +665,9 @@ def _excel(title, blocks, template=None):
             ws.row_dimensions[y].height = min(390, max(28 if y == head else 21, lines * 16 + 6))
         if len(rows) > 1:
             ws.auto_filter.ref = f"A{head}:{get_column_letter(len(widths))}{head + len(rows) - 1}"
+        for offset, series in enumerate(comparisons):
+            if series.rows is rows:
+                _sheet_chart(ws, series, offset)
 
     section = title
     notes = []
@@ -571,9 +694,11 @@ def _excel(title, blocks, template=None):
     return binary(book)
 
 
-def _slides(title, blocks):
+def _slides(title, blocks, comparisons=()):
     from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
     from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
     from pptx.enum.text import MSO_ANCHOR
     from pptx.util import Inches, Pt
 
@@ -619,9 +744,41 @@ def _slides(title, blocks):
             Inches(1.38),
         )
         write(header, heading, 33 if len(heading) < 55 else 26 if len(heading) < 102 else 19, INK, True)
-        tag = title if title != heading else ""
+        tag = textwrap.shorten(title, width=95, placeholder="…") if title != heading else ""
         write(box(slide, 0.65, 6.85, 11.8, 0.4), f"{len(deck.slides):02d}   {tag}", 12, TEAL, True)
         return slide
+
+    def chart_slide(series):
+        slide = start(series.title)
+        data = CategoryChartData()
+        data.categories = [row[0] for row in series.rows[1:]]
+        data.add_series(
+            series.title, series.values, number_format="0.0%" if series.percentage else "General"
+        )
+        chart = slide.shapes.add_chart(
+            XL_CHART_TYPE.BAR_CLUSTERED, Inches(0.7), Inches(1.95), Inches(11.9), Inches(4.7), data
+        ).chart
+        chart.has_legend = False
+        chart.has_title = False
+        chart.category_axis.reverse_order = True
+        chart.category_axis.tick_labels.font.size = Pt(12)
+        chart.value_axis.tick_labels.font.size = Pt(11)
+        chart.value_axis.has_major_gridlines = False
+        chart.series[0].format.fill.solid()
+        chart.series[0].format.fill.fore_color.rgb = RGBColor.from_string(TEAL)
+        plot = chart.plots[0]
+        plot.gap_width = 55
+        plot.has_data_labels = True
+        labels = plot.data_labels
+        labels.show_value = True
+        labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        labels.font.size = Pt(12)
+        if series.percentage:
+            labels.number_format = "0.0%"
+            chart.value_axis.tick_labels.number_format = "0%"
+        slide.notes_slide.notes_text_frame.text = "\n".join(
+            f"{r[0]} · {r[series.column]}" for r in series.rows[1:]
+        )
 
     slide = None
     heading = title
@@ -644,6 +801,8 @@ def _slides(title, blocks):
                 continue
         pending = False
         if b.rows:
+            if comparisons and comparisons[0].rows is b.rows and len(b.rows) <= 13:
+                chart_slide(comparisons[0])
             for rows in _panels(b.rows, 6):
                 cols = len(rows[0])
                 maxchars = max(12, math.floor(95 / cols))
@@ -657,13 +816,13 @@ def _slides(title, blocks):
                 data = wrapped[1:] or [None]
                 while data:
                     group = [first]
-                    heights = [max(text.count("\n") + 1 for text in first) * 0.27 + 0.18]
+                    heights = [max(text.count("\n") + 1 for text in first) * 0.27 + 0.15]
                     while data:
                         row = data[0]
                         if row is None:
                             data.pop(0)
                             break
-                        h = max(text.count("\n") + 1 for text in row) * 0.27 + 0.18
+                        h = max(text.count("\n") + 1 for text in row) * 0.27 + 0.15
                         if sum(heights) + h > 4.65:
                             break
                         heights.append(h)
@@ -821,7 +980,7 @@ def _pdf(title, blocks):
     return output.getvalue()
 
 
-def build(ext: str, text: str, request: str = "") -> tuple[str, bytes]:
+def build(ext: str, text: str, request: str = "", *, appendix=()) -> tuple[str, bytes]:
     """Produce native bytes. The caller validates with the editor parser before storage."""
     check(ext in DEFAULT, "Dokumentformat nicht unterstützt", 422)
     try:
@@ -830,7 +989,12 @@ def build(ext: str, text: str, request: str = "") -> tuple[str, bytes]:
             title, blocks = _template_blocks(title, blocks, template)
             raw = _excel(title, blocks, template)
         else:
-            raw = {"docx": _word, "pdf": _pdf, "pptx": _slides, "xlsx": _excel}[ext](title, blocks)
+            comparisons = _comparisons(blocks, request) if ext in ("xlsx", "pptx") else []
+            blocks.extend(appendix)
+            if ext in ("xlsx", "pptx"):
+                raw = (_excel if ext == "xlsx" else _slides)(title, blocks, comparisons=comparisons)
+            else:
+                raw = (_word if ext == "docx" else _pdf)(title, blocks)
         return _filename(title, ext), raw
     except HTTPException:
         raise

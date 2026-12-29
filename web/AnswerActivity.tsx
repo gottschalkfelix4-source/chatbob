@@ -1,20 +1,42 @@
 import { useId, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { Activity as Pulse, ChevronDown } from "lucide-react";
 import { type Obj, t } from "./api";
 import "./answerActivity.css";
 
-type Phase =
-  | "thinking"
-  | "search"
-  | "fetch"
-  | "analyze"
-  | "writing"
-  | "edit"
-  | "code"
-  | "compose"
-  | "build"
-  | "preview";
-type Activity = { phase: Phase; host?: string };
+const phases = [
+  "thinking",
+  "search",
+  "fetch",
+  "analyze",
+  "writing",
+  "edit",
+  "code",
+  "compose",
+  "build",
+  "preview",
+  "save",
+] as const;
+type Phase = (typeof phases)[number];
+type Activity = { phase: Phase; host?: string; ext?: string };
+type Step = Activity & { ms: number; duration?: number };
+
+function isPhase(value: unknown): value is Phase {
+  return typeof value === "string" && phases.some((phase) => phase === value);
+}
+
+function extension(value: unknown) {
+  if (typeof value === "string" && /^(?:xlsx|pdf|pptx|docx)$/i.test(value))
+    return value.toLowerCase();
+}
+
+function activity(phase: Phase, host?: unknown, ext?: unknown): Activity {
+  if (phase === "fetch") return { phase, host: hostLabel(host) };
+  if (["compose", "build", "preview", "edit", "save"].includes(phase)) {
+    const format = extension(ext);
+    if (format) return { phase, ext: format };
+  }
+  return { phase };
+}
 
 // Only show a hostname in the animated status. URLs, search terms and
 // arbitrary provider messages do not belong in this live region.
@@ -38,31 +60,98 @@ export function codeFenceOpen(text: string) {
   return !!fence;
 }
 
-export function activityOf(meta: Obj, code = false): Activity {
-  const event = Array.isArray(meta.events) ? meta.events.at(-1) : undefined;
-  const phase = meta.phase ?? event?.phase;
-  const host = hostLabel(event?.host ?? meta.host);
-  if (["compose", "build", "preview"].includes(phase)) return { phase };
-  if (meta.edit || phase === "edit") return { phase: "edit" };
-  if (code || phase === "code") return { phase: "code" };
-  switch (phase) {
-    case "search":
-    case "analyze":
-    case "thinking":
-    case "writing":
-      return { phase };
-    case "fetch":
-      return { phase, host };
+// Older answers used research events. Never render event text or packets:
+// even a public search label can contain a private query or page title.
+function researchEvent(event?: Obj): Activity | undefined {
+  if (!event || event.reasoning || event.type || event.kind) return;
+  if (event.phase) {
+    if (["search", "fetch", "analyze"].includes(event.phase))
+      return activity(event.phase, event.host);
+    return;
   }
-  // Old snapshots only carry the public activity label.
-  const text = typeof event?.text === "string" ? event.text : "";
+  const text = typeof event.text === "string" ? event.text : "";
   if (text.startsWith("Originalseite prüfen · "))
-    return { phase: "fetch", host: hostLabel(text.split(" · ")[1]) };
+    return activity("fetch", text.slice("Originalseite prüfen · ".length));
   if (text === "Recherche gestartet" || /^Suchlauf \d+\//.test(text))
     return { phase: "search" };
-  if (event?.packet?.sources?.length || meta.sources?.length)
-    return { phase: "analyze" };
-  return { phase: meta.generate ? "compose" : "thinking" };
+  if (event.packet?.sources?.length) return { phase: "analyze" };
+}
+
+function timestamp(ms: unknown): ms is number {
+  return typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0;
+}
+
+export function timelineOf(meta: Obj) {
+  const reported = Array.isArray(meta.steps) && meta.steps.length > 0;
+  const rows = reported ? meta.steps : meta.events;
+  const steps: Step[] = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const ms = row?.ms;
+      const previous = steps.at(-1);
+      if (!timestamp(ms) || (previous && ms < previous.ms)) continue;
+      const entry = reported
+        ? isPhase(row.phase)
+          ? activity(row.phase, row.host, row.ext)
+          : undefined
+        : researchEvent(row);
+      if (!entry) continue;
+      if (previous) previous.duration = ms - previous.ms;
+      steps.push({ ...entry, ms });
+    }
+  }
+  const last = steps.at(-1);
+  // Legacy research offsets started with the search, not with the whole job.
+  const total =
+    reported && last && timestamp(meta.durationMs) && meta.durationMs >= last.ms
+      ? meta.durationMs
+      : undefined;
+  if (last && total !== undefined) last.duration = total - last.ms;
+  return { steps, total };
+}
+
+export function activityOf(meta: Obj, code = false, last?: Step): Activity {
+  const reported = Array.isArray(meta.steps) && meta.steps.length > 0;
+  const event =
+    !reported && Array.isArray(meta.events) ? meta.events.at(-1) : undefined;
+  const current = meta.phase ?? meta.current?.phase ?? meta.current;
+  const step = reported ? (last ?? timelineOf(meta).steps.at(-1)) : undefined;
+  const phase = isPhase(current) ? current : (step?.phase ?? event?.phase);
+  // A streamed Markdown code block can start before the next status event.
+  if (code && (!phase || phase === "writing" || phase === "thinking"))
+    return { phase: "code" };
+  if (isPhase(phase)) {
+    const same = step?.phase === phase ? step : undefined;
+    return activity(
+      phase,
+      same?.host ?? event?.host ?? meta.host,
+      meta.currentExt ?? same?.ext,
+    );
+  }
+  if (meta.edit) return { phase: "edit" };
+  if (code) return { phase: "code" };
+  const old = researchEvent(event);
+  if (old) return old;
+  if (meta.sources?.length) return { phase: "analyze" };
+  return activity(
+    meta.generate ? "compose" : "thinking",
+    undefined,
+    meta.currentExt,
+  );
+}
+
+function duration(ms: number) {
+  if (ms < 1000) return ms + " ms";
+  if (ms < 59950)
+    return (
+      (Math.round(ms / 100) / 10).toString().replace(".", t(",", ".")) + " s"
+    );
+  const seconds = Math.round(ms / 1000);
+  return (
+    Math.floor(seconds / 60) +
+    " min" +
+    (seconds % 60 ? " " + (seconds % 60) + " s" : "")
+  );
 }
 
 function label(phase: Phase) {
@@ -83,6 +172,8 @@ function label(phase: Phase) {
       return t("Verfasst Inhalt", "Composing content");
     case "build":
       return t("Baut Datei", "Building file");
+    case "save":
+      return t("Speichert Datei", "Saving file");
     case "preview":
       return t("Erstellt Vorschau", "Creating preview");
     default:
@@ -142,6 +233,11 @@ function Glyph({ phase }: Activity) {
           <path className="activityLayer" d="m2 12 10 5 10-5" />
           <path className="activityLayer" d="m2 16 10 5 10-5" />
         </>
+      ) : phase === "save" ? (
+        <>
+          <path d="M3 14v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" />
+          <path className="activitySave" d="M12 3v12m-5-5 5 5 5-5" />
+        </>
       ) : phase === "preview" ? (
         <>
           <path d="M1.5 12Q12 -3 22.5 12Q12 27 1.5 12Z" />
@@ -173,8 +269,20 @@ function Glyph({ phase }: Activity) {
   );
 }
 
-export function AnswerActivity({ phase, host }: Activity) {
-  const target = phase === "fetch" ? hostLabel(host) : undefined;
+function Detail({ phase, host, ext }: Activity) {
+  const safe = activity(phase, host, ext);
+  if (safe.host)
+    return (
+      <bdi className="answerActivityHost" title={safe.host}>
+        {safe.host}
+      </bdi>
+    );
+  if (safe.ext)
+    return <span className="answerActivityExt">{safe.ext.toUpperCase()}</span>;
+  return null;
+}
+
+export function AnswerActivity({ phase, host, ext }: Activity) {
   return (
     <span
       className="answerActivity"
@@ -186,12 +294,56 @@ export function AnswerActivity({ phase, host }: Activity) {
       <span className="answerActivityLabel" key={phase + "-label"}>
         {label(phase)}
       </span>
-      {target && (
-        <bdi className="answerActivityHost" title={target}>
-          {target}
-        </bdi>
-      )}
+      <Detail phase={phase} host={host} ext={ext} />
     </span>
+  );
+}
+
+export function ActivitySteps({
+  steps,
+  current,
+}: {
+  steps: Step[];
+  current?: Activity;
+}) {
+  return (
+    <>
+      {steps.map((step, i) => {
+        const running =
+          i === steps.length - 1 &&
+          current?.phase === step.phase &&
+          step.duration === undefined;
+        const started = t("Start nach ", "Started at ") + duration(step.ms);
+        const measured = step.duration;
+        return (
+          <li
+            key={i + "-" + step.ms + "-" + step.phase}
+            data-phase={step.phase}
+            aria-current={running ? "step" : undefined}
+          >
+            <Glyph phase={step.phase} />
+            <span className="answerStepText">
+              <span>{label(step.phase)}</span>
+              <Detail {...step} />
+            </span>
+            <small title={started}>
+              {measured !== undefined ? (
+                <time dateTime={"PT" + measured / 1000 + "S"}>
+                  {duration(measured)}
+                </time>
+              ) : (
+                <>
+                  <span className="srText">
+                    {t("Start nach ", "Started at ")}
+                  </span>
+                  {"+" + duration(step.ms)}
+                </>
+              )}
+            </small>
+          </li>
+        );
+      })}
+    </>
   );
 }
 
@@ -206,46 +358,54 @@ export function AnswerProgress({
 }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  // Only public research events have a transcript. Thinking and writing
-  // indicate state only, even if an adapter adds extra event fields.
-  const events: Obj[] = Array.isArray(meta.events)
-    ? meta.events.filter(
-        (e) =>
-          typeof e?.text === "string" &&
-          Number.isFinite(e.ms) &&
-          (["search", "fetch", "analyze"].includes(e.phase) ||
-            (!e.phase && !e.type && !e.kind && !e.reasoning)),
-      )
-    : [];
-  if (!active && !events.length) return null;
-  const title = t("Aktivität", "Activity") + " · " + events.length;
+  const { steps, total } = timelineOf(meta);
+  if (!active && !steps.length) return null;
+  const current = active ? activityOf(meta, code, steps.at(-1)) : undefined;
+  const title = t("Aktivität", "Activity") + " · " + steps.length;
   return (
     <div className="answerProgress">
       <div className="answerProgressRow">
-        {active && <AnswerActivity {...activityOf(meta, code)} />}
-        {!!events.length && (
+        {current && <AnswerActivity {...current} />}
+        {!!steps.length && (
           <button
             type="button"
             className="answerHistoryToggle"
             aria-expanded={expanded}
             aria-label={title}
             aria-controls={id}
+            aria-describedby={
+              !active && total !== undefined ? id + "-total" : undefined
+            }
+            title={
+              expanded
+                ? t("Aktivität ausblenden", "Hide activity")
+                : t("Aktivität anzeigen", "Show activity")
+            }
             onClick={() => setExpanded(!expanded)}
           >
-            {!active && title}
-            <ChevronDown aria-hidden="true" />
+            {!active && (
+              <>
+                <Pulse aria-hidden="true" />
+                {title}
+              </>
+            )}
+            {!active && total !== undefined && (
+              <span id={id + "-total"} className="answerTotal">
+                {duration(total)}
+              </span>
+            )}
+            <ChevronDown className="answerHistoryChevron" aria-hidden="true" />
           </button>
         )}
       </div>
-      {!!events.length && (
-        <ol className="answerTimeline" id={id} hidden={!expanded}>
-          {expanded &&
-            events.map((ev, i) => (
-              <li key={i}>
-                <span>{ev.text}</span>
-                <small>{ev.ms} ms</small>
-              </li>
-            ))}
+      {!!steps.length && (
+        <ol
+          className="answerTimeline"
+          id={id}
+          aria-label={title}
+          hidden={!expanded}
+        >
+          {expanded && <ActivitySteps steps={steps} current={current} />}
         </ol>
       )}
     </div>

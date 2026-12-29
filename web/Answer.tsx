@@ -1,7 +1,7 @@
 import { memo, lazy, Suspense, useMemo } from "react";
 import Playback from "./Playback";
 import { AnswerProgress, codeFenceOpen } from "./AnswerActivity";
-import GeneratedFile from "./GeneratedFile";
+import GeneratedFile, { DraftPreview } from "./GeneratedFile";
 import {
   Check,
   Copy,
@@ -157,7 +157,11 @@ export function Answer({
   const me = m.role === "user",
     busy = ["waiting", "running"].includes(m.state),
     meta = m.meta;
-  const generated = !me && m.state === "done" && !!meta.generated;
+  const generated =
+    !me &&
+    m.state === "done" &&
+    (!!meta.generated ||
+      (Array.isArray(meta.outputs) && meta.outputs.length > 0));
   const preparing = !me && busy && !!meta.generate;
   const text = useStreamText(
     generated || preparing ? { ...m, text: "" } : m,
@@ -177,9 +181,15 @@ export function Answer({
     (!me &&
       busy &&
       (code ||
-        ["code", "writing", "build", "compose", "preview", "edit"].includes(
-          meta.phase,
-        )));
+        [
+          "code",
+          "writing",
+          "build",
+          "compose",
+          "preview",
+          "save",
+          "edit",
+        ].includes(meta.phase)));
   const own = m.owner === h.user.id;
   const act = h.chat?.editable;
   const f = (v: number) =>
@@ -306,7 +316,9 @@ export function Answer({
         <div className="bubble">{m.text}</div>
       ) : generated ? (
         <GeneratedFile m={m} />
-      ) : preparing ? null : meta.proposalState ? (
+      ) : preparing ? (
+        <DraftPreview m={m} />
+      ) : meta.proposalState ? (
         <div className="stack tight">
           {meta.proposalState === "accepted" ? (
             <>

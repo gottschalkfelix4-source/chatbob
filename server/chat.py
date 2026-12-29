@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import chat_files, team
+from . import chat_files, file_sources, team
 from .auth import User
 from .context import parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
@@ -100,25 +100,26 @@ def planning(c, p, body):
     search = (
         body.web == "always" or body.mode == "research" or (body.web == "auto" and wants_web(body.text))
     )
-    if search:
-        from .research import prepare_search
-
-        ctx["search"] = prepare_search(c, p, ctx, body)
-        need_consent = True
     if (
         not body.edit
         and p.scope is None
         and len(body.models) == 1
         and team_selection is None
-        and (ext := chat_files.requested_file(body.text))
+        and (formats := chat_files.requested_files(body.text))
     ):
-        from .office_generation import instruction
+        from .office_generation import instruction_for
 
         for right in ("office", "upload"):
             p.need(right)
             ctx["refs"].append({"feature": right})
-        ctx["generate"] = ext
-        ctx["messages"][0]["content"] += "\n" + instruction(ext, body.text)
+        ctx["generate"] = formats[0]
+        ctx["formats"] = formats
+        ctx["messages"][0]["content"] += "\n" + instruction_for(formats, body.text)
+    if search:
+        from .research import prepare_search
+
+        ctx["search"] = prepare_search(c, p, ctx, body)
+        need_consent = True
     candidates = []
     for mid in body.models:
         m, co = get_model(c, p, mid, ctx["local"])
@@ -180,6 +181,7 @@ def planning(c, p, body):
         "turns": ctx["turns"],
         "search": ctx.get("search"),
         "generate": ctx.get("generate"),
+        "formats": ctx.get("formats", []),
     }
     data = [p.session, body.model_dump(exclude={"approval"}), plan, ctx["messages"]]
     return ctx, outputs, plan, digest(encode(data))
@@ -242,14 +244,35 @@ def verify_job(c, jid):
     return person, model, conn
 
 
-def write_part(jid, text, events=None, phase=None):
+def mark_step(meta, created, phase, ext=None, host=None):
+    """Keep only transitions, never model text or search terms, in the public timeline."""
+    step = {"phase": phase}
+    if ext:
+        step["ext"] = ext
+    if phase == "fetch" and host:
+        step["host"] = host
+    history = meta.setdefault("steps", [])
+    if history and all(history[-1].get(k) == step.get(k) for k in ("phase", "ext", "host")):
+        return
+    elapsed = max(0, now() - created, history[-1]["ms"] if history else 0)
+    if len(history) >= 96:
+        del history[1]
+    history.append({**step, "ms": elapsed})
+
+
+def write_part(jid, text, events=None, phase=None, ext=None):
     with db(True) as c:
         verify_job(c, jid)
-        meta = decode(c.one("SELECT meta FROM messages WHERE id=?", jid)["meta"])
+        msg = c.one("SELECT meta,created FROM messages WHERE id=?", jid)
+        meta = decode(msg["meta"])
         if events:
             meta["events"] = events
+            phase = events[-1]["phase"]
         if phase:
             meta["phase"] = phase
+            mark_step(meta, msg["created"], phase, ext, events[-1].get("host") if events else None)
+            if ext:
+                meta["currentExt"] = ext
         c.run(
             "UPDATE messages SET text=?,state='running',seq=seq+1,meta=? WHERE id=?",
             text,
@@ -272,15 +295,24 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
             state, failure, text = "interrupted", "Zugriff oder Konfiguration geändert", msg["text"]
             extra = None
         metadata.pop("phase", None)
+        metadata.pop("currentExt", None)
         if state == "done" and output:
             # Keep the file and reply atomic even if cancellation or a quota change races us.
             c.run("SAVEPOINT chat_output")
             try:
-                metadata["generated"] = chat_files.attach(c, person, msg["chat"], *output)
+                mark_step(metadata, msg["created"], "save")
+                files = [chat_files.attach(c, person, msg["chat"], *doc) for doc in output]
+                metadata["generated"] = files[0]
+                if len(files) > 1:
+                    metadata["outputs"] = files
             except Exception as exc:  # noqa: BLE001 - undo partial file and settle the chat reservation
                 c.run("ROLLBACK TO chat_output")
                 state = "interrupted"
-                failure = "Datei konnte nicht gespeichert werden."
+                failure = (
+                    "Datei konnte nicht gespeichert werden."
+                    if len(output) == 1
+                    else "Keine der Dateien konnte gespeichert werden."
+                )
                 if isinstance(exc, HTTPException):
                     failure += " " + str(exc.detail)
                 else:
@@ -306,6 +338,7 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
         metadata.update(
             {
                 "duration": elapsed,
+                "durationMs": elapsed,
                 "first": first,
                 "measured": measured,
                 "usage": {k: counts[k] for k in ("input", "output", "cost")},
@@ -403,7 +436,8 @@ async def generate(jid, ctx, body, dest):
         def begin():
             guard()
             extra["queueMs"] = now() - started
-            write_part(jid, "", phase=phase if body.edit or ext else None)
+            stage = "analyze" if ctx.get("search") else "thinking"
+            write_part(jid, "", phase=phase if body.edit or ext else stage)
 
         stream = m["meta"]["caps"].get("stream", {}).get("state") != "unsupported"
         async for part in stream_response(
@@ -448,14 +482,20 @@ async def generate(jid, ctx, body, dest):
             extra["proposal"] = await ai_draft(p, ctx["files"][0], text, guard, ctx.get("fill"))
         elif ext:
             from .formats import render
-            from .office_generation import build
+            from .office_generation import build, charts_requested
 
-            write_part(jid, text, phase="build")
-            name, raw = await asyncio.to_thread(build, ext, text, body.text)
-            write_part(jid, text, phase="preview")
-            parsed = await asyncio.to_thread(render, raw, ext)
-            guard()
-            output = (name, raw, parsed)
+            output = []
+            if charts_requested(body.text):
+                extra["chartRequested"] = True
+            for fmt in ctx["formats"]:
+                write_part(jid, text, phase="build", ext=fmt)
+                content, appendix = file_sources.for_export(fmt, text, extra)
+                options = {"appendix": appendix} if appendix else {}
+                name, raw = await asyncio.to_thread(build, fmt, content, body.text, **options)
+                write_part(jid, text, phase="preview", ext=fmt)
+                parsed = await asyncio.to_thread(render, raw, fmt)
+                guard()
+                output.append((name, raw, parsed))
     except asyncio.CancelledError:
         state = "stopped"
     except HTTPException as e:
@@ -559,7 +599,11 @@ async def send(body: Send, p: User):
                     "inherited": ctx["inherited"],
                     "events": [],
                     "edit": body.edit,
-                    **({"generate": ctx["generate"]} if ctx.get("generate") else {}),
+                    **(
+                        {"generate": ctx["generate"], "formats": ctx["formats"]}
+                        if ctx.get("generate")
+                        else {}
+                    ),
                 },
                 "waiting",
             )
@@ -616,7 +660,12 @@ def accessible(c, p, msg):
             verify_job(c, msg["id"])
         except HTTPException:
             return {**msg, "text": "", "state": "interrupted", "meta": {"error": "Zugriff entzogen"}}
-    if ref := meta.get("generated"):
+    if meta.get("generate") and msg["state"] == "running" and msg["owner"] == p.id and msg["text"]:
+        meta["draftPreview"] = file_sources.preview(msg["text"], meta["generate"])
+    if outputs := meta.get("outputs"):
+        meta["outputs"] = [chat_files.visible_file(c, p, item) for item in outputs]
+        meta["generated"] = meta["outputs"][0]
+    elif ref := meta.get("generated"):
         meta["generated"] = chat_files.visible_file(c, p, ref)
     if msg["owner"] != p.id:
         meta.pop("inherited", None)

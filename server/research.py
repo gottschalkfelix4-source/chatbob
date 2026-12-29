@@ -112,6 +112,23 @@ def safe_quick_search(body, opts):
     )
 
 
+def document_terms(text):
+    """Keep document instructions out of an automatically derived public query."""
+    first = re.split(
+        r"(?i)(?:[,;.!]\s*|\s+(?:und|and)\s+)(?:dann\s+|then\s+)?"
+        r"(?:erstell\w*|mach\w*|bau\w*|generier\w*|schreib\w*|exportier\w*|create|make|write|export)\b",
+        text[:4096],
+        maxsplit=1,
+    )[0]
+    return re.sub(
+        r"(?i)\b(?:erstell\w*|generier\w*|erstelle|exportier\w*|powerpoint|pdf|pptx?|xlsx|docx|"
+        r"(?:excel|word)(?:[- ]?(?:tabelle|vergleichstabelle|datei|dokument|liste))?|"
+        r"präsentation|diagramm\w*|create|spreadsheet|workbook|presentation|charts?)\b",
+        " ",
+        first,
+    )
+
+
 def terms(text, auto=False):
     """Use only the user's reviewed terms, never document/history content or result text."""
     text = unquote(text[:4096])
@@ -328,7 +345,8 @@ def prepare_search(c, p, ctx, body):
             ctx["refs"].append({"searchService": kind, "selection": services[kind]})
     queries = []
     if services:
-        queries = list(dict.fromkeys(terms(q) for q in body.questions)) or [terms(body.text, True)]
+        query = document_terms(body.text) if ctx.get("formats") else body.text
+        queries = list(dict.fromkeys(terms(q) for q in body.questions)) or [terms(query, True)]
     labels = [s["target"] for s in services.values()] + opts.urls
     builtin = services.get("search", {}).get("profile") == "builtin"
     calls = len(services)

@@ -8,7 +8,7 @@ from .db import check
 from .policy import info, make, policy_local, require
 
 _FORMATS = {
-    "xlsx": r"xlsx|excel(?:[\s-]?(?:datei|tabelle|mappe|sheet|liste|vorlage|arbeitsmappe))?|arbeitsmappe|spreadsheet|workbook",
+    "xlsx": r"xlsx|excel(?:[\s-]?(?:datei|(?:vergleichs)?tabelle|mappe|sheet|liste|vorlage|arbeitsmappe))?|arbeitsmappe|spreadsheet|workbook",
     "pptx": r"pptx?|power[\s-]?point(?:[\s-]?(?:datei|präsentation|folien|presentation))?|präsentation|praesentation|foliensatz|folien|presentation|slide deck|slideshow",
     "pdf": r"pdf(?:[\s-]?(?:datei|dokument))?",
     "docx": r"docx|word(?:[\s-]?(?:datei|dokument|vorlage|document))?|textdokument|wordprocessing",
@@ -23,48 +23,124 @@ _TASK = re.compile(
     re.IGNORECASE,
 )
 _NO_FILE = re.compile(
-    r"\b(?:keine?[nmsr]? (?:neue? )?(?:datei|excel|word|powerpoint|pdf|xlsx|docx|pptx|präsentation)|"
-    r"ohne datei|kein download|nur (?:den )?(?:text|code|im chat)|nicht (?:erstellen|speichern|als)|"
-    r"do not|don't|no file|text only|wie (?:kann|erstelle|erstellt|mache|schreibe|baue|generiere|exportiere) (?:ich|man|wir)|"
-    r"how (?:to|do i|can i)|(?:python|javascript|vba)[ -]?(?:code|skript|script)|"
+    r"\b(?:keine?[nmsr]? (?:neue? )?(?:datei(?:en)?|download)|ohne datei(?:en)?|"
+    r"nur (?:den )?(?:text|code|im chat)|no files?|text only|"
+    r"wie (?:kann|erstelle|erstellt|mache|schreibe|baue|generiere|exportiere) (?:ich|man|wir)|"
+    r"wie (?:man|ich|wir)|how (?:to|do i|can i)|(?:python|javascript|vba)[ -]?(?:code|skript|script)|"
     r"(?:code|skript|script|makro|macro|anleitung|tutorial|formel|formula|prompt) (?:für|zur|zum|der|das|mit|um|in|to|for))\b",
     re.IGNORECASE,
 )
+_EXAMPLES = re.compile(
+    r"(?ms)^\s*>[^\n]*|~~~.*?(?:~~~|$)|\x60{3}.*?(?:\x60{3}|$)|\x60[^\x60]*\x60"
+    r"|(?:https?://|www\.)\S+|\b[\w-]+\.(?:xlsx|pptx?|docx|pdf)\b"
+    r'|"[^"]*"|„[^“”]*[“”]|“[^”]*”|«[^»]*»|»[^«]*«|‘[^’]*’|‚[^‘]*‘|(?<!\w)\'[^\']*\'(?!\w)',
+    re.IGNORECASE,
+)
+_SOURCE = re.compile(
+    r"\b(?:aus|von|anhand|mithilfe|mittels|auf basis|basierend auf|mit hilfe|from|using|based on|"
+    r"anhang|vorliegend\w*|beigefügt\w*|angehängt\w*|hochgeladen\w*|bestehend\w*|attached|provided|"
+    r"nimm|nutz\w*|verwende\w*|use|analysier\w*|prüf\w*|erklär\w*|lese?|lies|fasse|zusammenfassung|zusammenfassen|vergleich(?:e|en|t)?|über|"
+    r"explain|read|summari[sz]e|debug|fix|analy[sz]e|compare|about|mein(?:e[nrms]?)?|diese[rnsm]?|this|my)\b"
+)
+_TARGET = re.compile(r"\b(?:als|as|into|nach|to|zu[rm]?|in)\s+(?:(?:an?|ein(?:e[nsrm]?)?)\s+)?\.?$")
+_NEGATIVE = re.compile(
+    r"\b(?:kein(?:e[nrms]?)?|ohne|nicht(?! nur\b)|weder|statt|anstatt|never|no|without|"
+    r"not(?! only\b)|don't|don’t|neither|instead of|rather than)\b"
+)
+_RESET = re.compile(r"\b(?:sondern|aber|nur|stattdessen|jedoch|dafür|but|only|instead(?! of\b)|however)\b")
+_CONVERT = re.compile(
+    r"\b(?:export\w*|konvertier\w*|wandel\w*|wandle|verwandle|convert\w*|transform|turn|save|speicher\w*|gib mir (?:das|die|den))\b"
+)
 
 
-def requested_file(text):
-    # Ignore quoted examples, code and URLs. Attachments and model output never trigger writes.
-    text = re.sub(
-        r"(?s)\x60\x60\x60.*?(?:\x60\x60\x60|$)|\x60[^\x60]*\x60|https?://\S+|(?m:^>.*?$)", " ", text[:4000]
-    ).strip()
-    if not text or _NO_FILE.search(text):
-        return None
-    task = _TASK.search(text)
-    for candidate in _FORMAT.finditer(text):
-        prefix = text[: candidate.start()]
-        if re.search(
-            r"\b(?:als|as|into|to)\s+(?:(?:an?|ein(?:e[nsrm]?)?)\s+)?\.?$", prefix, re.IGNORECASE
-        ) or (task and re.search(r"\bin\s+(?:ein(?:e[nsrm]?)?\s+)?\.?$", prefix, re.IGNORECASE)):
-            return candidate.lastgroup
-    if re.search(
-        r"\b(?:erklär\w*|analysier\w*|fasse|zusammenfassen|lese?|lies|explain|read|summari[sz]e|debug|fix)\b",
-        text,
-        re.IGNORECASE,
-    ):
-        return None
-    match = _FORMAT.search(text)
-    if not match:
-        # A document without a specified format defaults to an editable Word file.
-        if task and re.search(r"\b(?:ein(?:es)?|neues|a|an) (?:dokument|document)\b", text, re.IGNORECASE):
-            return "docx"
-        return None
+def requested_files(text: str) -> list[str]:
+    """Recognize user-requested outputs in order. Never inspect attachments or the reply."""
+    q = _EXAMPLES.sub(" ", text[:8000]).casefold()
+    q = " ".join(q.split())
+    if not q or _NO_FILE.search(q):
+        return []
+    matches = list(_FORMAT.finditer(q))
+    task = _TASK.search(q)
+    # In a conversion the operands before "in/as/into ..." are sources even
+    # without an article ("convert PDF and Word to Excel").
+    conversion = _CONVERT.search(q)
+    first_target = next(
+        (m.start() for m in matches if _TARGET.search(q[max(0, m.start() - 40) : m.start()])), None
+    )
+    output = []
+    pos = 0
+    mode = ""
+    for index, match in enumerate(matches):
+        gap = q[pos : match.start()]
+        pos = match.end()
+        ext = match.lastgroup
+        direction = _TARGET.search(gap)
+        new_task = _TASK.search(gap)
+        reset = _RESET.search(gap)
+        if reset:
+            gap = gap[reset.end() :]
+            mode = "out" if task or output or "bitte" in q or "please" in q else ""
+        if new_task:
+            mode = "out"
+        if _NEGATIVE.search(re.split(r"\b(?:und|and|sowie|bitte|please)\b", gap)[-1]):
+            mode = "no"
+        elif (
+            direction
+            and (task or direction[0].startswith(("als ", "as ", "into ")))
+            or re.search(r"\b(?:bitte|please)\s+(?:eine? |an? )?\.?$", gap)
+            or (
+                mode == "out"
+                and re.search(r"\b(?:und|and|sowie) (?:eine? |an? )$", gap)
+                and re.search(r"\b(?:über|about)\b", gap)
+            )
+        ):
+            mode = "out"
+        elif _SOURCE.search(gap[new_task.end() if new_task and not reset else 0 :]):
+            mode = "source"
+        elif (
+            re.search(r"\b(?:download|herunterladen)\b", gap)
+            or (
+                mode == "source"
+                and task
+                and task.start() < match.start()
+                and re.search(r"\b(?:ein(?:e[nms]?)?|an?)\s+$", gap)
+            )
+            or not mode
+            and task
+            and (not conversion or first_target is None)
+        ):
+            mode = "out"
+        if (
+            conversion
+            and first_target is not None
+            and match.start() < first_target
+            and conversion.start() <= first_target
+        ) and (conversion.start() < match.start() or not new_task):
+            continue
+        if index + 1 < len(matches) and not direction:
+            between = q[pos : matches[index + 1].start()].lstrip()
+            if (conversion or between.startswith(("as ", "als ", "into "))) and _TARGET.fullmatch(between):
+                continue
+        if mode == "no" or re.match(
+            r"\s+(?:bitte )?nicht (?:erstellen|speichern|ausgeben|erzeugen|generieren)\b", q[pos:]
+        ):
+            if ext in output:
+                output.remove(ext)
+            continue
+        if mode == "out" and ext not in output:
+            output.append(ext)
     if (
-        task
-        or re.search(r"\b(?:download|herunterladen)\b", text, re.IGNORECASE)
-        or re.fullmatch(r"(?:bitte|please)\s+(?:eine? |an? )?", text[: match.start()], re.IGNORECASE)
+        not output
+        and task
+        and re.search(r"\b(?:ein(?:es)?|neues|a|an) (?:dokument|document)\b", q)
+        and not _NEGATIVE.search(q)
     ):
-        return match.lastgroup
-    return None
+        return ["docx"]
+    return output
+
+
+def requested_file(text: str) -> str | None:
+    return next(iter(requested_files(text)), None)
 
 
 def outline(parsed):
@@ -82,10 +158,16 @@ def outline(parsed):
             "headers": labels[:8],
             "columns": len(labels),
             "sheets": len(sheets),
+            "charts": sum(len(sheet.get("charts", [])) for sheet in sheets),
             "rows": max(0, first["rows"] - row),
         }
     if parsed["type"] == "slides":
-        return {"slides": len(parsed["slides"])}
+        return {
+            "slides": len(parsed["slides"]),
+            "charts": sum(
+                1 for slide in parsed["slides"] for shape in slide["shapes"] if shape.get("chart")
+            ),
+        }
     if parsed["type"] == "pdf":
         return {"pages": len(parsed["pages"])}
     return {}

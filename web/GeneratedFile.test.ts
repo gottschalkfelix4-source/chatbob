@@ -2,7 +2,19 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { vi, it, expect } from "vitest";
 import type { Msg } from "./api";
-import GeneratedFile, { FileExcerpt } from "./GeneratedFile";
+import GeneratedFile, {
+  FileExcerpt,
+  DraftPreview,
+  outputFile,
+  outputFiles,
+} from "./GeneratedFile";
+import { Answer } from "./Answer";
+vi.mock("./Playback", () => ({ default: () => null }));
+vi.mock("./DocumentSources", () => ({ default: () => null }));
+vi.mock("./streamMotion", () => ({
+  newTurn: () => false,
+  useStreamText: (m: Msg) => m.text,
+}));
 vi.mock("./api", () => ({
   t: (de: string) => de,
   url: (s: string) => "/api/" + s,
@@ -10,7 +22,7 @@ vi.mock("./api", () => ({
 vi.mock("./state", () => ({
   useHub: () => ({ user: { id: "u" }, can: () => true }),
 }));
-vi.mock("./ui", () => ({ KindIcon: () => null }));
+vi.mock("./ui", () => ({ KindIcon: () => null, Action: () => null }));
 const sample = {
   kind: "file",
   id: "abc123",
@@ -64,4 +76,90 @@ it("escapes cell content and bounds excerpts", () => {
   const html = renderToStaticMarkup(createElement(FileExcerpt, { view }));
   expect(html).toContain("&lt;img&gt;");
   expect(html).not.toContain("omit");
+});
+
+function message(meta: Msg["meta"], state = "done"): Msg {
+  return {
+    state,
+    role: "assistant",
+    owner: "u",
+    text: "RAW MODEL RESPONSE",
+    meta,
+  } as Msg;
+}
+
+const second = { ...sample, id: "abc456", name: "Plan.pdf", actions: ["view"] };
+it("opens the first allowed output and preserves the rights of later files", () => {
+  const m = message({
+    generated: { ...sample, name: "Legacy.xlsx" },
+    outputs: [
+      { ...sample, id: "hidden", blocked: true, name: "Private.xlsx" },
+      second,
+      sample,
+    ],
+  });
+  const html = renderToStaticMarkup(createElement(GeneratedFile, { m }));
+  expect(outputFile(m)?.id).toBe(second.id);
+  expect(outputFiles(m).map((x) => x.id)).toEqual([second.id, sample.id]);
+  expect(html).toContain("Datei nicht verfügbar");
+  expect(html).not.toMatch(/Legacy|files\/hidden|Private/);
+  expect(html.match(/<img/g)).toHaveLength(2);
+  expect(html.match(/aria-label="Herunterladen"/g)).toHaveLength(1);
+  expect(
+    outputFile(message({ generated: sample, outputs: [] })),
+  ).toBeUndefined();
+  expect(outputFiles(message({ outputs: [sample] }, "running"))).toEqual([]);
+});
+it("keeps activity and research sources alongside generated files", () => {
+  const m = message({
+    outputs: [sample, second],
+    events: [{ phase: "fetch", text: "Quelle", ms: 5 }],
+    sources: [{ title: "Quellenverzeichnis" }],
+  });
+  const html = renderToStaticMarkup(
+    createElement(Answer, { m, edit: vi.fn(), stop: vi.fn(), redo: vi.fn() }),
+  );
+  expect(html).toContain("generatedFiles");
+  expect(html).toContain("Quellenverzeichnis");
+  expect(html).toContain("answerHistoryToggle");
+  expect(html).not.toContain("RAW MODEL RESPONSE");
+});
+it("renders bounded plain text from the active draft, never the raw answer", () => {
+  const meta = {
+    generate: "pdf",
+    formats: ["pdf", "xlsx", "bad"],
+    currentExt: "xlsx",
+    draftPreview: {
+      title: "Einkauf",
+      rows: [
+        ["Produkt", "Menge"],
+        ["<img>", "3"],
+      ],
+    },
+  };
+  const html = renderToStaticMarkup(
+    createElement(Answer, {
+      m: message(meta, "running"),
+      edit: vi.fn(),
+      stop: vi.fn(),
+      redo: vi.fn(),
+    }),
+  );
+  expect(html).toContain("Einkauf");
+  expect(html).toContain('data-format="xlsx"');
+  expect(html).toContain("&lt;img&gt;");
+  expect(html).not.toMatch(/RAW MODEL RESPONSE|<img|Herunterladen|BAD/);
+  expect(
+    renderToStaticMarkup(createElement(DraftPreview, { m: message(meta) })),
+  ).toBe("");
+  expect(
+    renderToStaticMarkup(
+      createElement(DraftPreview, {
+        m: message(
+          { ...meta, currentExt: "pdf", draftPreview: { lines: ["Zeile"] } },
+          "running",
+        ),
+      }),
+    ),
+  ).toContain("Zeile");
 });

@@ -254,8 +254,19 @@ def render_slides(raw):
                 text = "\n".join("\t".join(row) for row in item["table"])
             if shape.has_chart:
                 try:
-                    item["chart"] = [{"name": s.name, "values": list(s.values)} for s in shape.chart.series]
-                except (ValueError, TypeError):
+                    chart = shape.chart
+                    item["chart"] = [{"name": s.name, "values": list(s.values)} for s in chart.series]
+                    if len(item["chart"]) == 1 and chart.chart_type == XL_CHART_TYPE.BAR_CLUSTERED:
+                        values = item["chart"][0]["values"]
+                        plot = chart.plots[0]
+                        if 0 < len(values) <= 12 and len(plot.categories) == len(values):
+                            labels = [str(cat.label) for cat in plot.categories]
+                            fmt = plot.data_labels.number_format if plot.has_data_labels else ""
+                            item["bars"] = {"labels": labels, "percent": "%" in (fmt or "")}
+                            text = "\n".join(
+                                f"{label}: {v}" for label, v in zip(labels, values, strict=True)
+                            )
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError, NotImplementedError):
                     warnings.append("Diagramm in der Druckansicht prüfen")
             for other in shapes:
                 if (

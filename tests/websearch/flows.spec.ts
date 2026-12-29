@@ -272,6 +272,52 @@ for (const stage of ["search", "fetch"] as const) {
   );
 }
 
+test("Eine Recherche liefert eine Live-Vorschau und zwei eigenständig nutzbare Dateien", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1680, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const blocked = await begin(page);
+  const run = await ask(
+    page,
+    question + " und erstelle Excel und PowerPoint mit Diagramm",
+  );
+  expect(run.plan.formats).toEqual(["xlsx", "pptx"]);
+  expect(run.plan.search.queries).toEqual(["Stadtpark Neustadt"]);
+  await control(page, "search");
+  await control(page, "fetch");
+  await control(page, "model");
+  const draft = page.locator(".generatedDraft");
+  await expect(draft).toContainText("Schwanenteich");
+  await expect(draft.locator("button")).toHaveCount(0);
+  await page.screenshot({ path: ".local/websearch/draft.png" });
+  await control(page, "writing");
+  await expect(page.locator(".docHead")).toContainText(".xlsx");
+  await expect(page.locator(".generatedDraft")).toHaveCount(0);
+  const cards = page.locator(".generatedFiles .generatedFile");
+  await expect(cards).toHaveCount(2);
+  await expect(page.locator(".workGrid")).toContainText("Schwanenteich");
+  await page.locator(".answerHistoryToggle").click();
+  await expect(page.locator(".answerTimeline")).toContainText(
+    "stadt.neustadt.example.org",
+  );
+  await page.screenshot({ path: ".local/websearch/multi.png" });
+  await cards.last().locator(".generatedOpen, .fileLink").first().click();
+  await expect(page.locator(".docHead:visible")).toContainText(".pptx");
+  await expect(page.locator(".slideChartRow")).toHaveCount(3);
+  await expect(page.locator(".slideChartRow").first()).toContainText(
+    "Schwanenteich",
+  );
+  await page.screenshot({ path: ".local/websearch/slides.png" });
+  const answer = await answerState(page, run);
+  expect(answer.meta.outputs).toHaveLength(2);
+  expect(answer.meta.draftPreview).toBeUndefined();
+  expect((await control(page)).filter((e) => e.stage === "model")).toHaveLength(
+    1,
+  );
+  expect(blocked).toEqual([]);
+});
+
 test("Ohne Webrecht fehlt der eingebaute Dienst im Katalog", async ({
   page,
 }) => {

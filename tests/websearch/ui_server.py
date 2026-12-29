@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 HOST = "127.0.0.1"
 PORT = 18449
 URL = "https://stadt.neustadt.example.org/stadtpark"
-TEXT = "Der Stadtpark Neustadt hat sieben blaue Bänke am Schwanenteich."
+TEXT = "Der Stadtpark Neustadt hat sieben blaue Bänke am Schwanenteich. Am Rosengarten stehen fünf, auf der Wiese drei."
 
 
 class Run:
@@ -47,7 +47,8 @@ def run(root):
     main.app.router.routes[:] = [r for r in main.app.router.routes if getattr(r, "name", "") != "web"]
     migrate()
     admin = start()
-    gid = ok(admin.post("/api/admin/groups", json={"name": "Testgruppe", "rights": ["web"]}))["id"]
+    rights = ["web", "office", "upload", "export"]
+    gid = ok(admin.post("/api/admin/groups", json={"name": "Testgruppe", "rights": rights}))["id"]
     uid, _ = account(admin, "Lena", [gid])
     visitor, _ = account(admin, "Ben")
     provider(admin, f"http://{HOST}:{PORT}/unused", name="Kompakt", users=[uid, visitor])
@@ -104,10 +105,19 @@ def run(root):
         await attempt.hold(
             "model", evidence=bool(evidence), fulltext=any(TEXT in msg and URL in msg for msg in evidence)
         )
-        yield Chunk("Der Stadtpark" if evidence else "Vier")
+        files = evidence and "Excel" in messages[-1]["content"]
+        draft = (
+            "# Stadtpark Neustadt\n\n## Ausstattung\n\n| Bereich | Bänke | Quelle |\n|---|---:|---|\n"
+            "| Schwanenteich | 7 | [1] |\n| Rosengarten | 5 | [1] |\n| Wiese | 3 | [1] |\n"
+        )
+        yield Chunk(draft if files else "Der Stadtpark" if evidence else "Vier")
         await attempt.hold("writing")
         yield Chunk(
-            " hat sieben blaue Bänke [1]." if evidence else " ist die Summe.",
+            "\n## Überblick\n\n- Sieben blaue Bänke [1]."
+            if files
+            else " hat sieben blaue Bänke [1]."
+            if evidence
+            else " ist die Summe.",
             {"prompt_tokens": 60, "completion_tokens": 9},
             "stop",
         )

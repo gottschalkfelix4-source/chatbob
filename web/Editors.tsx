@@ -304,6 +304,54 @@ export function Word({
     </>
   );
 }
+function SlideChart({ shape }: { shape: Obj }) {
+  const series = shape.chart[0];
+  const values: number[] = series?.values ?? [];
+  const labels: string[] = shape.bars?.labels ?? [];
+  if (
+    !labels.length ||
+    labels.length !== values.length ||
+    !values.every(Number.isFinite)
+  )
+    return (
+      <span>
+        {shape.chart
+          .map((c: Obj) => c.name + " · " + c.values.join(", "))
+          .join("\n")}
+      </span>
+    );
+  const min = Math.min(0, ...values);
+  const span = Math.max(0, ...values) - min || 1;
+  const zero = (-min / span) * 100;
+  const format = new Intl.NumberFormat(t("de-DE", "en-US"), {
+    style: shape.bars.percent ? "percent" : "decimal",
+    maximumFractionDigits: 3,
+  });
+  return (
+    <span
+      className="slideChart"
+      style={{ fontSize: Math.min(2.1, 23 / labels.length) + "cqw" }}
+    >
+      {values.map((value, i) => (
+        <span className="slideChartRow" key={i}>
+          <span className="ellipsis" title={labels[i]}>
+            {labels[i]}
+          </span>
+          <span className="slideChartTrack">
+            <span
+              style={{
+                left: zero + (Math.min(0, value) / span) * 100 + "%",
+                width: (Math.abs(value) / span) * 100 + "%",
+              }}
+            />
+          </span>
+          <strong>{format.format(value)}</strong>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function Slides({
   v,
   anchor,
@@ -347,7 +395,7 @@ export function Slides({
         <button
           type="button"
           disabled={present}
-          aria-label={o.text || o.name}
+          aria-label={o.bars ? undefined : o.text || o.name}
           title={o.name}
           key={o.id}
           className={
@@ -380,11 +428,7 @@ export function Slides({
               </tbody>
             </table>
           ) : o.chart ? (
-            <span>
-              {o.chart
-                .map((c: Obj) => c.name + " · " + c.values.join(", "))
-                .join("\n")}
-            </span>
+            <SlideChart shape={o} />
           ) : (
             o.text || (!present ? o.name : "")
           )}

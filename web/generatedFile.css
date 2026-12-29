@@ -20,6 +20,230 @@
   font-size: 16px;
   line-height: 1.6;
   margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.generatedFiles {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 12px;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+.generatedFiles .generatedFile {
+  width: 100%;
+  min-width: 0;
+}
+.generatedBlocked {
+  border: 1px dashed var(--edge);
+  border-radius: 16px;
+  padding: 16px;
+  color: var(--muted);
+}
+.generatedDraft {
+  margin-top: 7px;
+}
+.generatedDraft .generatedPage {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--format) 13%, var(--soft)),
+    var(--soft)
+  );
+}
+.generatedDraft .draftPage {
+  position: relative;
+  width: 85%;
+  padding: clamp(10px, 4cqw, 20px);
+  background: white;
+  color: #182334;
+  border-radius: 5px 5px 0 0;
+  box-shadow: 0 2px 14px #0002;
+  min-height: 100%;
+  min-width: 0;
+  font-size: clamp(10px, 2.7cqw, 13px);
+  line-height: 1.42;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font-family: Arial, sans-serif;
+}
+.draftPage .draftTitle {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 1.34em;
+  font-weight: 650;
+  line-height: 1.24;
+  margin-bottom: 0.58em;
+  letter-spacing: -0.02em;
+}
+.draftPage p {
+  color: #3e4e63;
+  font-size: inherit;
+  line-height: 1.46;
+  margin: 0 0 0.58em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.generatedDraft[data-format="pptx"] .draftPage {
+  width: 100%;
+  border-inline-start: 6px solid var(--format);
+  padding: clamp(16px, 6cqw, 31px);
+}
+.generatedDraft[data-format="pptx"] .draftTitle {
+  font-size: 1.62em;
+}
+.generatedDraft[data-format="pptx"] .draftPage p::before {
+  content: "";
+  display: inline-block;
+  width: 0.45em;
+  height: 0.45em;
+  margin-inline-end: 0.65em;
+  background: var(--format);
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.generatedDraft[data-format="xlsx"] .draftPage {
+  width: 100%;
+}
+.draftPage table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+.draftPage :is(td, th) {
+  color: #203247;
+  text-align: start;
+  border-bottom: 1px solid #e6ecf2;
+  padding: 0.27em 0.46em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draftPage th {
+  background: #223b50;
+  color: white;
+  font-weight: 600;
+}
+.draftPage tr:nth-child(odd) td {
+  background: #f3f8fa;
+}
+.draftFormats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 11px;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.42;
+}
+.draftFormats [aria-current] {
+  color: var(--ink);
+  font-weight: 620;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--format);
+  text-decoration-thickness: 2px;
+}
+.draftPending i {
+  display: block;
+  background: #e9eef4;
+  border-radius: 3px;
+  height: 0.68em;
+  width: 92%;
+  margin-bottom: 0.84em;
+}
+.draftPending i:first-child:nth-last-child(4) {
+  width: 53%;
+  height: 1.22em;
+  margin-bottom: 1.24em;
+  background: #d7e0ea;
+}
+.draftPending i:nth-last-child(2) {
+  width: 100%;
+}
+.draftPending i:last-child {
+  width: 68%;
+}
+.generatedDraft[data-writing="true"]
+  .draftPage
+  :is(p:last-child, tr:last-child td:last-child)::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  background: var(--format);
+  margin-inline-start: 0.2em;
+  vertical-align: text-bottom;
+}
+@container (max-width:380px) {
+  .generatedDraft .draftPage {
+    width: 100%;
+  }
+  .generatedDraft .generatedFooter {
+    padding: 10px 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .draftPage :is(p, tr) {
+    animation: draftWrite 0.22s ease-out both;
+  }
+  .draftPending i {
+    animation: draftAwait 1.75s ease-in-out infinite;
+  }
+  .draftPending i:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .draftPending i:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+  .draftPending i:nth-child(4) {
+    animation-delay: 0.45s;
+  }
+  .generatedDraft[data-writing="true"]
+    .draftPage
+    :is(p:last-child, tr:last-child td:last-child)::after {
+    animation: draftAwait 1s ease-in-out infinite;
+  }
+  .generatedDraft .generatedPage::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--format) 50%,
+      transparent 100%
+    );
+    animation: draftScan 2.4s ease-in-out infinite;
+  }
+}
+@keyframes draftScan {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes draftAwait {
+  50% {
+    opacity: 0.42;
+  }
+}
+@keyframes draftWrite {
+  from {
+    opacity: 0.45;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .generatedSummary p {
   margin: 8px 0 0;

@@ -672,6 +672,33 @@
   width: 100%;
   border: 1px solid #888;
 }
+.slideChart {
+  display: grid;
+  grid-auto-rows: 1fr;
+  height: 100%;
+  color: #173650;
+  font-variant-numeric: tabular-nums;
+}
+.slideChartRow {
+  display: grid;
+  grid-template-columns: 26% 1fr 16%;
+  gap: 2%;
+  align-items: center;
+  text-align: right;
+}
+.slideChartRow strong {
+  text-align: left;
+}
+.slideChartTrack {
+  background: #ebf4f4;
+  position: relative;
+  height: min(60%, 2.4em);
+}
+.slideChartTrack span {
+  position: absolute;
+  height: 100%;
+  background: #106a65;
+}
 .slideDetail textarea {
   min-height: 60px;
 }

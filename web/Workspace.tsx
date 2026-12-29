@@ -50,7 +50,7 @@ import {
 } from "./api";
 import { Drop, Icon, Brand, Busy, Issue, type Option } from "./ui";
 import { ChatView } from "./ChatView";
-import { outputFile } from "./GeneratedFile";
+import { outputFile, outputFiles } from "./GeneratedFile";
 const Dialogs = lazy(() =>
   import("./Dialogs").then((m) => ({ default: m.Dialogs })),
 );
@@ -676,7 +676,9 @@ export function Workspace({
       meta.proposal &&
       !meta.proposalState &&
       active === target.id &&
-      chat?.messages.some((m) => outputFile(m)?.id === target.id) &&
+      chat?.messages.some((m) =>
+        outputFiles(m).some((f) => f.id === target.id),
+      ) &&
       doc?.rev === target.rev &&
       !doc?.proposal &&
       window.dispatchEvent(

@@ -1,5 +1,12 @@
 # Chatbob · Arbeitsstand
 
+## 0.3.0
+
+- **Chat und Arbeitsschritte (§ 06).** Der Verlauf erfasst Wechsel zwischen Suche, Abruf, Auswertung, Antwort, Code, Bearbeitung, Aufbau, Prüfung und Speichern. Die Anzeige nennt Zeiten, Formate und geprüfte Hostnamen. Sie enthält keine Modellgedanken.
+- **Recherche und Dateien (§§ 08 und 12).** Ein Auftrag kann mehrere Formate aus derselben Antwort erstellen. Die Entwurfskarte zeigt fertige Zeilen und die erste Datei öffnet sich nach dem Speichern. Vergleichsdiagramme in Excel und PowerPoint sind bearbeitbar. [Umfang und Grenzen](docs/DOCUMENT-CHECKS.md#dateien-im-chat).
+- **Tests.** Acht Browserfälle für die Websuche, zehn für Office, isolierte Tests mit nachgestellten Suchtreffern sowie eine einzelne Anfrage an AI Router mit drei fiktiven Preisen. Beide realen Ausgaben enthielten ein natives Diagramm und wurden mit LibreOffice gerendert.
+- **Offen.** Der Entwurf im Chat zeigt einen Ausschnitt. Eine während der Erstellung fortlaufend bearbeitbare Arbeitskopie im rechten Editor und ein vollständiger Praxistest mit öffentlicher Preissuche stehen noch aus.
+
 ## 0.2.5
 
 - Die Zellmarkierung lässt die Hintergrundfarbe der Tabelle intakt. Auch im Dunkelmodus bleiben Titel und Zellinhalte beim Auswählen lesbar.

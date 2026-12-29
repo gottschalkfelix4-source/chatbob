@@ -47,15 +47,28 @@
   flex-shrink: 0;
   max-width: calc(100% - 40px);
 }
+.answerActivityExt {
+  flex: none;
+  border-radius: 5px;
+  padding: 1px 5px;
+  background: var(--soft);
+  color: var(--icon);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.5;
+  letter-spacing: 0.045em;
+}
 .answerProgress button.answerHistoryToggle {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-start;
   align-items: center;
   gap: 5px;
   border: 0;
   border-radius: 9px;
   min-width: 30px;
-  min-height: 28px;
+  min-height: 32px;
   margin-left: -5px;
   padding: 2px 5px;
   background: transparent;
@@ -64,6 +77,7 @@
   font-size: 13px;
 }
 .answerProgress .answerActivity + button.answerHistoryToggle {
+  flex: none;
   justify-content: center;
   margin-left: 2px;
 }
@@ -75,38 +89,86 @@
   width: 15px;
   height: 15px;
 }
-.answerHistoryToggle[aria-expanded="true"] svg {
+.answerHistoryToggle[aria-expanded="true"] .answerHistoryChevron {
   transform: rotate(180deg);
 }
+.answerTotal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.answerTotal::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  background: currentColor;
+  border-radius: 50%;
+  opacity: 0.6;
+}
 .answerTimeline {
-  margin: 6px 0 10px 10px;
-  padding: 0 0 0 17px;
-  border-left: 1px solid var(--edge);
+  margin: 3px 0 10px;
+  padding: 0;
   list-style: none;
+  width: min(100%, 32rem);
   font-size: 13px;
   color: var(--muted);
 }
 .answerTimeline li {
   position: relative;
-  display: flex;
-  gap: 6px 14px;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  padding: 5px 0;
+  display: grid;
+  grid-template-columns: 21px minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 9px;
+  padding-block: 6px;
+  line-height: 20px;
 }
-.answerTimeline li::before {
+.answerTimeline li:not(:last-child)::after {
   content: "";
   position: absolute;
-  top: 12px;
-  left: -20.5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
+  inset-block: 26px -6px;
+  inset-inline-start: 10px;
+  width: 1px;
+  background: var(--edge);
+}
+.answerTimeline .answerActivityIcon {
+  justify-self: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--icon);
+}
+.answerTimeline li:not([aria-current]) .answerActivityIcon,
+.answerTimeline li:not([aria-current]) .answerActivityIcon * {
+  animation: none;
+}
+.answerTimeline li[aria-current] {
+  color: var(--ink);
+  font-weight: 550;
+}
+.answerTimeline li[aria-current] .answerActivityIcon {
+  color: var(--accent);
+}
+.answerStepText {
+  display: flex;
+  align-items: center;
+  gap: 2px 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.answerStepText .answerActivityHost {
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 12px;
 }
 .answerTimeline small {
-  flex: none;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+  font-weight: 450;
 }
 .reply.awaitingText > .prose {
   display: none;
@@ -114,6 +176,9 @@
 
 /* These animations never delay, synthesize or queue a single stream token. */
 @media (prefers-reduced-motion: no-preference) {
+  .activitySave {
+    animation: answerSave 1.45s ease-in-out infinite;
+  }
   .activityBracketLeft,
   .activityBracketRight {
     animation: answerBracket 1.4s ease-in-out infinite;
@@ -131,11 +196,11 @@
   .activityLayer:nth-child(3) {
     animation-delay: 0.36s;
   }
-  .answerHistoryToggle svg {
+  .answerHistoryChevron {
     transition: transform 170ms ease-out;
   }
   .answerActivityIcon,
-  .answerTimeline,
+  .answerTimeline li,
   .reply.startingAnswer > .prose {
     animation: answerAppear 165ms ease-out both;
   }
@@ -271,5 +336,28 @@
   50% {
     opacity: 0.32;
     transform: translateY(-1px);
+  }
+}
+@keyframes answerSave {
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+  }
+  40% {
+    transform: translateY(2.4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .answerProgress button.answerHistoryToggle {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .answerTimeline li:not(:last-child)::after {
+    background: CanvasText;
+  }
+  .answerTimeline li[aria-current] {
+    text-decoration: underline;
   }
 }

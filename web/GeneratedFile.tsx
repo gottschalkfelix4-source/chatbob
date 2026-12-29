@@ -6,15 +6,11 @@ import { useHub } from "./state";
 import { AnswerActivity } from "./AnswerActivity";
 import "./generatedFile.css";
 
+const formats = ["docx", "xlsx", "pptx", "pdf"];
 type OutputFile = Ref & { ext: string; actions: string[] };
-
-export function outputFile(
-  m: Pick<Msg, "role" | "state" | "meta">,
-): OutputFile | undefined {
-  const f = m.meta.generated;
+type OutputMessage = Pick<Msg, "role" | "state" | "meta">;
+function checkedFile(f: Obj): OutputFile | undefined {
   if (
-    m.role !== "assistant" ||
-    m.state !== "done" ||
     !f ||
     f.blocked ||
     f.kind !== "file" ||
@@ -28,8 +24,25 @@ export function outputFile(
   )
     return;
   const ext = f.name.split(".").at(-1)?.toLowerCase();
-  if (!["docx", "xlsx", "pptx", "pdf"].includes(ext)) return;
+  if (!ext || !formats.includes(ext)) return;
   return { id: f.id, rev: f.rev, name: f.name, ext, actions: f.actions };
+}
+
+// An explicit list is authoritative, even if a stale legacy reference
+// remains in the same message. A blocked item keeps its place in the list.
+function outputSlots(m: OutputMessage): (OutputFile | undefined)[] {
+  if (m.role !== "assistant" || m.state !== "done") return [];
+  const { outputs, generated } = m.meta;
+  if (outputs === undefined) return [checkedFile(generated)];
+  return Array.isArray(outputs) ? outputs.map(checkedFile) : [];
+}
+
+export function outputFiles(m: OutputMessage): OutputFile[] {
+  return outputSlots(m).filter((file): file is OutputFile => !!file);
+}
+
+export function outputFile(m: OutputMessage) {
+  return outputFiles(m)[0];
 }
 
 function unavailable() {
@@ -38,6 +51,126 @@ function unavailable() {
       <FileLock2 aria-hidden="true" />
       {t("Datei nicht verfügbar", "File unavailable")}
     </small>
+  );
+}
+
+function draftText(value: unknown) {
+  return typeof value === "string" ? value.trim().slice(0, 240) : "";
+}
+
+// Drafts contain only a bounded server-provided sample. No permanent
+// document exists yet, so show literal text and never issue a file request.
+export function DraftPreview({ m }: { m: OutputMessage }) {
+  const {
+    generate,
+    formats: requested,
+    currentExt,
+    draftPreview: preview,
+    phase,
+  } = m.meta;
+  if (
+    m.role !== "assistant" ||
+    !["waiting", "running"].includes(m.state) ||
+    !formats.includes(generate)
+  )
+    return null;
+  const targets = [
+    ...new Set<string>(
+      [generate, ...(Array.isArray(requested) ? requested : [])].filter((x) =>
+        formats.includes(x),
+      ),
+    ),
+  ];
+  const ext = targets.includes(currentExt) ? currentExt : generate;
+  const title = draftText(preview?.title);
+  const rows: string[][] = Array.isArray(preview?.rows)
+    ? preview.rows
+        .slice(0, 32)
+        .filter(Array.isArray)
+        .map((row: unknown[]) => row.slice(0, 4).map(draftText))
+        .filter((row: string[]) => row.some(Boolean))
+    : [];
+  const lines: string[] = Array.isArray(preview?.lines)
+    ? preview.lines
+        .slice(0, 32)
+        .map(draftText)
+        .filter((line: string) => line && line !== title)
+    : [];
+  const table = rows.length > 0 && (ext === "xlsx" || lines.length === 0);
+  const visibleRows = table ? [rows[0], ...rows.slice(1).slice(-4)] : [];
+  const columns = Math.max(1, ...visibleRows.map((row) => row.length));
+  const content = table || lines.length > 0;
+  const visibleLines = lines.slice(ext === "pptx" ? -3 : -4);
+  const editing = !["build", "save", "preview"].includes(phase);
+  const label = t("Entwurf", "Draft");
+  return (
+    <section
+      className="generatedFile generatedDraft"
+      data-format={ext}
+      data-writing={editing}
+      data-content={content}
+      aria-label={t("Live-Vorschau", "Live preview")}
+      aria-busy="true"
+    >
+      <div className="generatedPage">
+        <div className="draftPage" key={ext} dir="auto" aria-live="off">
+          {title && <strong className="draftTitle">{title}</strong>}
+          {table ? (
+            <table>
+              <tbody>
+                {visibleRows.map((row, i) => (
+                  <tr key={i ? rows.length - visibleRows.length + i : 0}>
+                    {Array.from({ length: columns }, (_, j) =>
+                      i === 0 ? (
+                        <th scope="col" key={j}>
+                          {row[j]}
+                        </th>
+                      ) : (
+                        <td key={j}>{row[j]}</td>
+                      ),
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            visibleLines.map((line, i) => (
+              <p key={lines.length - visibleLines.length + i}>{line}</p>
+            ))
+          )}
+          {!content && (
+            <div className="draftPending" aria-hidden="true">
+              {!title && <i />}
+              <i />
+              <i />
+              <i />
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="generatedFooter">
+        <div className="generatedTitle">
+          <KindIcon ext={ext} />
+          <div>
+            <strong>{label}</strong>
+            {targets.length === 1 ? (
+              <small>{ext.toUpperCase()}</small>
+            ) : (
+              <div className="draftFormats">
+                {targets.map((target) => (
+                  <span
+                    key={target}
+                    aria-current={target === ext ? "step" : undefined}
+                  >
+                    {target.toUpperCase()}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -211,9 +344,50 @@ function Card({ file }: { file: OutputFile }) {
 
 export default function GeneratedFile({ m }: { m: Msg }) {
   const h = useHub();
-  const file = outputFile(m);
+  const slots = outputSlots(m);
+  const missing = m.meta.chartRequested
+    ? slots.flatMap((f, i) => {
+        const ref = m.meta.outputs?.[i] ?? m.meta.generated;
+        return f && ref?.outline?.charts === 0 ? [f.ext.toUpperCase()] : [];
+      })
+    : [];
+  const notice = missing.length ? (
+    <p>
+      {missing.join(", ")} ·{" "}
+      {t(
+        "Kein passendes Diagramm. Verwende eine kurze Tabelle mit eindeutigen Namen und einer vollständigen Zahlenspalte in derselben Einheit.",
+        "No suitable chart. Use a short table with unique names and a complete numeric column in a single unit.",
+      )}
+    </p>
+  ) : null;
+  const cards = slots.map((f, i) =>
+    f ? (
+      <Card key={h.user.id + ":" + f.id + ":" + f.rev + ":" + i} file={f} />
+    ) : (
+      <div className="generatedBlocked" key={"blocked-" + i}>
+        {unavailable()}
+      </div>
+    ),
+  );
+  if (slots.length > 1) {
+    const n = slots.filter(Boolean).length;
+    return (
+      <>
+        {n > 0 && (
+          <div className="generatedSummary">
+            {n === 1
+              ? t("Eine Datei ist fertig.", "One file is ready.")
+              : t(`${n} Dateien sind fertig.`, `${n} files are ready.`)}
+            {notice}
+          </div>
+        )}
+        <div className="generatedFiles">{cards}</div>
+      </>
+    );
+  }
+  const file = slots[0];
   if (!file) return unavailable();
-  const detail = m.meta.generated.outline || {};
+  const detail = (m.meta.outputs?.[0] ?? m.meta.generated).outline || {};
   const title = file.name.replace(/\.[^.]+$/, "");
   const labels = Array.isArray(detail.headers)
     ? detail.headers.filter((s: unknown) => typeof s === "string")
@@ -245,8 +419,9 @@ export default function GeneratedFile({ m }: { m: Msg }) {
             {detail.columns > labels.length ? " …" : ""}
           </p>
         )}
+        {notice}
       </div>
-      <Card key={h.user.id + ":" + file.id + ":" + file.rev} file={file} />
+      {cards}
     </>
   );
 }

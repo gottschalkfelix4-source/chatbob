@@ -69,7 +69,7 @@ import {
   useData,
 } from "./api";
 import { FileTag, Answer } from "./Answer";
-import { outputFile } from "./GeneratedFile";
+import { outputFiles } from "./GeneratedFile";
 import { AnswerActivity } from "./AnswerActivity";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
@@ -314,11 +314,10 @@ export function ChatView() {
       text.trim(),
     ) &&
     path.some((m) => {
-      const file = outputFile(m);
+      const file = outputFiles(m).find((f) => f.id === opened.id);
       return (
         file &&
         m.owner === h.user.id &&
-        file.id === opened.id &&
         file.rev <= opened.rev &&
         file.actions.includes("edit") &&
         file.actions.includes("use") &&
