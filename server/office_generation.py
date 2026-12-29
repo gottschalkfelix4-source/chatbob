@@ -1,0 +1,649 @@
+"""Turn answer text into native, editable files. No model-supplied code, URLs or templates run."""
+
+from __future__ import annotations
+
+import csv
+import math
+import re
+import textwrap
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from html import escape
+from io import BytesIO
+
+from fastapi import HTTPException
+
+from .db import check
+
+INK = "173650"
+TEAL = "106A65"
+MUTED = "4D667B"
+SOFT = "EBF4F4"
+DEFAULT = {"docx": "Dokument", "xlsx": "Arbeitsmappe", "pdf": "Bericht", "pptx": "Präsentation"}
+UNSAFE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff\ufffe\uffff\ufeff]"
+)
+MARKUP = re.compile(r"\*\*([^*\n]{1,500})\*\*|__([^_\n]{1,500})__|" + "\\x60([^\\x60\\n]{1,500})\\x60")
+BIG = "Dokument zu groß. Bitte in kürzere Abschnitte aufteilen."
+
+
+def instruction(ext: str) -> str:
+    check(ext in DEFAULT, "Dokumentformat nicht unterstützt", 422)
+    purpose = {
+        "docx": "Nutze ## und ### für Abschnitte, kurze Absätze, Listen und bei Bedarf Markdown-Tabellen.",
+        "pdf": "Gliedere mit ## und ###, kurzen Absätzen, Listen und schmalen Markdown-Tabellen.",
+        "xlsx": "Gib je Blatt eine ## Überschrift und eine Markdown-Tabelle mit eindeutigen Spaltennamen aus. Pro Zeile ein Datensatz. Zahlen als 1234,56, Daten als JJJJ-MM-TT, Prozent mit %, Geld mit Währung. Kennungen mit führenden Nullen beibehalten. Keine Formeln.",
+        "pptx": "Trenne Folien mit einer eigenen Zeile ---. Jede Folie beginnt mit ## und kurzem Titel. Dann 3 bis 5 konkrete Stichpunkte oder eine kleine Markdown-Tabelle. Die erste Zeile # ist der Titel der Präsentation.",
+    }
+    return (
+        "Schreibe in der Sprache der Anfrage direkt den fertigen Dokumentinhalt in Markdown, beginnend mit # Titel. "
+        + purpose[ext]
+        + " Kein Vorwort, kein äußerer Codeblock, keine Downloadlinks oder Dateibefehle."
+    )
+
+
+@dataclass
+class Block:
+    kind: str
+    text: str = ""
+    rows: list[list[str]] | None = None
+
+
+def _plain(text):
+    return MARKUP.sub(lambda m: next(v for v in m.groups() if v is not None), text)
+
+
+def _cells(line):
+    s = line.strip().removeprefix("|")
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return [_plain(item.strip().replace("\\|", "|")) for item in re.split(r"(?<!\\)\|", s)]
+
+
+def _table(lines, index, ext):
+    if index + 1 >= len(lines):
+        return None
+    line, after = lines[index : index + 2]
+    if "|" in line and "|" in after:
+        first, second = _cells(line), _cells(after)
+        divider = all(re.fullmatch(r":?-+:?", s) for s in second)
+        if not divider and not (line.strip().startswith("|") and after.strip().startswith("|")):
+            return None
+        rows = [first]
+        index += 2 if divider else 1
+        while index < len(lines) and "|" in lines[index]:
+            rows.append(_cells(lines[index]))
+            index += 1
+    elif ext == "xlsx" and any(d in line and d in after for d in ("\t", ";", ",")):
+        delim = next(d for d in ("\t", ";", ",") if d in line and d in after)
+        rows = []
+        while index < len(lines) and delim in lines[index]:
+            row = next(csv.reader([lines[index]], delimiter=delim, skipinitialspace=True))
+            if rows and len(row) != len(rows[0]):
+                break
+            rows.append([s.strip() for s in row])
+            index += 1
+        if len(rows) < 2:
+            return None
+    else:
+        return None
+    cols = max(map(len, rows))
+    check(
+        0 < cols <= 64 and cols * len(rows) <= 20000 and all(len(v) <= 6000 for r in rows for v in r),
+        BIG,
+        413,
+    )
+    for row in rows:
+        row.extend([""] * (cols - len(row)))
+    return Block("table", rows=rows), index
+
+
+def _parse(ext, text):
+    check(isinstance(text, str) and text.strip(), "Die Antwort enthält keinen Dokumentinhalt.", 422)
+    check(len(text) <= 130000, BIG, 413)
+    lines = unicodedata.normalize("NFC", UNSAFE.sub("", text)).strip().splitlines()
+    check(len(lines) <= 3500 and all(len(s) <= 16000 for s in lines), BIG, 413)
+    if (
+        len(lines) > 1
+        and re.fullmatch(r"(?:\x60{3}|~~~)(?:markdown|md|text|csv|tsv)?", lines[0].strip(), re.IGNORECASE)
+        and lines[-1].strip() in ("\x60" * 3, "~~~")
+    ):
+        lines = lines[1:-1]
+    blocks = []
+    i = 0
+    fence = None
+    while i < len(lines):
+        raw = lines[i]
+        s = raw.strip()
+        i += 1
+        if s.startswith(("\x60" * 3, "~~~")) and (fence is None or s.startswith(fence)):
+            fence = s[:3] if fence is None else None
+            continue
+        if fence:
+            blocks.append(Block("code", raw.expandtabs(4)))
+            continue
+        if not s:
+            continue
+        if m := re.match(r"^(#{1,6})\s+(.+)$", s):
+            blocks.append(Block("heading" if len(m[1]) <= 2 else "sub", _plain(m[2].strip())))
+        elif re.fullmatch(r"[-=*_]{3,}", s):
+            blocks.append(Block("break"))
+        elif ext == "xlsx" and re.match(r"^[^|\t;:]{1,70}:\s+", s):
+            blocks.append(Block("body", re.sub(r"^[-*+•]\s+", "", s)))
+        elif t := _table(lines, i - 1, ext):
+            table, i = t
+            blocks.append(table)
+        elif m := re.match(r"^[-*+•]\s+(.+)", s):
+            blocks.append(Block("bullet", m[1]))
+        elif m := re.match(r"^(\d{1,4}[.)])\s+(.+)", s):
+            blocks.append(Block("number", s))
+        elif s.startswith("> "):
+            blocks.append(Block("quote", s[2:]))
+        else:
+            blocks.append(Block("body", s))
+    check(any(b.kind != "break" and (b.text.strip() or b.rows) for b in blocks), "Leeres Dokument", 422)
+    title = DEFAULT[ext]
+    if blocks[0].kind == "heading" and len(blocks[0].text) <= 180:
+        title = blocks.pop(0).text
+    cells = sum(len(b.rows) * len(b.rows[0]) for b in blocks if b.rows)
+    check(cells <= (20000 if ext == "xlsx" else 6000) and len(blocks) <= 3000, BIG, 413)
+    return title, blocks
+
+
+def _filename(title, ext):
+    stem = re.sub(r"[^\w -]+", " ", unicodedata.normalize("NFKC", title))
+    stem = " ".join(stem.split())[:82].strip(" -_")
+    if not stem or re.fullmatch(r"(?i)CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", stem):
+        stem = DEFAULT[ext]
+    return stem + "." + ext
+
+
+def _panels(rows, limit):
+    """Repeat the first column on each horizontal continuation."""
+    if len(rows[0]) <= limit:
+        yield rows
+    else:
+        for i in range(1, len(rows[0]), limit - 1):
+            yield [[r[0], *r[i : i + limit - 1]] for r in rows]
+
+
+def _word(title, blocks):
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    from .office import binary
+
+    doc = Document()
+    doc.core_properties.author = "Chatbob"
+    doc.core_properties.title = title
+    sec = doc.sections[0]
+    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+    sec.left_margin = sec.right_margin = Cm(2.1)
+    sec.top_margin = sec.bottom_margin = Cm(2.0)
+    for key, size, color in [
+        ("Normal", 11, INK),
+        ("Title", 29, INK),
+        ("Heading 1", 18, TEAL),
+        ("Heading 2", 14, INK),
+    ]:
+        style = doc.styles[key]
+        style.font.name = "Calibri"
+        style.font.color.rgb = RGBColor.from_string(color)
+        style.font.size = Pt(size)
+        style.font.bold = key != "Normal"
+        style.paragraph_format.space_after = Pt(7)
+        if key == "Normal":
+            style.paragraph_format.line_spacing = 1.15
+    doc.add_heading(title, 0)
+
+    def rich(p, text):
+        at = 0
+        for match in MARKUP.finditer(text):
+            if match.start() > at:
+                p.add_run(text[at : match.start()])
+            run = p.add_run(match[1] or match[2] or match[3])
+            if match[3]:
+                run.font.name = "Consolas"
+            else:
+                run.bold = True
+            at = match.end()
+        if at < len(text):
+            p.add_run(text[at:])
+
+    for b in blocks:
+        if b.kind in ("heading", "sub"):
+            doc.add_heading(b.text, 1 if b.kind == "heading" else 2)
+        elif b.rows:
+            for rows in _panels(b.rows, 7):
+                check(len(rows) * len(rows[0]) <= 5000, BIG, 413)
+                table = doc.add_table(rows=len(rows), cols=len(rows[0]))
+                table.style = "Table Grid"
+                table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+                for i, (row, values) in enumerate(zip(table.rows, rows, strict=True)):
+                    for cell, text in zip(row.cells, values, strict=True):
+                        sh = OxmlElement("w:shd")
+                        sh.set(qn("w:fill"), TEAL if not i else SOFT if i % 2 == 0 else "FFFFFF")
+                        cell._tc.get_or_add_tcPr().append(sh)
+                        p = cell.paragraphs[0]
+                        p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(4)
+                        run = p.add_run(text)
+                        run.font.size = Pt(10)
+                        run.bold = not i
+                        if not i:
+                            run.font.color.rgb = RGBColor.from_string("FFFFFF")
+                doc.add_paragraph().paragraph_format.space_after = Pt(0)
+        elif b.kind == "break":
+            continue
+        elif b.kind == "code":
+            p = doc.add_paragraph()
+            run = p.add_run(b.text)
+            run.font.name = "Consolas"
+            run.font.size = Pt(10)
+            p.paragraph_format.space_after = Pt(1)
+        else:
+            style = {"bullet": "List Bullet", "number": "List Number", "quote": "Quote"}.get(
+                b.kind, "Normal"
+            )
+            rich(
+                doc.add_paragraph(style=style),
+                re.sub(r"^\d+[.)]\s+", "", b.text) if b.kind == "number" else b.text,
+            )
+    return binary(doc)
+
+
+def _typed(value, header):
+    """Convert unambiguous scalar forms only. Never let a model generate a formula."""
+    if not value:
+        return None, None
+    if len(value) > 64 or re.search(
+        r"(?i)\b(id|plz|postleitzahl|zip|telefon|phone|isbn|iban|sku|artikelnummer|code|nr)\b", header
+    ):
+        return value, None
+    if value.lower() in ("true", "false", "wahr", "falsch"):
+        return value.lower() in ("true", "wahr"), None
+    for fmt, pattern in (("%Y-%m-%d", r"\d{4}-\d\d-\d\d"), ("%d.%m.%Y", r"\d{1,2}\.\d{1,2}\.\d{4}")):
+        if re.fullmatch(pattern, value):
+            try:
+                date = datetime.strptime(value, fmt)
+                return (date, "dd.mm.yyyy") if date.year >= 1900 else (value, None)
+            except ValueError:
+                return value, None
+    m = re.fullmatch(
+        r"(?i)(€|EUR|CHF|USD|GBP|\$|£)?\s*([+-]?[0-9][0-9.,\u00a0\u202f ]*)\s*(%|€|EUR|CHF|USD|GBP|\$|£)?",
+        value,
+    )
+    if not m or (m[1] and m[3]):
+        return value, None
+    num = m[2].strip()
+    if re.match(r"[+-]?0\d", num) or sum(ch.isdigit() for ch in num) > 15:
+        return value, None
+    if re.fullmatch(r"[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?", num):
+        num = "".join(num.split())
+    if re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})+,\d+", num):
+        num = num.replace(".", "")
+    elif re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+\.\d+", num):
+        num = num.replace(",", "")
+    if not re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", num):
+        return value, None
+    num = num.replace(",", ".")
+    number = float(num) if "." in num else int(num)
+    unit = (m[1] or m[3] or "").upper()
+    if unit == "%":
+        return number / 100, "0.00%"
+    if unit:
+        return number, '#,##0.00 "' + unit + '"'
+    return number, "#,##0.00####" if "." in num else "#,##0"
+
+
+def _excel(title, blocks):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from .office import binary
+
+    book = Workbook()
+    book.remove(book.active)
+    book.properties.title = title
+    book.properties.creator = "Chatbob"
+
+    def page(name, rows, typed=True):
+        check(len(book.worksheets) < 60, BIG, 413)
+        base = re.sub(r"[\\/*?:\[\]']", " ", name).strip()[:29] or "Daten"
+        names = {s.casefold() for s in book.sheetnames}
+        sheet = base
+        n = 2
+        while sheet.casefold() in names:
+            sheet = base[:26] + " " + str(n)
+            n += 1
+        ws = book.create_sheet(sheet)
+        ws.sheet_view.showGridLines = False
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.tabColor = TEAL
+        ws.freeze_panes = "A2"
+        ws.print_title_rows = "1:1"
+        widths = [min(51, max(14, max(len(r[col]) for r in rows) + 4)) for col in range(len(rows[0]))]
+        for x, width in enumerate(widths, 1):
+            ws.column_dimensions[get_column_letter(x)].width = width
+        fonts = [
+            Font(name="Calibri", size=11, color=color, bold=bold)
+            for color, bold in (("FFFFFF", True), (INK, False))
+        ]
+        fills = [PatternFill("solid", fgColor=v) for v in (TEAL, SOFT, "FFFFFF")]
+        align = Alignment(vertical="center", wrap_text=True)
+        for y, row in enumerate(rows, 1):
+            lines = 1
+            for x, text in enumerate(row, 1):
+                cell = ws.cell(y, x)
+                val, fmt = _typed(text, rows[0][x - 1]) if typed and y > 1 else (text, None)
+                if isinstance(val, str):
+                    check(len(val) <= 32767, BIG, 413)
+                    cell.value = val
+                    cell.data_type = "s"
+                    if val.lstrip().startswith(("=", "+", "-", "@")):
+                        cell.quotePrefix = True
+                    lines = max(lines, math.ceil(len(val) / (widths[x - 1] - 3)))
+                else:
+                    cell.value = val
+                if fmt:
+                    cell.number_format = fmt
+                cell.font = fonts[int(y != 1)]
+                cell.fill = fills[0 if y == 1 else 1 + y % 2]
+                cell.alignment = align
+            ws.row_dimensions[y].height = min(390, max(28 if y == 1 else 21, lines * 16 + 6))
+        if len(rows) > 1:
+            ws.auto_filter.ref = ws.dimensions
+
+    section = title
+    notes = []
+    pairs = []
+    for b in blocks:
+        if b.kind in ("heading", "sub"):
+            section = b.text
+        elif b.rows:
+            page(section, b.rows)
+        elif b.kind != "break":
+            text = b.text if b.kind == "code" else _plain(b.text)
+            if b.kind != "code" and (match := re.fullmatch(r"([^:\t|]{1,70}):\s+(.+)", text)):
+                pairs.append([match[1].strip(), match[2].strip()])
+            else:
+                notes.append([section, text])
+    if pairs:
+        page("Kennzahlen" if book.worksheets else title, [["Merkmal", "Wert"], *pairs])
+    if notes or not book.worksheets:
+        page(
+            "Notizen" if book.worksheets else title,
+            [["Abschnitt", "Inhalt"], *(notes or [[title, ""]])],
+            False,
+        )
+    return binary(book)
+
+
+def _slides(title, blocks):
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.enum.text import MSO_ANCHOR
+    from pptx.util import Inches, Pt
+
+    from .office import binary
+
+    deck = Presentation()
+    deck.slide_width = Inches(13 + 1 / 3)
+    deck.slide_height = Inches(7.5)
+    deck.core_properties.title = title
+    deck.core_properties.author = "Chatbob"
+
+    def write(shape, text, size, color, bold=False):
+        frame = shape.text_frame
+        frame.auto_size = None
+        frame.word_wrap = True
+        frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+        frame.margin_left = frame.margin_right = Pt(5)
+        frame.margin_top = frame.margin_bottom = Pt(1)
+        frame.clear()
+        p = frame.paragraphs[0]
+        p.space_after = p.space_before = Pt(0)
+        run = p.add_run()
+        run.text = text
+        run.font.name = "Calibri"
+        run.font.size = Pt(size)
+        run.font.bold = bold
+        run.font.color.rgb = RGBColor.from_string(color)
+
+    def box(slide, x, y, w, h):
+        return slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+
+    def start(heading):
+        check(len(deck.slides) < 150, BIG, 413)
+        slide = deck.slides.add_slide(deck.slide_layouts[5])
+        bg = slide.background.fill
+        bg.solid()
+        bg.fore_color.rgb = RGBColor.from_string("F8FAFC")
+        header = slide.shapes.title
+        header.left, header.top, header.width, header.height = (
+            Inches(0.65),
+            Inches(0.48),
+            Inches(12),
+            Inches(1.38),
+        )
+        write(header, heading, 33 if len(heading) < 55 else 26 if len(heading) < 102 else 19, INK, True)
+        tag = title if title != heading else ""
+        write(box(slide, 0.65, 6.85, 11.8, 0.4), f"{len(deck.slides):02d}   {tag}", 12, TEAL, True)
+        return slide
+
+    slide = None
+    heading = title
+    y = 2
+    pending = False
+    for b in blocks:
+        if b.kind in ("heading", "break"):
+            if pending:
+                start(heading)
+            slide = None
+            pending = False
+            if b.kind == "heading":
+                if len(b.text) <= 180:
+                    heading = b.text
+                    pending = True
+                    continue
+                b = Block("sub", b.text)
+            else:
+                heading = title
+                continue
+        pending = False
+        if b.rows:
+            for rows in _panels(b.rows, 6):
+                cols = len(rows[0])
+                maxchars = max(12, math.floor(95 / cols))
+                wrapped = []
+                for row in rows:
+                    cells = [textwrap.wrap(value, maxchars) or [""] for value in row]
+                    size = max(map(len, cells))
+                    for pos in range(0, size, 7):
+                        wrapped.append(["\n".join(lines[pos : pos + 7]) for lines in cells])
+                first = wrapped[0]
+                data = wrapped[1:] or [None]
+                while data:
+                    group = [first]
+                    heights = [max(text.count("\n") + 1 for text in first) * 0.27 + 0.18]
+                    while data:
+                        row = data[0]
+                        if row is None:
+                            data.pop(0)
+                            break
+                        h = max(text.count("\n") + 1 for text in row) * 0.27 + 0.18
+                        if sum(heights) + h > 4.65:
+                            break
+                        heights.append(h)
+                        group.append(data.pop(0))
+                    slide = start(heading)
+                    table = slide.shapes.add_table(
+                        len(group), cols, Inches(0.7), Inches(2), Inches(11.9), Inches(sum(heights))
+                    ).table
+                    for i, row in enumerate(group):
+                        table.rows[i].height = Inches(heights[i])
+                        for j, value in enumerate(row):
+                            cell = table.cell(i, j)
+                            cell.fill.solid()
+                            cell.fill.fore_color.rgb = RGBColor.from_string(
+                                TEAL if not i else SOFT if i % 2 else "FFFFFF"
+                            )
+                            cell.margin_top = cell.margin_bottom = Pt(2)
+                            frame = cell.text_frame
+                            frame.word_wrap = True
+                            for k, line in enumerate(value.split("\n")):
+                                p = frame.paragraphs[0] if not k else frame.add_paragraph()
+                                run = p.add_run()
+                                run.text = line
+                                run.font.name = "Calibri"
+                                run.font.size = Pt(14)
+                                run.font.bold = not i
+                                run.font.color.rgb = RGBColor.from_string("FFFFFF" if not i else INK)
+            slide = None
+            continue
+        content = b.text if b.kind == "code" else _plain(b.text)
+        if b.kind == "bullet":
+            content = "•  " + content
+        lines = textwrap.wrap(content, 64) or [""]
+        for offset in range(0, len(lines), 7):
+            chunk = lines[offset : offset + 7]
+            height = 0.41 * len(chunk) + 0.19
+            if slide is None or y + height > 6.65:
+                slide = start(heading)
+                y = 2
+            emph = b.kind in ("sub", "quote")
+            write(
+                box(slide, 0.68, y, 11.95, height),
+                " ".join(chunk),
+                21 if emph else 20,
+                TEAL if emph else INK,
+                emph,
+            )
+            y += height + 0.11
+    if pending or not deck.slides:
+        start(heading)
+    return binary(deck)
+
+
+def _pdf(title, blocks):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus.doctemplate import LayoutError
+
+    output = BytesIO()
+    doc = SimpleDocTemplate(
+        output,
+        pagesize=A4,
+        leftMargin=40,
+        rightMargin=40,
+        topMargin=49,
+        bottomMargin=54,
+        title=_filename(title, "pdf")[:-4],
+        author="Chatbob",
+        pageCompression=1,
+    )
+
+    def color(value):
+        return colors.HexColor("#" + value)
+
+    def frame(c, d):
+        check(d.page <= 350, BIG, 413)
+        c.saveState()
+        c.setStrokeColor(color(TEAL))
+        c.setLineWidth(2)
+        c.line(46, A4[1] - 38, A4[0] - 46, A4[1] - 38)
+        c.setFillColor(color(MUTED))
+        c.setFont("Helvetica", 9)
+        c.drawString(46, 29, title[:64])
+        c.drawRightString(A4[0] - 46, 29, str(d.page))
+        c.restoreState()
+
+    def style(name, size, ink=INK, bold=False, **kw):
+        return ParagraphStyle(
+            name,
+            fontName="Helvetica-Bold" if bold else "Helvetica",
+            fontSize=size,
+            textColor=color(ink),
+            leading=size * 1.35,
+            splitLongWords=True,
+            **kw,
+        )
+
+    normal = style("Body", 11, spaceAfter=7)
+    heading = style("Heading", 17, TEAL, True, spaceBefore=10, spaceAfter=6, keepWithNext=True)
+    sub = style("Sub", 13, INK, True, spaceBefore=8, spaceAfter=5, keepWithNext=True)
+    quote = style("Quote", 11, TEAL, leftIndent=18, spaceAfter=8)
+    bullet = style("List", 11, leftIndent=16, bulletIndent=1, spaceAfter=5)
+    code = ParagraphStyle(
+        "Code",
+        fontName="Courier",
+        fontSize=9,
+        leading=12,
+        leftIndent=8,
+        backColor=color(SOFT),
+        spaceAfter=1,
+    )
+    header = style("Column", 9, "FFFFFF", True)
+    cell = style("Cell", 9)
+    story = [Paragraph(escape(title), style("Title", 26, INK, True, spaceAfter=15))]
+    for b in blocks:
+        if b.rows:
+            for rows in _panels(b.rows, 6):
+                cols = len(rows[0])
+                widths = [max(5, min(38, max(len(row[i]) for row in rows))) ** 0.6 for i in range(cols)]
+                widths = [(doc.width - 12) * v / sum(widths) for v in widths]
+                values = [
+                    [Paragraph(escape(value), header if i == 0 else cell) for value in row]
+                    for i, row in enumerate(rows)
+                ]
+                table = Table(values, colWidths=widths, repeatRows=1, splitInRow=1, hAlign="LEFT")
+                table.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, 0), color(TEAL)),
+                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, color(SOFT)]),
+                            ("LINEBELOW", (0, -1), (-1, -1), 0.6, color(TEAL)),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("TOPPADDING", (0, 0), (-1, -1), 6),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                        ]
+                    )
+                )
+                story.extend([table, Spacer(1, 10)])
+        elif b.kind == "break":
+            story.append(Spacer(1, 9))
+        else:
+            body = escape(b.text)
+            if b.kind != "code":
+                body = MARKUP.sub(lambda m: "<b>" + (m[1] or m[2]) + "</b>" if not m[3] else m[3], body)
+            st = {"heading": heading, "sub": sub, "quote": quote, "bullet": bullet, "code": code}.get(
+                b.kind, normal
+            )
+            story.append(Paragraph(body, st, bulletText="•" if b.kind == "bullet" else None))
+    try:
+        doc.build(story, onFirstPage=frame, onLaterPages=frame)
+    except LayoutError:
+        raise HTTPException(413, BIG) from None
+    return output.getvalue()
+
+
+def build(ext: str, text: str) -> tuple[str, bytes]:
+    """Produce native bytes. The caller validates with the editor parser before storage."""
+    check(ext in DEFAULT, "Dokumentformat nicht unterstützt", 422)
+    try:
+        title, blocks = _parse(ext, text)
+        raw = {"docx": _word, "pdf": _pdf, "pptx": _slides, "xlsx": _excel}[ext](title, blocks)
+        return _filename(title, ext), raw
+    except HTTPException:
+        raise
+    except (ValueError, TypeError, OverflowError, csv.Error, RecursionError):
+        raise HTTPException(
+            422, "Dokument konnte nicht erstellt werden. Inhalt und Tabellen prüfen."
+        ) from None

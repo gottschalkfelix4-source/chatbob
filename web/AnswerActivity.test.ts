@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect, vi } from "vitest";
-import { activityOf, AnswerProgress } from "./AnswerActivity";
+import { activityOf, AnswerProgress, codeFenceOpen } from "./AnswerActivity";
 
 vi.mock("./api", () => ({ t: (de: string) => de }));
 
@@ -13,7 +13,12 @@ it.each([
   ["search", "Durchsuche das Web"],
   ["fetch", "Lade Webseite"],
   ["analyze", "Werte Quellen aus"],
-  ["writing", "Formuliere die Antwort"],
+  ["writing", "Schreibt"],
+  ["compose", "Verfasst Inhalt"],
+  ["build", "Baut Datei"],
+  ["preview", "Erstellt Vorschau"],
+  ["code", "Schreibt Code"],
+  ["edit", "Bearbeitet Datei"],
 ])(
   "shows the latest reported stage %s without provider content",
   (phase, label) => {
@@ -45,7 +50,7 @@ it("keeps activity labels independent of provider reasoning and arbitrary URLs",
     expect(view).not.toContain("answerActivityHost");
   }
   expect(status({})).toContain("Denke nach");
-  expect(status({ edit: true })).toContain("Erstelle Änderungsvorschlag");
+  expect(status({ edit: true })).toContain("Bearbeitet Datei");
   expect(
     status({ events: [{ phase: "thinking", text: "hidden", ms: 1 }] }, false),
   ).toBe("");
@@ -70,4 +75,26 @@ it("preserves historical research status and removes the live region before stre
   expect(history).not.toContain('role="status"');
   expect(history).not.toContain("answerActivityIcon");
   expect(status({}, false)).toEqual("");
+});
+
+it("lets the active generation stage supersede research and recognizes streamed code", () => {
+  const events = [{ phase: "fetch", host: "example.test" }];
+  for (const phase of [
+    "compose",
+    "build",
+    "preview",
+    "code",
+    "edit",
+    "writing",
+  ]) {
+    expect(activityOf({ phase, events })).toEqual({ phase });
+  }
+  expect(activityOf({ phase: "writing", events }, true)).toEqual({
+    phase: "code",
+  });
+  const ticks = String.fromCharCode(96).repeat(3);
+  expect(codeFenceOpen("Text\n" + ticks + "ts\nlet a = 1;")).toBe(true);
+  expect(codeFenceOpen(ticks + "js\nconst a=1;\n" + ticks)).toBe(false);
+  expect(codeFenceOpen("~~~~js\n~~~\n")).toBe(true);
+  expect(codeFenceOpen("Kein Block " + ticks + "js")).toBe(false);
 });

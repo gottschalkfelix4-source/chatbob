@@ -1,0 +1,182 @@
+.generatedFile {
+  --format: #2569c6;
+  width: min(100%, 496px);
+  border: 1px solid var(--edge);
+  border-radius: 20px;
+  overflow: hidden;
+  container-type: inline-size;
+  background: var(--bg);
+}
+.generatedFile[data-format="xlsx"] {
+  --format: #168354;
+}
+.generatedFile[data-format="pptx"] {
+  --format: #bd5222;
+}
+.generatedFile[data-format="pdf"] {
+  --format: #cd4046;
+}
+.generatedFile .generatedPage {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  width: 100%;
+  height: clamp(146px, 46cqw, 228px);
+  padding: 18px 22px 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-align: left;
+  background: color-mix(in srgb, var(--format) 6%, var(--soft));
+}
+.generatedPage img,
+.generatedExcerpt {
+  display: block;
+  min-height: 100%;
+  width: 85%;
+  max-width: 100%;
+  object-fit: cover;
+  object-position: top center;
+  background: white;
+  color: #182334;
+  border-radius: 4px 4px 0 0;
+  box-shadow: 0 2px 12px #0002;
+}
+.generatedFile[data-format="pptx"] .generatedPage img {
+  width: 100%;
+}
+.generatedPage .answerActivity {
+  position: absolute;
+  inset: 0;
+  justify-content: center;
+  background: var(--soft);
+}
+.generatedExcerpt {
+  padding: 14px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.generatedExcerpt p:first-child {
+  font-weight: 650;
+  font-size: 15px;
+  margin-bottom: 8px;
+}
+.generatedExcerpt table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin-top: 8px;
+}
+.generatedExcerpt td {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid #e3e7ed;
+  padding: 4px;
+}
+.generatedExcerpt tr:first-child {
+  background: #dff3ea;
+  font-weight: 600;
+}
+.generatedFooter,
+.generatedTitle,
+.generatedActions,
+.generatedActions button,
+.generatedUnavailable {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.generatedFooter {
+  padding: 13px 15px;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+}
+.generatedTitle > div {
+  min-width: 0;
+}
+.generatedTitle strong,
+.generatedTitle small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.generatedTitle strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.generatedTitle small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.generatedTitle .fileicon {
+  width: 34px;
+  height: 38px;
+  flex: none;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--format);
+  color: white;
+}
+.generatedActions {
+  gap: 6px;
+  flex: none;
+}
+.generatedActions button {
+  height: 36px;
+  border-radius: 22px;
+  padding: 0 10px;
+  font-size: 13px;
+  gap: 4px;
+  justify-content: center;
+}
+.generatedActions svg,
+.generatedUnavailable svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.generatedActions .generatedOpen {
+  color: var(--inverse);
+  background: var(--primary);
+  padding: 0 13px;
+}
+.generatedFile .generatedPage:focus-visible {
+  outline-offset: -3px;
+}
+@container (max-width:380px) {
+  .generatedFooter {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .generatedTitle,
+  .generatedActions {
+    width: 100%;
+  }
+  .generatedActions .generatedOpen {
+    flex: 1;
+  }
+  .generatedActions button {
+    height: 40px;
+  }
+  .generatedPage img,
+  .generatedExcerpt {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .generatedFile {
+    animation: answerAppear 0.2s ease-out;
+  }
+  .generatedPage img {
+    transition: transform 0.24s ease;
+  }
+  .generatedPage:hover img {
+    transform: translateY(-3px);
+  }
+}

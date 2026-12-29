@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import team
+from . import chat_files, team
 from .auth import User
 from .context import parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
@@ -105,6 +105,20 @@ def planning(c, p, body):
 
         ctx["search"] = prepare_search(c, p, ctx, body)
         need_consent = True
+    if (
+        not body.edit
+        and p.scope is None
+        and len(body.models) == 1
+        and team_selection is None
+        and (ext := chat_files.requested_file(body.text))
+    ):
+        from .office_generation import instruction
+
+        for right in ("office", "upload"):
+            p.need(right)
+            ctx["refs"].append({"feature": right})
+        ctx["generate"] = ext
+        ctx["messages"][0]["content"] += "\n" + instruction(ext)
     candidates = []
     for mid in body.models:
         m, co = get_model(c, p, mid, ctx["local"])
@@ -165,6 +179,7 @@ def planning(c, p, body):
         "context": ctx["context"],
         "turns": ctx["turns"],
         "search": ctx.get("search"),
+        "generate": ctx.get("generate"),
     }
     data = [p.session, body.model_dump(exclude={"approval"}), plan, ctx["messages"]]
     return ctx, outputs, plan, digest(encode(data))
@@ -227,12 +242,14 @@ def verify_job(c, jid):
     return person, model, conn
 
 
-def write_part(jid, text, events=None):
+def write_part(jid, text, events=None, phase=None):
     with db(True) as c:
         verify_job(c, jid)
         meta = decode(c.one("SELECT meta FROM messages WHERE id=?", jid)["meta"])
         if events:
             meta["events"] = events
+        if phase:
+            meta["phase"] = phase
         c.run(
             "UPDATE messages SET text=?,state='running',seq=seq+1,meta=? WHERE id=?",
             text,
@@ -242,7 +259,7 @@ def write_part(jid, text, events=None):
         c.run("UPDATE jobs SET state='running',updated=? WHERE id=?", now(), jid)
 
 
-def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=None):
+def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=None, output=None):
     with db(True) as c:
         row = c.one("SELECT * FROM jobs WHERE id=?", jid)
         if not row or row["state"] not in ACTIVE:
@@ -250,10 +267,26 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
         msg = c.one("SELECT * FROM messages WHERE id=?", jid)
         metadata = decode(msg["meta"])
         try:
-            verify_job(c, jid)
+            person, _, _ = verify_job(c, jid)
         except HTTPException:
             state, failure, text = "interrupted", "Zugriff oder Konfiguration geändert", msg["text"]
             extra = None
+        metadata.pop("phase", None)
+        if state == "done" and output:
+            # Keep the file and reply atomic even if cancellation or a quota change races us.
+            c.run("SAVEPOINT chat_output")
+            try:
+                metadata["generated"] = chat_files.attach(c, person, msg["chat"], *output)
+            except Exception as exc:  # noqa: BLE001 - undo partial file and settle the chat reservation
+                c.run("ROLLBACK TO chat_output")
+                state = "interrupted"
+                failure = "Datei konnte nicht gespeichert werden."
+                if isinstance(exc, HTTPException):
+                    failure += " " + str(exc.detail)
+                else:
+                    c.audit(None, "file.error", jid, type(exc).__name__)
+            finally:
+                c.run("RELEASE chat_output")
         if not text:
             text = msg["text"]
         elapsed = now() - row["created"]
@@ -336,6 +369,9 @@ async def generate(jid, ctx, body, dest):
     state = "done"
     last = 0
     monitor = asyncio.create_task(watchdog(jid, asyncio.current_task()))
+    ext = ctx.get("generate")
+    output = None
+    phase = "edit" if body.edit else "compose" if ext else "writing"
 
     def guard():
         with db() as c:
@@ -367,7 +403,7 @@ async def generate(jid, ctx, body, dest):
         def begin():
             guard()
             extra["queueMs"] = now() - started
-            write_part(jid, "")
+            write_part(jid, "", phase=phase if body.edit or ext else None)
 
         stream = m["meta"]["caps"].get("stream", {}).get("state") != "unsupported"
         async for part in stream_response(
@@ -384,7 +420,8 @@ async def generate(jid, ctx, body, dest):
                     first = now() - started
                     extra["providerFirstMs"] = max(0, first - extra.get("queueMs", 0))
                 if now() - last >= 55:
-                    write_part(jid, text)
+                    coding = phase == "writing" and text.count("```") % 2
+                    write_part(jid, text, phase="code" if coding else phase)
                     last = now()
         if extra.get("finish") in LIMIT_REASONS:
             # A reasoning model can exhaust its budget before the first
@@ -409,6 +446,16 @@ async def generate(jid, ctx, body, dest):
 
             guard()
             extra["proposal"] = await ai_draft(p, ctx["files"][0], text, guard)
+        elif ext:
+            from .formats import render
+            from .office_generation import build
+
+            write_part(jid, text, phase="build")
+            name, raw = await asyncio.to_thread(build, ext, text)
+            write_part(jid, text, phase="preview")
+            parsed = await asyncio.to_thread(render, raw, ext)
+            guard()
+            output = (name, raw, parsed)
     except asyncio.CancelledError:
         state = "stopped"
     except HTTPException as e:
@@ -422,7 +469,7 @@ async def generate(jid, ctx, body, dest):
             c.audit(None, "job.error", jid, type(e).__name__, code)
     finally:
         monitor.cancel()
-        finalize(jid, state, text, failure, usage, first, extra)
+        finalize(jid, state, text, failure, usage, first, extra, output)
 
 
 @router.post("/send")
@@ -512,6 +559,7 @@ async def send(body: Send, p: User):
                     "inherited": ctx["inherited"],
                     "events": [],
                     "edit": body.edit,
+                    **({"generate": ctx["generate"]} if ctx.get("generate") else {}),
                 },
                 "waiting",
             )
@@ -568,6 +616,8 @@ def accessible(c, p, msg):
             verify_job(c, msg["id"])
         except HTTPException:
             return {**msg, "text": "", "state": "interrupted", "meta": {"error": "Zugriff entzogen"}}
+    if ref := meta.get("generated"):
+        meta["generated"] = chat_files.visible_file(c, p, ref)
     if msg["owner"] != p.id:
         meta.pop("inherited", None)
         meta.pop("memoryOffer", None)

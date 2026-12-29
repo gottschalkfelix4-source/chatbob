@@ -59,6 +59,7 @@ import {
   put,
 } from "./api";
 import { useHub, lineage } from "./state";
+import OfficeStatus from "./OfficeStatus";
 import {
   Modal,
   Issue,
@@ -377,6 +378,9 @@ function Attach({ d }: { d: Obj }) {
   );
 }
 function NewFile({ d }: { d: Obj }) {
+  const creating = useRef(false);
+  const [busy, wait] = useState(false),
+    [error, issue] = useState("");
   const h = useHub(),
     [format, choose] = useState(d.lang || "docx"),
     [name, type] = useState(d.title || ""),
@@ -394,92 +398,185 @@ function NewFile({ d }: { d: Obj }) {
     "board",
   ];
   return (
-    <Modal title={t("Dokument erstellen", "Create document")} close={h.close}>
+    <Modal
+      title={t("Dokument erstellen", "Create document")}
+      close={() => {
+        if (!creating.current) h.close();
+      }}
+    >
       <form
-        className="stack"
+        className="stack officeCreate"
+        aria-busy={busy}
         onSubmit={(e) => {
           e.preventDefault();
+          if (creating.current) return;
           run(async () => {
-            const n = example ? "Kosten" : name.replace(/\.\w+$/, "").trim();
-            const r = await post("files/new", {
-              name: n + "." + format,
-              title: n,
-              text: content,
-              example,
-              project: h.project?.id,
-              temporary: h.temp,
-              local: h.local,
-            });
-            await invalidate("items");
-            h.show(r);
-            if (format !== "board") h.attach(r);
-            else h.close();
-            h.setDocView(true);
+            const raw = name.trim();
+            const suffix = raw.split(".").at(-1)?.toLowerCase();
+            const n = example
+              ? "Kosten"
+              : raw.includes(".") &&
+                  suffix &&
+                  [...base, format].includes(suffix)
+                ? raw.slice(0, -suffix.length - 1).trim()
+                : raw;
+            if (
+              !n ||
+              n.startsWith(".") ||
+              /[\\/:*?"<>|]/.test(n) ||
+              n.length + format.length + 1 > 200
+            ) {
+              issue(
+                t(
+                  "Bitte einen gültigen Dateinamen ohne Pfad eingeben.",
+                  "Enter a valid filename without a path.",
+                ),
+              );
+              return;
+            }
+            creating.current = true;
+            wait(true);
+            issue("");
+            try {
+              const r = await post("files/new", {
+                name: n + "." + format,
+                title: n,
+                text: example ? "" : content,
+                example,
+                project: h.project?.id,
+                temporary: h.temp,
+                local: h.local,
+              });
+              void invalidate("items");
+              h.show(r);
+              if (format !== "board") h.attach({ ...r, ext: r.meta.ext });
+              else h.close();
+              h.setDocView(true);
+            } catch (err) {
+              issue((err as Error).message);
+            } finally {
+              creating.current = false;
+              wait(false);
+            }
           });
         }}
       >
-        <Field label={t("Format", "Format")}>
-          <select
-            value={format}
-            onChange={(e) => {
-              choose(e.target.value);
-              set(false);
-            }}
-          >
-            {[...new Set([...base, format])].map((x) => (
-              <option value={x} key={x}>
-                {x === "board" ? "Whiteboard" : x.toUpperCase()}
-              </option>
+        <fieldset disabled={busy} className="stack">
+          <div className="officeFormats">
+            {Object.entries({
+              docx: "Word",
+              xlsx: "Excel",
+              pptx: "PowerPoint",
+            }).map(([ext, label]) => (
+              <button
+                type="button"
+                key={ext}
+                aria-pressed={format === ext}
+                onClick={() => {
+                  choose(ext);
+                  set(false);
+                  issue("");
+                }}
+              >
+                <KindIcon ext={ext} />
+                {label}
+              </button>
             ))}
-          </select>
-        </Field>
-        <Field label={t("Dateiname", "File name")}>
-          <input
-            value={example ? "Kosten" : name}
-            placeholder={t("Name ohne Dateiendung", "Name without extension")}
-            required
-            disabled={example}
-            onChange={(e) => type(e.target.value)}
-          />
-        </Field>
-        {format === "board" ? (
-          <Field label={t("Erster Text (optional)", "First label (optional)")}>
+          </div>
+          <Field label={t("Format", "Format")}>
+            <select
+              value={format}
+              onChange={(e) => {
+                choose(e.target.value);
+                set(false);
+              }}
+            >
+              {[...new Set([...base, format])].map((x) => (
+                <option value={x} key={x}>
+                  {x === "board" ? "Whiteboard" : x.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={t("Dateiname", "File name")}>
             <input
-              maxLength={54}
-              value={content}
-              onChange={(e) => write(e.target.value)}
+              value={example ? "Kosten" : name}
+              placeholder={t("Name ohne Dateiendung", "Name without extension")}
+              required
+              disabled={example}
+              onChange={(e) => type(e.target.value)}
             />
           </Field>
-        ) : format === "xlsx" ? (
-          <CheckBox
-            label={t(
-              "Beispiel „Kosten.xlsx“ mit Formeln und Diagramm",
-              "Example “Kosten.xlsx” with formulas and chart",
-            )}
-            value={example}
-            onChange={set}
-          />
-        ) : (
-          <Field
-            label={t("Inhalt", "Content")}
-            hint={
-              format === "pptx"
-                ? t(
-                    "Folien mit einer eigenen Zeile --- trennen",
-                    "Separate slides with --- on its own line",
-                  )
-                : undefined
-            }
-          >
-            <textarea
-              value={content}
-              onChange={(e) => write(e.target.value)}
-              rows={6}
+          {format === "board" ? (
+            <Field
+              label={t("Erster Text (optional)", "First label (optional)")}
+            >
+              <input
+                maxLength={54}
+                value={content}
+                onChange={(e) => write(e.target.value)}
+              />
+            </Field>
+          ) : format === "xlsx" ? (
+            <>
+              <CheckBox
+                label={t(
+                  "Beispiel „Kosten.xlsx“ mit Formeln und Diagramm",
+                  "Example “Kosten.xlsx” with formulas and chart",
+                )}
+                value={example}
+                onChange={set}
+              />
+              {!example && (
+                <Field
+                  label={t("Tabellendaten (optional)", "Table data (optional)")}
+                  hint={t(
+                    "Markdown-Tabelle oder mit Tabulatoren getrennte Spalten einfügen. Leer lassen für eine neue Arbeitsmappe.",
+                    "Paste a Markdown table or tab-separated columns. Leave blank for an empty workbook.",
+                  )}
+                >
+                  <textarea
+                    rows={5}
+                    value={content}
+                    placeholder={"Artikel\tMenge\nPapier\t3"}
+                    onChange={(e) => write(e.target.value)}
+                  />
+                </Field>
+              )}
+            </>
+          ) : (
+            <Field
+              label={t("Inhalt", "Content")}
+              hint={
+                format === "pptx"
+                  ? t(
+                      "Folien mit einer eigenen Zeile --- trennen",
+                      "Separate slides with --- on its own line",
+                    )
+                  : undefined
+              }
+            >
+              <textarea
+                value={content}
+                onChange={(e) => write(e.target.value)}
+                rows={6}
+              />
+            </Field>
+          )}
+        </fieldset>
+        {error && <Issue error={error} />}
+        <button type="submit" className="primary" disabled={busy}>
+          {busy ? (
+            <OfficeStatus
+              inline
+              text={
+                format.toUpperCase() +
+                t(" wird erstellt …", " is being created…")
+              }
             />
-          </Field>
-        )}
-        <button type="submit" className="primary">
-          {t("Erstellen und öffnen", "Create and open")}
+          ) : (
+            t("Erstellen und öffnen", "Create and open")
+          )}
         </button>
       </form>
     </Modal>

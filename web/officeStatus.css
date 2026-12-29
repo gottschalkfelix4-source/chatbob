@@ -1,0 +1,110 @@
+.officeStatus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 145px;
+  font-size: 14px;
+  color: var(--muted);
+  max-width: 100%;
+  text-align: center;
+  padding: 18px;
+}
+.officeInline {
+  min-height: 0;
+  display: inline-flex;
+  vertical-align: middle;
+  flex-direction: row;
+  gap: 7px;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.officeGlyph {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  color: var(--accent);
+}
+.officeGlyph svg {
+  width: 39px;
+  height: 39px;
+  stroke-width: 1.45;
+}
+.officeGlyph i {
+  position: absolute;
+  height: 2px;
+  left: 3px;
+  right: 3px;
+  top: 50%;
+  background: currentColor;
+  border-radius: 4px;
+  box-shadow: 0 0 7px var(--tint);
+}
+.officeInline svg {
+  width: 15px;
+  height: 15px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .officeGlyph i {
+    animation: officeScan 1.5s ease-in-out infinite alternate;
+  }
+  .officeInline svg {
+    animation: officeSpin 0.9s linear infinite;
+  }
+}
+@keyframes officeScan {
+  from {
+    transform: translateY(-13px);
+    opacity: 0.55;
+  }
+  to {
+    transform: translateY(14px);
+    opacity: 1;
+  }
+}
+@keyframes officeSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.officeFormats {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.officeFormats button {
+  flex: 1;
+  background: var(--paper);
+  font-size: 13px;
+  border-radius: 12px;
+  padding: 10px 8px;
+}
+.officeFormats button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
+.officeFormats svg {
+  height: 20px;
+  width: 20px;
+}
+.officeCreate fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.officePreviewError {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  overflow-wrap: anywhere;
+  max-width: 520px;
+  margin: auto;
+}

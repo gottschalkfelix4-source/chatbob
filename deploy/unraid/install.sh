@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chatbob 0.2.1, first installation only. No shell code from release assets is evaluated.
+# Chatbob 0.2.2, first installation only. No shell code from release assets is evaluated.
 # Keep the sole invocation on the very last line, including when distributed via curl.
 
 fail() {
@@ -149,7 +149,7 @@ install_chatbob() {
     umask 077
     local command host name file answer
     local -a extra
-    version=0.2.1
+    version=0.2.2
     tag="v$version"
     owner=gottschalkfelix4-source
     raw="https://raw.githubusercontent.com/$owner/chatbob/$tag"
@@ -200,8 +200,8 @@ install_chatbob() {
     stage=$(mktemp -d "$appdata/.install.XXXXXXXX")
     download "$raw/deploy/unraid/chatbob.xml" "$stage/chatbob.xml"
     download "$raw/deploy/unraid/chatbob-office.xml" "$stage/chatbob-office.xml"
-    verify_file "$stage/chatbob.xml" 1654aa8372066734b7c155a6a615b2e2318ab67686afad347ec5b8cfa8c54146
-    verify_file "$stage/chatbob-office.xml" d89fdcdb2e5ecc396a6ebd37ea392e26d196e5d79ff4a5c2497dbdc12473bcd3
+    verify_file "$stage/chatbob.xml" 64022696b0f20f4d75c3ecc290da8a2f1e388464470abf3b52c8db861128ce44
+    verify_file "$stage/chatbob-office.xml" 85d630385f9bfe19418a2ae938ca2fe234c506845273144cca33451056e559cf
     sed -e "s|127\.0\.0\.1:8177|$bind:$port|g" \
         -e "s|/mnt/user/appdata/chatbob/data|$appdata/data|g" \
         "$stage/chatbob.xml" > "$stage/my-chatbob.xml"

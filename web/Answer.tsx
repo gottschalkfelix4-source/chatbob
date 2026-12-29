@@ -1,6 +1,7 @@
-import { memo, lazy, Suspense } from "react";
+import { memo, lazy, Suspense, useMemo } from "react";
 import Playback from "./Playback";
-import { AnswerProgress } from "./AnswerActivity";
+import { AnswerProgress, codeFenceOpen } from "./AnswerActivity";
+import GeneratedFile from "./GeneratedFile";
 import {
   Check,
   Copy,
@@ -156,10 +157,29 @@ export function Answer({
   const me = m.role === "user",
     busy = ["waiting", "running"].includes(m.state),
     meta = m.meta;
-  const text = useStreamText(m, busy);
-  const revealing = !me && (busy || text.length < m.text.length);
+  const generated = !me && m.state === "done" && !!meta.generated;
+  const preparing = !me && busy && !!meta.generate;
+  const text = useStreamText(
+    generated || preparing ? { ...m, text: "" } : m,
+    busy,
+  );
+  const revealing = !me && !generated && (busy || text.length < m.text.length);
+  const code = useMemo(
+    () => !me && busy && !preparing && !meta.edit && codeFenceOpen(m.text),
+    [me, busy, preparing, meta.edit, m.text],
+  );
   const pendingText =
-    revealing && !meta.proposal && (!!meta.edit || !/\S/u.test(text));
+    revealing &&
+    !meta.proposal &&
+    (preparing || !!meta.edit || !/\S/u.test(text));
+  const activeStage =
+    pendingText ||
+    (!me &&
+      busy &&
+      (code ||
+        ["code", "writing", "build", "compose", "preview", "edit"].includes(
+          meta.phase,
+        )));
   const own = m.owner === h.user.id;
   const act = h.chat?.editable;
   const f = (v: number) =>
@@ -261,7 +281,7 @@ export function Answer({
             meta.origin.provider !== meta.origin.model && (
               <span>{meta.origin.provider}</span>
             )}
-          {busy && !pendingText && (
+          {busy && !activeStage && (
             <span role="status" className="srText">
               {readableState(m.state)}
             </span>
@@ -273,11 +293,20 @@ export function Answer({
           )}
         </div>
       )}
-      {!me && <AnswerProgress key={m.id} meta={meta} active={pendingText} />}
+      {!me && (
+        <AnswerProgress
+          key={m.id}
+          meta={meta}
+          active={activeStage}
+          code={code}
+        />
+      )}
       {!me && <ResearchActivity m={m} />}
       {me ? (
         <div className="bubble">{m.text}</div>
-      ) : meta.proposalState ? (
+      ) : generated ? (
+        <GeneratedFile m={m} />
+      ) : preparing ? null : meta.proposalState ? (
         <div className="stack tight">
           {meta.proposalState === "accepted" ? (
             <>
@@ -348,7 +377,7 @@ export function Answer({
         m={m}
         resume={act && own && !revealing ? resume : undefined}
       />
-      {meta.heard !== undefined && <Playback m={m} />}
+      {!generated && meta.heard !== undefined && <Playback m={m} />}
       {!meta.error && m.state !== "done" && !busy && (
         <small>{readableState(m.state)}</small>
       )}
@@ -398,7 +427,7 @@ export function Answer({
             </Icon>
           </div>
         )}
-        {!busy && !revealing && m.text && (
+        {!busy && !revealing && !generated && m.text && (
           <>
             <Icon
               label={t("Kopieren", "Copy")}
@@ -491,7 +520,7 @@ export function Answer({
             )}
           </>
         )}
-        {!busy && !me && !m.text && act && (
+        {!busy && !me && !generated && !m.text && act && (
           <button className="link" onClick={() => redo(m)}>
             <RotateCcw />
             {t("Erneut versuchen", "Retry")}

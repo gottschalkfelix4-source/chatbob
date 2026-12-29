@@ -152,11 +152,11 @@ def boot(req: Request):
             "setup": not configured,
             "user": person,
             "registration": c.setting("registration", "closed"),
-            "office": os.path.exists("/bridge/office.sock"),
+            "office": os.path.exists(os.getenv("CHATBOB_BRIDGE", "/bridge/office.sock")),
             "oidc": bool(c.setting("oidc")),
             "name": c.setting("name", "Chatbob"),
             "workspace": c.setting("name", "Chatbob"),
-            "version": "0.2.1",
+            "version": "0.2.2",
         }
 
 

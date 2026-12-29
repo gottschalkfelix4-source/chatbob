@@ -3,7 +3,17 @@ import { ChevronDown } from "lucide-react";
 import { type Obj, t } from "./api";
 import "./answerActivity.css";
 
-type Phase = "thinking" | "search" | "fetch" | "analyze" | "writing" | "edit";
+type Phase =
+  | "thinking"
+  | "search"
+  | "fetch"
+  | "analyze"
+  | "writing"
+  | "edit"
+  | "code"
+  | "compose"
+  | "build"
+  | "preview";
 type Activity = { phase: Phase; host?: string };
 
 // Only show a hostname in the animated status. URLs, search terms and
@@ -18,10 +28,23 @@ function hostLabel(value: unknown) {
     return labels.join(".");
 }
 
-export function activityOf(meta: Obj): Activity {
+export function codeFenceOpen(text: string) {
+  let fence = "";
+  for (const match of text.matchAll(/^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)/gm)) {
+    if (fence) {
+      if (match[1].startsWith(fence) && !match[2].trim()) fence = "";
+    } else if (match[1][0] !== "`" || !match[2].includes("`")) fence = match[1];
+  }
+  return !!fence;
+}
+
+export function activityOf(meta: Obj, code = false): Activity {
   const event = Array.isArray(meta.events) ? meta.events.at(-1) : undefined;
-  const phase = event?.phase ?? meta.phase;
+  const phase = meta.phase ?? event?.phase;
   const host = hostLabel(event?.host ?? meta.host);
+  if (["compose", "build", "preview"].includes(phase)) return { phase };
+  if (meta.edit || phase === "edit") return { phase: "edit" };
+  if (code || phase === "code") return { phase: "code" };
   switch (phase) {
     case "search":
     case "analyze":
@@ -39,7 +62,7 @@ export function activityOf(meta: Obj): Activity {
     return { phase: "search" };
   if (event?.packet?.sources?.length || meta.sources?.length)
     return { phase: "analyze" };
-  return { phase: meta.edit ? "edit" : "thinking" };
+  return { phase: meta.generate ? "compose" : "thinking" };
 }
 
 function label(phase: Phase) {
@@ -51,9 +74,17 @@ function label(phase: Phase) {
     case "analyze":
       return t("Werte Quellen aus", "Reviewing sources");
     case "writing":
-      return t("Formuliere die Antwort", "Writing the answer");
+      return t("Schreibt", "Writing");
     case "edit":
-      return t("Erstelle Änderungsvorschlag", "Preparing suggested edits");
+      return t("Bearbeitet Datei", "Editing file");
+    case "code":
+      return t("Schreibt Code", "Writing code");
+    case "compose":
+      return t("Verfasst Inhalt", "Composing content");
+    case "build":
+      return t("Baut Datei", "Building file");
+    case "preview":
+      return t("Erstellt Vorschau", "Creating preview");
     default:
       return t("Denke nach", "Thinking");
   }
@@ -98,6 +129,23 @@ function Glyph({ phase }: Activity) {
             rx="3.6"
             ry="8"
           />
+        </>
+      ) : phase === "code" ? (
+        <>
+          <path className="activityBracketLeft" d="m7 6-5 6 5 6" />
+          <path className="activityBracketRight" d="m17 6 5 6-5 6" />
+          <path className="activitySlash" d="m14 4-4 16" />
+        </>
+      ) : phase === "build" ? (
+        <>
+          <path className="activityLayer" d="m2 8 10-5 10 5-10 5z" />
+          <path className="activityLayer" d="m2 12 10 5 10-5" />
+          <path className="activityLayer" d="m2 16 10 5 10-5" />
+        </>
+      ) : phase === "preview" ? (
+        <>
+          <path d="M1.5 12Q12 -3 22.5 12Q12 27 1.5 12Z" />
+          <circle className="activityCore" cx="12" cy="12" r="3" />
         </>
       ) : phase === "fetch" ? (
         <>
@@ -150,9 +198,11 @@ export function AnswerActivity({ phase, host }: Activity) {
 export function AnswerProgress({
   meta,
   active,
+  code = false,
 }: {
   meta: Obj;
   active: boolean;
+  code?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
@@ -172,7 +222,7 @@ export function AnswerProgress({
   return (
     <div className="answerProgress">
       <div className="answerProgressRow">
-        {active && <AnswerActivity {...activityOf(meta)} />}
+        {active && <AnswerActivity {...activityOf(meta, code)} />}
         {!!events.length && (
           <button
             type="button"

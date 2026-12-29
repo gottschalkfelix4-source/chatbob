@@ -22,11 +22,12 @@ import {
 import { type EditorProps } from "./Grid";
 import { Drop, Icon, Field, Modal, Find } from "./ui";
 import PdfPages from "./PdfPages";
+import OfficeStatus from "./OfficeStatus";
 import { Rich } from "./Answer";
 import { StaticHtml } from "./Code";
 import { useHub } from "./state";
 import {
-  url,
+  call,
   t,
   type Obj,
   type Item,
@@ -638,7 +639,33 @@ export function PDF({
     requested = /^PDF[1-9]\d{0,3}$/.test(anchor) ? Number(anchor.slice(3)) : 1,
     i = pages.length && requested > pages.length ? 1 : requested;
   const [rect, mark] = useState<number[]>(),
-    [error, err] = useState(false);
+    [retry, again] = useState(0),
+    [result, setResult] = useState<{
+      key: string;
+      src?: string;
+      error?: string;
+      status?: number;
+    }>();
+  const key = "files/" + file.id + "/preview?rev=" + file.rev + "&page=" + i;
+  useEffect(() => {
+    const request = new AbortController();
+    let src = "";
+    setResult(undefined);
+    void call<Blob>(key, "GET", undefined, request.signal, true)
+      .then((blob) => {
+        if (request.signal.aborted) return;
+        src = URL.createObjectURL(blob);
+        setResult({ key, src });
+      })
+      .catch((e) => {
+        if (!request.signal.aborted)
+          setResult({ key, error: e.message, status: e.status });
+      });
+    return () => {
+      request.abort();
+      if (src) URL.revokeObjectURL(src);
+    };
+  }, [key, retry]);
   const start = useRef<number[] | undefined>(undefined);
   const h = useHub();
   useEffect(() => {
@@ -651,7 +678,6 @@ export function PDF({
   }, [query]);
   function move(n: number) {
     mark(undefined);
-    err(false);
     select("PDF" + n);
   }
   return (
@@ -715,13 +741,46 @@ export function PDF({
         </>
       }
     >
-      {error ? (
-        <p className="callout">
-          {t(
-            "Keine weitere Seite oder Druckdienst nicht verfügbar.",
-            "No more pages or print service unavailable.",
+      {result?.key !== key ? (
+        <OfficeStatus
+          ext={ext}
+          text={
+            ext === "pdf"
+              ? t("Seite wird geladen …", "Loading page…")
+              : t(
+                  "LibreOffice erstellt die Druckansicht …",
+                  "LibreOffice is preparing print view…",
+                )
+          }
+        />
+      ) : result.error ? (
+        <div className="officePreviewError">
+          <strong role="alert">
+            {result.status === 503 && ext !== "pdf"
+              ? t(
+                  "LibreOffice ist nicht erreichbar.",
+                  "LibreOffice is unavailable.",
+                )
+              : result.error}
+          </strong>
+          {result.status === 503 && ext !== "pdf" && (
+            <p>
+              {t(
+                "Die normale Ansicht und die Originaldatei bleiben verfügbar. Auf Unraid den Container chatbob-office und das gemeinsame Volume /bridge prüfen.",
+                "You can still use the standard view and original file. On Unraid check chatbob-office and the shared /bridge volume.",
+              )}
+            </p>
           )}
-        </p>
+          {i > 1 && (
+            <button onClick={() => move(i - 1)}>
+              {t("Zurück zu Seite ", "Back to page ")}
+              {i - 1}
+            </button>
+          )}
+          <button onClick={() => again((n) => n + 1)}>
+            {t("Erneut versuchen", "Retry")}
+          </button>
+        </div>
       ) : (
         <div
           className="pdfPage"
@@ -751,11 +810,17 @@ export function PDF({
         >
           <img
             draggable={false}
-            src={url(
-              "files/" + file.id + "/preview?rev=" + file.rev + "&page=" + i,
-            )}
+            src={result.src}
             alt={t("Seite ", "Page ") + i}
-            onError={() => err(true)}
+            onError={() =>
+              setResult({
+                key,
+                error: t(
+                  "Vorschau konnte nicht angezeigt werden.",
+                  "Preview could not be displayed.",
+                ),
+              })
+            }
           />
           {rect && (
             <div

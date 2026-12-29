@@ -149,6 +149,10 @@ def create(ext, title="", text="", example=False):
 
         return new_board(text)
     if ext == "xlsx":
+        if not example and text.strip():
+            from .office_generation import build
+
+            return build(ext, f"# {title or 'Tabelle'}\n\n{text}")[1]
         return new_book(example)
     if ext == "docx":
         return new_doc(title, text)

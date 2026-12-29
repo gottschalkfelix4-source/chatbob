@@ -1,5 +1,11 @@
 # Chatbob · Arbeitsstand
 
+## 0.2.2
+
+- [Dateien im Chat](docs/DOCUMENT-CHECKS.md#dateien-im-chat) mit Vorschau der ersten Seite, Editor und Download. Die Datei wird zusammen mit der abgeschlossenen Antwort gespeichert.
+- Animierte Statusanzeigen für Text und Code, Dokumentinhalt, Dateiaufbau, Änderungen, Speichern und Vorschau.
+- Beim manuellen Erstellen von Excel-Dateien können Tabellendaten direkt eingefügt werden. Fehler bei der Druckvorschau lassen sich im Editor erneut prüfen.
+
 ## 0.2.1
 
 - Die [Websuche](docs/RESEARCH.md) läuft im Web-Image. Für berechtigte Konten ist sie ohne zusätzlichen API-Schlüssel verfügbar. Bestehende Suchverbindungen bleiben erhalten.

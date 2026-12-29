@@ -289,7 +289,9 @@ def download(oid: str, p: User, rev: int | None = None, format: str = "original"
 
 
 @router.get("/files/{oid}/preview")
-def preview(oid: str, p: User, rev: int | None = None, page: int = 1, scale: float = 1.35):
+def preview(
+    oid: str, p: User, rev: int | None = None, page: int = 1, scale: float = 1.35, compact: bool = False
+):
     with db() as c:
         f, row = read(c, p, oid, rev)
     ext = f["meta"]["ext"]
@@ -301,6 +303,8 @@ def preview(oid: str, p: User, rev: int | None = None, page: int = 1, scale: flo
         ext = "pdf"
     if ext == "pdf":
         data = page_image(data, page, scale)
+        if compact and f["meta"]["ext"] == "xlsx":
+            data = sheet_thumbnail(data)
         ext = "png"
     elif ext in IMAGES:
         data = picture(data, ext, thumb=1800)
@@ -310,6 +314,28 @@ def preview(oid: str, p: User, rev: int | None = None, page: int = 1, scale: flo
     with db() as c:
         require(c, current(c, p.session), oid, "file")
     return response(data, "view." + ext, True)
+
+
+def sheet_thumbnail(data):
+    """Keep the spreadsheet legible when the print area fills only part of a page."""
+    from io import BytesIO
+
+    from PIL import Image, ImageChops
+
+    with Image.open(BytesIO(data)) as original:
+        image = original.convert("RGB")
+        box = ImageChops.invert(image.convert("L")).getbbox()
+        if not box:
+            return data
+        x, y, right, _ = box
+        # Retain white space below the table. The chat card clips from the top.
+        width = max(240, right - x + 36)
+        output = image.crop(
+            (max(0, x - 18), max(0, y - 18), min(image.width, x - 18 + width), image.height)
+        )
+        fh = BytesIO()
+        output.save(fh, "PNG")
+        return fh.getvalue()
 
 
 @router.post("/files/{oid}/convert")

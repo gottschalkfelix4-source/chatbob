@@ -50,7 +50,6 @@ import {
   Drop,
   Icon,
   Issue,
-  Busy,
   Find,
   Tabs,
   KindIcon,
@@ -60,6 +59,7 @@ import {
 import { Grid } from "./Grid";
 import Timeline from "./Timeline";
 import { Word, Slides, PDF, TextEditor } from "./Editors";
+import OfficeStatus from "./OfficeStatus";
 import "./documents.css";
 import CanvasWorkspace from "./CanvasWorkspace";
 class Isolate extends Component<{ children: ReactNode }, { error: boolean }> {
@@ -150,6 +150,8 @@ function Editor({
   const [ops, edit] = useState<Obj[]>([]),
     [future, redo] = useState<Obj[]>([]),
     [preview, setPreview] = useState<Obj>(),
+    [printPage, setPrintPage] = useState("PDF1"),
+    [exporting, setExporting] = useState(false),
     [tab, show] = useState("edit"),
     [anchor, select] = useState(file.anchor || "");
   const [error, setError] = useState(""),
@@ -428,7 +430,13 @@ function Editor({
       changing.current = false;
     }
   }
-  if (file.source && checked !== file) return <Busy />;
+  const loadingPreview = (
+    <OfficeStatus
+      ext={file.ext}
+      text={t("Dokument wird geöffnet …", "Opening document…")}
+    />
+  );
+  if (file.source && checked !== file) return loadingPreview;
   if (q.error)
     return (
       <div className="pad stack">
@@ -438,7 +446,7 @@ function Editor({
         </button>
       </div>
     );
-  if (!obj || !v || loading) return <Busy />;
+  if (!obj || !v || loading) return loadingPreview;
   const props = {
     v,
     anchor,
@@ -479,13 +487,23 @@ function Editor({
           <strong className="ellipsis">{obj.name}</strong>
           <small>
             {file.source && t("Quelle · ", "Source · ")}v{file.rev} ·{" "}
-            {busy
-              ? t("Prüft …", "Checking…")
-              : ops.length
-                ? saving || t("Entwurf", "Draft")
-                : obj.rev === file.rev
-                  ? t("Gesichert", "Saved")
-                  : t("Historisch", "Historical")}
+            {exporting ? (
+              <OfficeStatus
+                inline
+                text={t("PDF wird erstellt …", "Preparing PDF…")}
+              />
+            ) : busy ? (
+              <OfficeStatus
+                inline
+                text={t("Änderungen werden geprüft …", "Checking edits…")}
+              />
+            ) : ops.length ? (
+              saving || t("Entwurf", "Draft")
+            ) : obj.rev === file.rev ? (
+              t("Gesichert", "Saved")
+            ) : (
+              t("Historisch", "Historical")
+            )}
           </small>
         </div>
         {canDownload && (
@@ -513,11 +531,18 @@ function Editor({
                 : []),
               (office || ["csv", "tsv", "md", "txt"].includes(ext)) && {
                 label: "PDF",
-                click: () =>
-                  save(
-                    download + "&format=pdf",
-                    obj.name.replace(/\.\w+$/, ".pdf"),
-                  ),
+                disabled: exporting,
+                click: async () => {
+                  setExporting(true);
+                  try {
+                    await save(
+                      download + "&format=pdf",
+                      obj.name.replace(/\.\w+$/, ".pdf"),
+                    );
+                  } finally {
+                    setExporting(false);
+                  }
+                },
               },
               ["csv", "tsv"].includes(ext) && {
                 label: "XLSX",
@@ -691,7 +716,7 @@ function Editor({
               ")"}
         </button>
       )}
-      <Isolate>
+      <Isolate key={tab}>
         {tab === "changes" ? (
           <div className="pad scroll stack">
             {ops.length ? (
@@ -780,7 +805,13 @@ function Editor({
             <p className="caption">
               v{file.rev} · {t("Gespeicherte Druckansicht", "Saved print view")}
             </p>
-            <PDF {...props} file={file} editable={false} />
+            <PDF
+              {...props}
+              anchor={printPage}
+              select={setPrintPage}
+              file={file}
+              editable={false}
+            />
           </>
         ) : type === "board" || type === "mesh" ? (
           <CanvasWorkspace

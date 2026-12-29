@@ -1,4 +1,16 @@
-# Dokumentprüfung für T11 und T14
+# Dokumente und Vorschau
+
+## Dateien im Chat
+
+Im Einzelchat genügt ein Auftrag wie „Erstelle mir eine Excel-Datei mit den Spalten Artikel, Menge und Preis“ oder „Mach daraus eine Präsentation“. Chatbob erkennt gängige deutsche und englische Aufträge für DOCX, XLSX, PPTX und PDF. Am eindeutigsten ist ein einzelnes Zielformat pro Nachricht. Bei Modellvergleichen, Gruppenräumen und Zugriff über eingeschränkte API-Schlüssel ist die automatische Erstellung aus.
+
+Für neue Dateien braucht das Konto die Rechte **Office** und **Upload**, zum Herunterladen zusätzlich **Export** und die Downloadberechtigung der Datei. Neue Dateien sind privat und überschreiben keine vorhandene Version. In temporären Chats laufen sie mit dem Chat ab. Aus Modelltext erzeugte Tabellen übernehmen Daten und Zahlen. Formeln aus diesem Text werden nicht ausgeführt.
+
+Die Vorschau öffnet die gespeicherte Version. Office-Seiten rendert der Office-Container über den gemeinsamen Socket. Ist er nicht erreichbar, zeigt die Chatkarte nach Möglichkeit einen Auszug. PDF-Dateien rendert der Webcontainer direkt. Die vollständige Druckansicht ist im Editor erreichbar.
+
+Die acht Browserfälle unter `tests/officeview` prüfen manuelle Erstellung, Vorschau, Chatdateien, Öffnen, Download und die Codeanzeige. Sie benötigen ein lokal gebautes `chatbob-office:local`. Vor `npx playwright test --config tests/officeview/playwright.config.ts` den Frontend-Build mit `npm run build -- --outDir .local/office-browser/dist` erstellen.
+
+## Dokumentprüfung für T11 und T14
 
 Am 28.12.2026 wurden die folgenden Abläufe mit künstlichen Dateien in einer temporären Installation geprüft. Die acht Playwright-Fälle liefen in Chromium mit einem isolierten Frontend-Build auf 127.0.0.1, Port 18422. Die Chatantworten kamen aus einem lokalen Testdouble im Serverprozess. Das Double prüft die übergebenen Dokumentauszüge. Ausgehende Modellaufrufe waren gesperrt.
 
