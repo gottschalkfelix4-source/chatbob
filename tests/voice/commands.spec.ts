@@ -148,6 +148,12 @@ for (const [label, text] of [
       await expect.poll(async () => (await details(p)).active).toBe(0);
       expect(writes).toBe(0);
       await p.keyboard.press("Escape");
+      await expect(status(p)).toHaveText("Mikrofon aus");
+      expect(await details(p)).toMatchObject({
+        asked: 1,
+        active: 0,
+        tracks: ["ended"],
+      });
       await button(p, "Auflegen").click();
     },
   );

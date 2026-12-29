@@ -1,5 +1,15 @@
 # Chatbob · Arbeitsstand
 
+## 0.8.0
+
+- **Chat** zeigt auch die letzten Textstücke vor einer längeren Modellpause. Nach einem Verbindungsabbruch kann ein verspäteter Abruf des Verlaufs eine inzwischen weitergeschriebene Antwort nicht mehr zurücksetzen.
+- **Excel** berechnet Menge × Einzelpreis, Gesamtsumme und auf Wunsch ein separates Berichtsblatt. In der Vorschau kannst du den Zellbezügen folgen, Werte als Block einfügen und Änderungen an einer Summe nachvollziehen. Beim Ergänzen passender Positionen wachsen Formeln und Diagramm mit.
+- **Recherche** verbindet Aussagen mit den zugehörigen Textstellen. Fehlende Zahlen oder abweichende Daten sind markiert. Du kannst eine Originalseite nach Bestätigung erneut prüfen. Bei eigenen Dokumenten bleibt die verwendete Fassung sichtbar, solange du darauf zugreifen darfst.
+- **Sprachchat und Aufgaben** verstehen Terminänderungen und können eine Dateiprüfung ab dem Speichern vorbereiten. Prüfe Zeit, Datei und Empfänger vor dem Bestätigen. Der Mikrofonzugriff endet bei Rückfragen zu Aufgaben und Erinnerungen sowie nach angekündigtem Zeitablauf.
+- **Modelle** zeigen getrennte Angaben für Kontext, Eingabe und Ausgabe. Chatbob nutzt das passende Ausgabefeld und erklärt, welche Werte vom Anbieter, aus Tests oder aus eigenen Einstellungen stammen. Ein Wechsel des Schlüssels behält bestehende Zugriffsbeschränkungen bei.
+
+Vorschau für Linux amd64. Das Datenbankschema bleibt auf Version 3. Sichere Daten und Tresorschlüssel vor dem Update. Web und Office gemeinsam aktualisieren. Die Quellenprüfung markiert Text- und Zahlentreffer. Den Inhalt beurteilst du am Original.
+
 ## 0.7.1
 
 Erstes Paket der 0.7-Reihe. Der frühere Tag v0.7.0 bleibt als Ausgangsstand erhalten. Zwei im Linux-Browser abweichende Wortgrenzen im Test verhinderten dort die Paketveröffentlichung. Der [angepasste Bürotest](tests/liveoffice/flows.spec.ts) prüft in Word und PowerPoint vor und nach dem automatischen Speichern dieselbe Cursorposition. Alle unten beschriebenen Neuerungen sind in 0.7.1 enthalten.

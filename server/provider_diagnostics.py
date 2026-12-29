@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 from .db import check, db, encode, ident, now
 from .model_catalog import effective_limits
+from .model_evidence import output_field, require_output_field
 from .ops_metrics import http_category
 from .policy import current
 from .quotas import cost, estimate, record, reserve
@@ -76,7 +77,8 @@ def removal_impact(c, obj):
 
 def probe_limits(model, co, report):
     """Use exactly the same hard ceilings as chat, including a lower runtime window."""
-    meta = model["meta"] if model else report or {}
+    meta = model["meta"] if model else {"reported": report or {}, "exact": (report or {}).get("id")}
+    require_output_field(output_field(meta, co["meta"]))
     limits = effective_limits(meta, co["meta"])
     input_count = estimate(encode(PROBE_MESSAGES))
     check(

@@ -11,6 +11,131 @@ Stand 28. Dezember 2026, UTC. Alle Instanzen, Namen, Texte, Dateien, Adressen un
 
 ## Ergänzung vom 29. Dezember 2026
 
+### 0.8.0 mit der Zellmarkierung im Live-Entwurf
+
+Nach den Proxyprüfungen wurde die Markierung der berechneten Summe in der Excel-Vorschau an die Formelzeile angeglichen. Während des Live-Entwurfs lädt der Browser bereits den Editor. Die gespeicherte Datei öffnet er erst nach der Zugriffsprüfung. Der Server blieb unverändert. Wir verglichen die 136 Webdateien und 103 Serverdateien im lokalen Docker-Image direkt mit den Dateien des Produktionsbuilds und den Serverquellen. Alle stimmten überein. Das Web- und das Office-Image liefen nochmals ohne externes Netzwerk mit synthetischen Konten, einer Testgegenstelle auf der Loopback-Adresse und einer frischen Datenbank. Die [Abnahme](ABNAHME.md) nennt die geprüften Abläufe.
+
+Für diesen Vergleich wurde eine eigene Prüfsumme über alle Pfade gebildet. Pro Datei gehen der UTF-8-Pfad ab `dist/` oder `server/`, ein Nullbyte und die 32 Bytes des SHA-256-Dateihashs in alphabetischer Pfadreihenfolge in einen SHA-256-Hash ein. Für Serverquellen wurden CRLF-Zeilenenden zu LF vereinheitlicht und Python-Caches ausgelassen. Die Werte der früheren Tests unten verwenden jeweils das Verfahren der dortigen Prüftreiber.
+
+| Verzeichnis im geprüften Web-Image | Vergleichswert |
+|---|---|
+| `dist/` | `d1eb7255efd1b1a93b7feb97d8af24dfdc062d79ea3d717531e4683aeb8f2417` |
+| `server/` | `45408ec07c1cedd04cbc03953d1b98a1b0ce0f266fdd118b4565aec933ae11bf` |
+
+### 0.8.0 nach den Streamkorrekturen vom 29. Dezember, 17:19 bis 17:24 UTC
+
+Beide Docker-Prüfungen bestanden mit der aktualisierten Weboberfläche und dem korrigierten Server. In beiden laufenden Testcontainern stimmten 103 Serverdateien einschließlich `server/chat.py` und 136 Dateien der Weboberfläche mit dem Arbeitsbaum und einem unabhängigen Vite-Build überein. Die Prüfsummen von Office-Worker, Code-Worker und Nginx-Konfiguration blieben unverändert.
+
+| Prüflauf | Ergebnis |
+|---|---|
+| [Stacktest](../tests/ops_smoke.py), 17:25:39 UTC | Bei gestopptem Office-Worker kamen 131.072 Zeichen in 17 SSE-Ereignissen nach 1,594 s vollständig an. Das einsekündige Leerlauflimit griff nach 1,11 s. Die Wiederherstellung aus dem verschlüsselten Archiv dauerte 2,578 s. Nach dem Neustart war die alte Sitzung ungültig. Nach erneuter Anmeldung war die Originaldatei bytegleich verfügbar. |
+| [Gegenprobe](../tests/proxy_checks.py), 17:27:50 UTC | Nach absichtlicher Trennung setzte der Client die Übertragung ab der letzten Sequenznummer fort und erhielt alle 393.216 Zeichen. Die Übertragung der 93 Ereignisse dauerte insgesamt 14,531 s. Der Browser empfing über WSS 96.000 Byte Stille und beide Testtranskripte. Nach dem Widerruf des API-Zugangs antwortete der Server mit 401. Python und JavaScript ergaben jeweils 42. Nach dem Neustart lieferte Office erneut ein lesbares PDF. |
+| [Gezielter Test für T07](../tests/test_chat.py) | Der simulierte Dienst lieferte unmittelbar nacheinander drei Textstücke und pausierte dann. Innerhalb der Prüffrist von 1,5 s war der gesamte bisherige Text bei laufendem Auftrag abrufbar. Nach manuellem Stopp blieb genau dieser Text gespeichert. |
+
+Die Proxyprüfungen verglichen den gesamten Text per HTTP-Client mit dem erwarteten Inhalt. Die Zahl der SSE-Ereignisse kann schwanken, weil mehrere Textstücke gemeinsam eintreffen. Die sechs [Tests der Streamverarbeitung im Client](../web/messageStream.test.ts) bestanden separat. Sie decken unter anderem verspätete Verlaufsantworten, beendete oder geschützte Nachrichten und fehlende oder doppelte Textstücke ab.
+
+| Prüfsumme beider Builds | SHA-256 |
+|---|---|
+| `server/` | `37f932245a3d3713e0ce6d0590ead6e4ad1fad5b671a2169c5c68aa4e938714c` |
+| `server/chat.py` | `64ab45ddb6af422b26cd44033ee0d90a17b8e391492e343f5d0b6c644be27e6d` |
+| `dist/` | `3b642a41d10b4a46247157afeedb265980f3d504d182adea441f8ba91cfb1a11` |
+
+Die früheren Läufe von 17:21 und 17:23 UTC verwendeten noch die vorherige Weboberfläche. Der Serverstand war bei allen vier Läufen identisch. Die aktuellen Berichte liegen lokal in `.local/ops080-channel.json` und `.local/proxy080-channel.json`. Die vier temporären Compose-Projekte und ihre zwölf eigenen Image-Tags wurden entfernt. Alle Daten und Gegenstellen waren synthetisch.
+
+### 0.8.0 nach den Korrekturen an Quellen und Dokumenten
+
+Beide Prüfläufe bestanden mit dem Stand vom 29. Dezember 2026 nach 16:55:30 UTC. Er enthält die Änderungen für Quellen ohne Textauszug und für das Anhängen eines Absatzes in Word oder einer Rechenzeile in Excel. Die Stacktests prüfen das Zusammenspiel der Dienste. Die neuen Funktionen selbst haben eigene Tests.
+
+Für jeden Lauf entstand auf Docker Desktop ein eigenes Compose-Projekt mit synthetischen Konten, Dateien und Diensten. Die Prüfungen liefen nacheinander. Beide Builds lieferten dieselben 103 Serverdateien und 136 Dateien der Weboberfläche aus. Die Verzeichnisprüfsummen stimmten mit dem lokalen Servercode und einem unabhängigen Vite-Build überein. Die Boot-API der Gegenprobe meldete `0.8.0`.
+
+| Lauf und Startzeit in UTC | Ergebnis |
+|---|---|
+| [Stacktest](../tests/ops_smoke.py) unter `/chatbob/`, 16:59:00 | Chromium bestätigte HTTPS, den Pfad und die sichere Anmeldung. WSS ergab 101, fehlende Anmeldung und fremde Herkunft jeweils 403. Für die getrennten Sprachdienste stimmten 32.044 Byte WAV überein. |
+| Dateiübertragung und Office | 17.600.044 Byte kamen nach 0,406 s bytegleich zurück. Die 33.600.044 Byte große Datei wurde mit 413 abgewiesen. Die Testarbeitsmappe ergab ein PDF mit 29.538 Byte. Die Texterkennung fand `2400`. Aus dem Testvideo entstanden 96.334 Byte WAV und 242 Byte JPEG. |
+| Chat ohne Office | 131.072 Zeichen kamen in 17 SSE-Ereignissen nach 1,516 s vollständig an. Der absichtlich verzögerte Auftrag scheiterte nach 1,078 s am Leerlauflimit. |
+| Sicherung und Wiederanlauf | Verschlüsseltes Archiv mit 18.251.830 Byte. Sicherung und Prüfungen einschließlich Offline-Probe dauerten 12,735 s, die Wiederherstellung 2,235 s. Nach dem Neustart waren Datenbank, Referenzen, Schlüsseltresor und Originaldatei intakt. Die alte Sitzung wurde abgewiesen. |
+| [Gegenprobe](../tests/proxy_checks.py) unter `/labor/chatbob/`, 17:01:35 | Die direkte WSS-Runde übertrug 4.800 Byte Stille vom Browser zur Gegenstelle und 96.000 Byte zurück. Beide Testtranskripte kamen an. Der widerrufene persönliche API-Zugang ergab 401. |
+| Python und JavaScript | Python und JavaScript summierten die drei Eingabewerte jeweils zu 42. Das dauerte 111 ms in Python und 18 ms in JavaScript. Beide Laufzeiten lehnten den Wechsel der Eingabedatei mit 428 und die erneute Verwendung der Freigabe mit 409 ab. |
+| Verbindungsabbruch und Office-Neustart | Die Übertragung aller 393.216 Zeichen dauerte mit absichtlicher Trennung und Wiederaufnahme der SSE-Verbindung insgesamt 14,625 s. Nach dem Neustart des Workers war die XLSX-Datei unverändert. Ein unabhängiger PDF-Leser bestätigte zwei Seiten und den erwarteten Text. |
+
+| Komponente | Lokale Image-ID im Stacktest (SHA-256) | Lokale Image-ID in der Gegenprobe (SHA-256) |
+|---|---|---|
+| Web | `3e1e09987539ba233c95743a541ae8f8c15a14060d846c14518d41b899b674a3` | `14706f3f01ac87098edcf3e394f75710ebf5fc5a3f69b0b6f8d78d96b3a1896c` |
+| Office | `b191aafe7c37a40fbe3664929491080ed2438d09da62eb953243b0ac0c1ed124` | `f3b4bfbba23a69adbe044c816ec090ac78c6921ccbee016d30a513cd776a833c` |
+| Code | `5909142ad4414407dbebe0b4568a679ea1015bceaa77b6deabb3c9f62432390f` | `636fac2394a1f0c6ce8de9e1f3e39befa30a3500f5bfa36a037d170428fa3126` |
+
+- `server/` hat den SHA-256-Wert `6cade29ca8b3e382565474b65eff6a6097874c0aa2e03dbadf6aaeaff5a2097a`.
+- `dist/` hat den SHA-256-Wert `7155823b20b5d41497706b4ef315b1f867182431c0d6bacd2421839f9b6ec0c9`.
+
+Office-Worker, Code-Worker und Nginx-Konfiguration hatten dieselben Prüfsummen wie im früheren Lauf um 16:49:54 UTC. Die Messberichte liegen lokal in `.local/ops080-final.json` und `.local/proxy080-final.json`. Nach Abschluss blieben keine Container, Volumes, Netzwerke oder Image-Tags dieser beiden Projekte zurück. Die folgenden Abschnitte erläutern den Prüfablauf und seine Grenzen.
+
+### Erste Prüfläufe von 0.8.0 unter Docker Desktop
+
+Diese beiden Messungen stammen aus der Zeit vor den Korrekturen für Quellenverweise ohne Auszug und für das Anhängen eines Word-Absatzes oder einer Excel-Rechenzeile. Die Prüfsummen in diesem Abschnitt gelten ausschließlich für die jeweils angegebenen Zwischenstände.
+
+Der [Stacktest](../tests/ops_smoke.py) startete um 16:47:09 UTC auf dem lokalen Linux-Backend von Docker Desktop 29.8.0 mit Compose 5.5.1. Die Engine hatte zwölf logische CPUs und rund 31,1 GiB RAM. Der reguläre Build mit vorhandenem Cache dauerte 20,61 Sekunden. Die fünf Dienste erreichten den Startzustand in 21,36 Sekunden. Auf dem Rechner liefen weitere Prüfungen. Die Zeiten sind Einzelmessungen.
+
+Die App und die synthetische Gegenstelle nutzten ein internes Netzwerk. Office und Code liefen ohne Docker-Netzwerk. Die Dienste liefen als UID 10001 mit schreibgeschütztem Root-Dateisystem und ohne Linux-Capabilities. Die veröffentlichten Ports waren an die lokale Loopback-Adresse gebunden. Chromium akzeptierte im Testprofil das temporäre Zertifikat über eine gezielte Freigabe seines öffentlichen Schlüssels. Der Zertifikatsspeicher des Systems blieb unverändert.
+
+| Bereich unter `/chatbob/` | Beobachtung |
+|---|---|
+| Browser und Anmeldung | Chromium 161.0.8219.4 erkannte einen sicheren Kontext, die Medien-API und das Skript unter dem Präfix. Der Sitzungscookie hatte `Secure`, `HttpOnly`, `SameSite=Strict` und den passenden Pfad. Fremde Herkunft und browserseitig als seitenübergreifend gekennzeichnete Anfragen ergaben 403. Nach Ersteinrichtung gab der Einrichtungsbefehl keinen Code mehr aus. |
+| WebSocket und Sprache | Die angemeldete WSS-Verbindung ergab 101. Fehlende Anmeldung und fremde Herkunft ergaben 403, ein ungültiges Einmalticket 428. Ein normaler HTTP-Endpunkt blieb bei 200. Die separaten simulierten Sprachdienste erhielten 32.044 Byte WAV mit Stille, bestätigten das Testtranskript und lieferten bytegleiches Audio. |
+| Dateien | Upload und bytegleicher Download von 17.600.044 Byte WAV über HTTPS dauerten 0,469 Sekunden. 33.600.044 Byte wurden mit 413 abgewiesen. Die Testarbeitsmappe ergab 29.538 Byte PDF in 0,671 Sekunden. Die Texterkennung fand `2400` in 0,187 Sekunden. |
+| Worker | Office und Code beantworteten die Statusprüfung. Aus drei Sekunden künstlichem Video entstanden über den Office-Socket 96.334 Byte WAV mit einem Kanal und 16 kHz sowie 242 Byte JPEG. Nach dem gezielten Stopp des Testworkers zeigte die Verwaltung `offline`, der PDF-Export lieferte 503. |
+| Chat bei gestopptem Office | 131.072 Zeichen in 15 SSE-Ereignissen. Erster Text nach 0,093 Sekunden, vollständiger Solltext nach 1,531 Sekunden. Beim zweiten Auftrag erkannte die Anwendung nach 1,047 Sekunden die provozierte Überschreitung des einsekündigen Leerlauflimits. Die Verwaltung zählte einen abgeschlossenen und einen fehlgeschlagenen Testauftrag. |
+| Sicherung und Wiederanlauf | Verschlüsseltes Archiv mit 18.251.830 Byte. Sicherung, Verifikation, getrennter Schlüsseltresor, Berechtigungsstand und Offline-Probe dauerten zusammen 12,11 Sekunden. Nach Stopp der App dauerte das Einspielen in ein neues Datenverzeichnis 2,422 Sekunden. SQLite 3.46.1 mit Schema 3 meldete intakte Daten, Referenzen und Schlüssel. Der Neustart wies die alte Sitzung mit 401 ab. Nach erneuter Anmeldung entsprach die Arbeitsmappe bytegenau dem Original. Die Verwaltung zeigte den wiederhergestellten Sicherungsstand. |
+
+Die erste Probe lief mit den folgenden lokalen Image-IDs. In der Testinstanz stimmten alle 103 Serverdateien mit dem Arbeitsstand und alle 136 Dateien der Webausgabe mit einem getrennten lokalen Vite-Build überein. Verzeichnishashes verwenden je Datei den relativen Pfad in lexikografischer Reihenfolge mit Schrägstrichen in UTF-8, ein Nullbyte und den binären SHA-256-Wert des Inhalts. In den ausgelieferten Verzeichnissen fanden sich keine der geprüften lokalen Konfigurationsdateien, Schlüssel, Sicherungen oder Datenbanken.
+
+| Geprüfter Bestandteil | SHA-256 |
+|---|---|
+| Web-Image im Stacktest | `51fe7ae8f1aadea45b1134accbe9ee6675319932814624556679b83349c0adfa` |
+| Office-Image im Stacktest | `c0eccb1cde8d33bb96ce6aab38cc0ae92aa9604c29e4ffccc47b5ce2d888a996` |
+| Code-Image im Stacktest | `6a8884904841d5cb56123ae62ee30121756e45006073cedc042c2304ce5cc69b` |
+| Serververzeichnis | `c545f1d9729a8723f01586001df802a1286e189a0d0aa1e25f1001d696ff4dc1` |
+| Webausgabe | `973baa31d47fad42652f97198f1682e9217cb8218d688dd389b922850a7790ec` |
+
+Der lokale Bericht `.local/ops080.json` enthält die Messwerte. Für eine Wiederholung einen freien Berichtsnamen angeben.
+
+```sh
+uv run --offline --frozen python -m tests.ops_smoke --with-code --report .local/ops080.json
+```
+
+#### Gegenprobe mit direktem Audio und Code
+
+Der [erweiterte Proxylauf](../tests/proxy_checks.py) startete um 16:49:54 UTC in einem zweiten frischen Projekt. Die Anwendung meldete über die Boot-API Version **0.8.0**. Nach dem ersten Build hatten sich `web/Grid.tsx` und `web/grid.css` geändert. Der zweite Build enthielt die aktualisierte Weboberfläche. Seine 136 ausgelieferten Dateien stimmten mit einem erneuten unabhängigen Vite-Build überein. Alle 103 Serverdateien waren gegenüber dem ersten Lauf unverändert. Die Sicherungsprobe oben bezieht sich auf den ersten Build.
+
+Die drei regulären Dockerfiles liefen nacheinander mit neuen Test-Tags. Der Test prüfte die Image-IDs vor dem Start und an den gestarteten Containern. App und Worker verwendeten den ausgelieferten Code direkt aus den Images. Nur die simulierte Gegenstelle erhielt ihr Testskript. Office und Code sahen jeweils ausschließlich die Loopback-Schnittstelle. Nginx 1.30.9, Python 3.12.16, Wasmtime 52.0.1, LibreOffice 26.8.3.1, Tesseract 5.5.0 und FFmpeg 7.1.6 kamen zum Einsatz.
+
+| Bereich unter `/labor/chatbob/` | Beobachtung |
+|---|---|
+| Pfad und Anmeldung | Auch bei falschen weitergereichten Host- und Protokollangaben blieb das Weiterleitungsziel `/labor/chatbob/`. Außerhalb des Präfixes antwortete `/api/ping` mit 404. Chromium prüfte Skripte und Anmeldung im sicheren Kontext. |
+| Persönliche API | Erstellung eines auf ein lokales Modell und Chat beschränkten Zugangs, einmalige Anzeige, Abfrage der Rechte ohne Cookie und Widerruf in Chromium. Nach dem Widerruf ergab der nächste Zugriff 401. |
+| Direktes Audio über WSS | Der Browser übertrug 4.800 Byte PCM-Stille über den HTTPS-Proxy. Die Gegenstelle prüfte die Bytes und die Sitzung ohne Werkzeuge. Beide finalen Testtranskripte und 96.000 Byte Stille kamen im Browser an. Auf die Wiedergabebestätigung folgte das Ende der Gesprächsrunde. |
+| Code-Arbeitsbereich | Derselbe freigegebene Text mit den Zahlen 10, 12 und 20 ergab in Python nach 125 ms und in JavaScript nach 18 ms jeweils 42. Eine geänderte Dateiauswahl scheiterte in beiden Fällen mit 428, die erneute Verwendung derselben Freigabe mit 409. |
+| Lange Antwort mit Neuverbindung | Bei gestopptem Office-Worker kam der erste Text nach 0,110 Sekunden. Nach absichtlicher Trennung und Wiederaufnahme ab der Sequenznummer waren alle 393.216 Zeichen in 14,594 Sekunden korrekt zusammengesetzt. 96 SSE-Ereignisse enthielten 93 Textfortsetzungen. Die anschließende Abfrage stimmte mit dem Solltext überein. Das separate Leerlauflimit griff nach 1,062 Sekunden. |
+| Wiederanlauf Office | Nach Stopp antwortete der PDF-Export mit 503. Nach dem Neustart meldete der Worker `ok`. Die XLSX-Datei blieb bytegleich, ein unabhängiger PDF-Leser bestätigte zwei Seiten und die erwarteten Begriffe „Speicher“ und „Netzwerk“. |
+
+| Geprüfter Bestandteil der Gegenprobe | SHA-256 |
+|---|---|
+| Web-Image | `4b04d84669b9cdd2800a56c5573021aa2f6404325537d5204a0d5f94834c20ae` |
+| Office-Image | `adf1612eea62320a2c4907535573e675c433e18740d538d8a8c3e60f62e19913` |
+| Code-Image | `de0d5f3767a686dcee351713a2c1bd848372470edcefe884a8d6987781e434b8` |
+| Nginx-Image beider Läufe | `83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce` |
+| Webausgabe | `8467d037a85e1192643f30882b0630db24ab6b0166420cdac5092e326fc10704` |
+| Office-Worker | `0eeec51cb8b20a2b7bc48fb87ddef38148d809843cabeb8288b5c6ba49073804` |
+| Code-Worker | `c45e8386a0d29cd56c09f8c677090377b52a5df81bbaa13491e17f44606f112e` |
+| Nginx-Konfiguration | `0caedc43416e8b45e66c755cd1bc634d1a3d8785f37b245a6f385f10c8c0eff0` |
+
+Zur Wiederholung die Ports 18435 und 18436 freihalten. Für die Images `chatbob-ops-web`, `chatbob-ops-office` und `chatbob-ops-code` denselben neuen, freien Tag mit Versionspräfix `0.8.0-` verwenden. Die jeweiligen vollständigen lokalen Image-IDs mit `sha256:` aus Docker übernehmen. Die folgenden Variablen stehen für diesen Tag und die drei überprüften IDs.
+
+```powershell
+uv run --offline --frozen python -m tests.proxy_checks --image-tag $tag --web-id $web --office-id $office --code-id $code
+```
+
+Der lokale Bericht der Gegenprobe liegt unter `.local/proxy080.json`. Beide Prüfprojekte wurden entfernt. Die Kontrolle ergab je null Container, Volumes und Netzwerke. Die sechs eigens angelegten Image-Tags wurden entfernt. Die Probe betraf weder einen Unraid-Host noch produktive Daten. Die simulierten Dienste prüften Übertragung, Anmeldung und Ablauf. Spracherkennung mit echten Stimmen, Mikrofonhardware, hörbare Wiedergabe und externe KI-Dienste bleiben außerhalb dieses Tests.
+
 ### Lokaler Release-Kandidat 0.7.0
 
 Die beiden regulären Dockerfiles erzeugten für Linux auf AMD64 die folgenden Testimages. RC1 und RC2 liefen jeweils mit demselben geprüften Office-Image in einem eigenen temporären Compose-Projekt unter Benutzer 10001 mit schreibgeschütztem Root-Dateisystem, ohne Netzwerk und ohne veröffentlichte Ports. Die App nutzte den Unix-Socket des Office-Prozesses im eigens dafür angelegten Volume. Nach jeder Prüfung wurden die Container und ihre beiden Testvolumes entfernt.

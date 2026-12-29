@@ -105,8 +105,20 @@ test("preview uses the actual route, makes one measured call and enforces the qu
 }) => {
   await choose(page, "Probe");
   const requests: string[] = [];
+  const provider = (
+    await (await page.request.get("/api/connections")).json()
+  ).items.find((item: any) => item.name === "Probe");
+  const model = provider.models[0];
+  const binding = {
+    modelId: model.id,
+    modelRev: model.rev,
+    exact: model.meta.exact,
+    connectionRev: provider.rev,
+  };
+  const bound: unknown[] = [];
   page.on("request", (r) => {
     if (r.url().endsWith("/probe")) requests.push(r.url());
+    if (/\/probe(\/preview)?$/.test(r.url())) bound.push(r.postDataJSON());
   });
   await byName(page, "Test").click();
   const dialog = page.getByRole("dialog");
@@ -116,6 +128,10 @@ test("preview uses the actual route, makes one measured call and enforces the qu
   expect(requests).toEqual([]);
   await byName(page, "Streaming").click();
   await expect(dialog).toHaveCount(0);
+  expect(bound).toEqual([
+    expect.objectContaining(binding),
+    expect.objectContaining({ ...binding, action: "stream", confirmed: true }),
+  ]);
   await expect(page.getByText(/Gemessen · 12 Eingabe/)).toContainText(
     "1 Ausgabe",
   );
@@ -133,7 +149,33 @@ test("preview uses the actual route, makes one measured call and enforces the qu
   await expect(dialog).toContainText("Gemessen 12");
   await expect(dialog).toContainText("Reserviert 0");
   await expect(dialog).toContainText("Abrechnungszeitraum");
+  await page.keyboard.press("Escape");
+  await checkLegacyPreview(page);
 });
+
+async function checkLegacyPreview(page: Page) {
+  await choose(page, "Sued");
+  let calls = 0;
+  await page.route("**/api/connections/*/probe", (route) => {
+    calls++;
+    return route.abort();
+  });
+  await page.route("**/api/connections/*/probe/preview", async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    delete data.modelId;
+    await route.fulfill({ response, json: data });
+  });
+  await byName(page, "Test").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText("Seite neu laden");
+  for (const name of ["Chat", "Streaming", "Abbruch"]) {
+    await expect(dialog.getByRole("button", { name, exact: true })).toHaveCount(
+      0,
+    );
+  }
+  expect(calls).toBe(0);
+}
 
 test("local parameter preview keeps zero and reset preserves the privacy toggle", async ({
   page,

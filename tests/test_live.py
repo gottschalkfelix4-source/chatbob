@@ -78,6 +78,12 @@ def test_live_office():
         why = send_live(a, follow)
         assert all(term in why["text"] for term in ("150", "165", "60")), why["text"][:150]
         assert why["meta"]["context"][0]["rev"] == 2
+        proof = why["meta"]["context"][0]["difference"]
+        assert (
+            proof["target"] == "Planung!C3"
+            and proof["factor"] == "Planung!B3"
+            and float(proof["difference"]) == 60
+        )
         last = ok(change(a, f, [{"target": "Planung!B3", "before": 4, "value": 5}], base=2))
         assert last["view"]["sheets"][1]["cells"]["B1"]["value"] == 3525
         print("AI proposal verified, v2 = 3360, v3 = 3525. Follow-up:", why["text"][:250])
@@ -406,3 +412,39 @@ def test_live_whole_table_result():
         assert source["count"] == 2 and source["calculation"]["range"] == "Projekt A!B2:B1201"
         assert re.search(r"23[.,\s]?860[,.]2(?:0)?\b", result["text"])
         print("Real model reported verified total across 1,200 rows with two boundary samples.")
+
+
+def test_live_calculated_workbook():
+    """Request T11 from the chat endpoint, grow it, then read the downloaded XLSX."""
+    from .test_calculated_books import APPEND, REQUEST, verify
+    from .test_documents import change, get
+
+    with start() as api:
+        _, model = live_client(api)
+        initial = send_live(api, question(model, REQUEST))
+        f = initial["meta"]["generated"]
+        assert f["name"] == "Kosten.xlsx"
+        before = get(api, f)
+        verify(before, 3300, [2400, 600, 300])
+        assert f["outline"]["rows"] == 3 and f["outline"]["total"] == 3300
+        result = send_live(
+            api,
+            question(
+                model,
+                APPEND,
+                chat=initial["chat"],
+                parent=initial["id"],
+                edit=True,
+                files=[{"id": f["id"], "rev": 1}],
+            ),
+        )
+        eid = result["meta"]["proposal"]
+        draft = ok(api.get("/api/edits/" + eid))
+        assert draft["object"] == f["id"] and draft["base"] == 1 and len(draft["changes"]) == 6
+        assert get(api, f) == before
+        saved = ok(change(api, f, draft["changes"], base=1, proposal=eid, decision=True))
+        assert saved["file"]["id"] == f["id"] and saved["rev"] == 2
+        verify(get(api, f), 3436, [2400, 600, 300, 36, 100])
+        print(
+            "Created workbook, verified computed cells, chart and report before and after append: 3300 -> 3436."
+        )

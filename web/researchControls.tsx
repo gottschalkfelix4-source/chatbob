@@ -209,6 +209,14 @@ export function EvidenceStats({ evidence }: { evidence: Obj }) {
           </small>
         </details>
       )}
+      {flow?.originalCheck && q?.originals > 0 && (
+        <small>
+          {t(
+            "Originalseite zur ausgewählten Aussage erneut abgerufen",
+            "Original page retrieved again to check the selected claim",
+          )}
+        </small>
+      )}
     </>
   );
 }

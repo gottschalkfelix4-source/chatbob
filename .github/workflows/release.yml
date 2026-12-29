@@ -61,11 +61,17 @@ jobs:
           mkdir -p .local/liveoffice
           cp -R dist .local/liveoffice/
           npx playwright test --config tests/liveoffice/playwright.config.ts --reporter=line
+          mkdir -p .local/evidence-ui .local/provider-ui
+          cp -R dist .local/evidence-ui/
+          cp -R dist .local/provider-ui/
+          npx playwright test --config tests/providers/playwright.config.ts --reporter=line
+          npx playwright test --config tests/evidence/config.ts --reporter=line
+          npx playwright test --config tests/voice_tasks/config.ts --reporter=line
           npx playwright test --config tests/simple.config.ts --reporter=line
           mkdir -p .local/motion
           cp -R dist .local/motion/
           npx playwright test --config tests/motion/config.ts --grep 'Modellauswahl lädt|Schneller Wechsel' --reporter=line
-          npx playwright test --config tests/output/config.ts --grep 'Gestreamte Fettschrift|Kaltstart' --reporter=line
+          npx playwright test --config tests/output/config.ts --grep 'Gestreamte Fettschrift|Kaltstart|Alter Chatabruf nach Wiederanbindung|Langer Stream mit 45' --reporter=line
           npx playwright test main.spec.ts flows.spec.ts editors.spec.ts --reporter=line
 
   containers:
@@ -100,6 +106,15 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$version" = "$(jq -r .version package.json)"
+          awk -v version="$version" '
+            $0 == "## " version { show = 1; next }
+            show && /^## / { exit }
+            show { print }
+          ' STATUS.md > RELEASE_NOTES.md
+          grep -q '[^[:space:]]' RELEASE_NOTES.md
+          root="https://github.com/$GITHUB_REPOSITORY"
+          printf '\n[Handbuch](%s/tree/%s#readme) · [Unraid](%s/blob/%s/docs/UNRAID.md) · [Abnahmebericht](%s/blob/%s/docs/ABNAHME.md)\n' \
+            "$root" "$GITHUB_REF_NAME" "$root" "$GITHUB_REF_NAME" "$root" "$GITHUB_REF_NAME" >> RELEASE_NOTES.md
           for name in chatbob chatbob-office; do
             source="chatbob-web:local"
             if [[ "$name" == chatbob-office ]]; then source=chatbob-office:local; fi
@@ -115,6 +130,7 @@ jobs:
           path: |
             chatbob*-amd64.tar.gz
             SHA256SUMS
+            RELEASE_NOTES.md
           compression-level: 0
           retention-days: 1
 
@@ -144,7 +160,7 @@ jobs:
           done
           if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "Chatbob $version" --notes "Lokale Vorschau für Linux amd64. Anleitung und Grenzen im [Handbuch](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME#readme). [Unraid-Installation](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/UNRAID.md)." \
+              --title "Chatbob $version" --notes-file RELEASE_NOTES.md \
               chatbob*-amd64.tar.gz SHA256SUMS
           fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin

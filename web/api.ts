@@ -1,5 +1,6 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { displayError } from "./errorMessages";
+import { reconcileChat } from "./messageStream";
 export type Obj = Record<string, any>;
 export interface User {
   id: string;
@@ -236,6 +237,21 @@ export const put = <T = any>(p: string, b: unknown = {}) =>
 export const patch = <T = any>(p: string, b: unknown = {}) =>
   call<T>(p, "PATCH", b);
 export const del = (p: string) => call(p, "DELETE");
+export async function readChat(path: string, signal: AbortSignal) {
+  const key = [path];
+  const before = cache.getQueryData<Chat>(key);
+  const snapshot = await call<Chat>(path, "GET", undefined, signal);
+  return reconcileChat(snapshot, before, cache.getQueryData<Chat>(key));
+}
+export function useChat(id: string | undefined) {
+  const path = id ? "chats/" + id : "";
+  return useQuery<Chat, Error>({
+    queryKey: [path],
+    queryFn: ({ signal }) => readChat(path, signal),
+    enabled: !!id,
+    refetchInterval: 30000,
+  });
+}
 export function useData<T = any>(path: string, interval?: number) {
   return useQuery<T, Error>({
     queryKey: [path],

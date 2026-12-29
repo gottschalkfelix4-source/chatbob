@@ -1,4 +1,53 @@
-import type { Msg } from "./api";
+import type { Chat, Msg } from "./api";
+
+const hidden = (msg: Msg) =>
+  msg.state === "restricted" || (msg.state === "interrupted" && !msg.text);
+
+// A GET started while disconnected may arrive after the next SSE snapshot.
+// Keep the authorized server list (including removals and new branches), and
+// carry forward only updates to the same reply made during this request.
+export function reconcileChat(
+  incoming: Chat,
+  atStart: Chat | undefined,
+  current: Chat | undefined,
+): Chat {
+  if (
+    !current ||
+    current === atStart ||
+    incoming.kind !== "chat" ||
+    current.id !== incoming.id ||
+    current.kind !== incoming.kind ||
+    current.owner !== incoming.owner
+  )
+    return incoming;
+  const live = new Map(current.messages.map((m) => [m.id, m]));
+  const baseline = new Map(atStart?.messages.map((m) => [m.id, m]));
+  const messages = incoming.messages.map((row) => {
+    const now = live.get(row.id);
+    if (
+      !now ||
+      now === baseline.get(row.id) ||
+      hidden(row) ||
+      row.role !== "assistant" ||
+      now.role !== row.role ||
+      row.chat !== incoming.id ||
+      now.chat !== row.chat ||
+      now.owner !== row.owner ||
+      now.created !== row.created ||
+      now.parent !== row.parent ||
+      now.model !== row.model
+    )
+      return row;
+    // Permission loss can have the same sequence number as the previous text.
+    // A later, newly started GET can show a fresh grant again.
+    if (hidden(now)) return now;
+    return (row.state === "waiting" || row.state === "running") &&
+      now.seq > row.seq
+      ? now
+      : row;
+  });
+  return { ...incoming, messages };
+}
 
 export type Part = { id: string; base: number; seq: number; append: string };
 

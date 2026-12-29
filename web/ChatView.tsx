@@ -724,6 +724,7 @@ export function ChatView() {
   };
   const supported =
     selected &&
+    selected.effortSource !== "unsupported" &&
     ("reasoning_effort" in selected.params ||
       selected.effortSource === "airouter-docs");
   const help: Record<string, string> = {
@@ -1180,6 +1181,11 @@ export function ChatView() {
         onSaved: opts.voice ? undefined : reset,
         source: h.cid,
         relatedFile: fs[0]?.id,
+        relatedFiles: task
+          ? fs
+              .filter((file) => file.rev)
+              .map(({ id, name, rev }) => ({ id, name, rev }))
+          : undefined,
         local: h.local,
       });
       return;

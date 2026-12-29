@@ -17,13 +17,14 @@ def current_view(jid):
 
 
 class DraftStream:
-    def __init__(self, jid, verify, person, formats, ref=None, fill=None):
+    def __init__(self, jid, verify, person, formats, ref=None, fill=None, *, request=""):
         self.jid = jid
         self.verify = verify
         self.person = person
         self.formats = formats
         self.ref = ref
         self.fill = fill
+        self.request = request
         self.pending = None
         self.task = None
 
@@ -39,7 +40,7 @@ class DraftStream:
 
         if self.ref:
             return live_office.edit(self.person, self.ref, text, self.fill, final=final)
-        return live_office.creation(text, self.formats, final=final)
+        return live_office.creation(text, self.formats, final=final, request=self.request)
 
     async def _update(self, text, final=False):
         with db() as c:

@@ -335,6 +335,58 @@ test("T07 Verbindung verloren, gleicher Auftrag nach Neuladen und expliziter Sto
   expect(sends).toBe(1);
   expect((await gate(p)).calls).toHaveLength(1);
 });
+test("T07 Alter Chatabruf nach Wiederanbindung darf neue Antwortteile nicht verdrängen", async ({
+  page: p,
+}) => {
+  await start(p);
+  const { chat, answers } = await ask(p, "Wochenplan für unsere Gruppe");
+  const answer = p.locator("#msg-" + answers[0]);
+  await gate(p, "think");
+  await expect(answer).toContainText("Montag sammeln wir die Vorschläge.");
+
+  // Keep the Monday snapshot in flight until the reconnected stream displays Tuesday.
+  const second = "Dienstag vergleichen wir die Entwürfe.";
+  let previous = "",
+    finished = false,
+    release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  await p.route(
+    "**/api/chats/" + chat,
+    async (route) => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      previous = snapshot.messages.at(-1).text;
+      await hold;
+      await route.fulfill({ response });
+      finished = true;
+    },
+    { times: 1 },
+  );
+  try {
+    await p.context().setOffline(true);
+    await expect(p.locator(".responseReconnect")).toBeVisible();
+    await p.context().setOffline(false);
+    await expect.poll(() => previous).toContain("Montag sammeln wir");
+    expect(previous).not.toContain("Dienstag");
+    await expect(p.locator(".responseReconnect")).toHaveCount(0);
+    await gate(p, "part1");
+    await expect(answer).toContainText(second);
+  } finally {
+    release();
+  }
+  await expect.poll(() => finished).toBe(true);
+  await p.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  expect(await answer.innerText()).toContain(second);
+  await gate(p, "part2");
+  await expect(answer).toContainText("Mittwoch fällt die Entscheidung.");
+  await end(p);
+  expect((await answer.innerText()).split(second)).toHaveLength(2);
+  expect((await gate(p)).calls).toHaveLength(1);
+});
+
 for (const empty of [true, false])
   test(
     "T07 Abbruch " + (empty ? "ohne Ausgabe" : "mit Teilantwort"),

@@ -10,6 +10,10 @@ Bei einer einfachen Suche prüft Chatbob bis zu vier Treffer. Der integrierte Cr
 
 Bei Übersichtsseiten durchsucht der Crawler auch weitere Artikel im Hauptbereich. Lange Absätze werden in Abschnitte mit maximal 380 Zeichen geteilt. Bis zu 4.096 Abschnitte pro Seite gelangen in den temporären Index. Pro Seite übernimmt Chatbob höchstens 1.200 Zeichen aus bis zu drei Fundstellen mit ihrem unmittelbaren Kontext. Auf Installationen ohne SQLite-Volltextsuche greift eine einfachere Auswahl nach übereinstimmenden Wörtern. Die Grenzen für den integrierten Abruf betragen 1 MiB pro Originalseite und 512 KiB für robots.txt.
 
+Auch bei einem direkten Link gewichtet Chatbob die Absätze anhand der Frage. Die Begriffe für diese Auswahl bleiben auf dem Server. Hervorgehobene Zahlen bleiben mit ihrem Satz verbunden. In einfachen HTML-Tabellen stehen die Spaltennamen bei jeder Datenzeile. Das hilft etwa bei einer Preisangabe weit unter dem Tabellenkopf. Die Quellenansicht kennzeichnet diese Aufbereitung.
+
+Die Zuordnung erfordert einen eindeutigen Kopf aus zwei bis 16 Spalten und bis zu 500 gleich breite Datenzeilen. Bei verbundenen Zellen, fehlenden Überschriften oder Zeilen über 380 Zeichen bleibt der sichtbare Text ohne ergänzte Spaltennamen erhalten. Die Aufbereitung untersucht höchstens 32 Tabellen je Seite mit einem Textbudget von 128 KiB für die Zeilendarstellung. Komplexe Tabellen deshalb auf der Originalseite prüfen.
+
 Sperrregeln mit Platzhaltern oder einem markierten Pfadende werden auch nach einer Weiterleitung geprüft. Die zusätzliche Prüfung kann im Zweifel auch erlaubte Unterseiten auslassen, wenn sich allgemeine Verbote und Ausnahmen überschneiden. Erkennbare Zugangsprüfungen zählen nicht als Originaltext. Solche Beschränkungen werden nicht umgangen.
 
 ## Eine Recherche starten
@@ -40,11 +44,27 @@ Am Ende des eigenen bearbeitbaren Zweigs öffnet **Mit Belegen weiterarbeiten** 
 
 Ohne neue Suchdienste und Links entstehen dabei keine neuen Webabrufe. Die Modellauswertung ist ein eigener Auftrag mit Versandvorschau und eigenem Budget. Für eine Ergänzung kann man die Websuche einschalten und neue Suchbegriffe eingeben. Ein Seitenabruf im Budget bezeichnet einen Versuch für eine Originalseite. Robots-Prüfung und zulässige Weiterleitungen der integrierten Suche können zusätzliche HTTP-Anfragen verursachen. Die Zahl der Suchanfragen in der Versandvorschau ist eine Obergrenze über alle gewählten Modelle.
 
+### Eine Aussage prüfen
+
+1. In der Antwort die **Quellennummer** anklicken oder per Tab und Eingabetaste öffnen. Bei mehrfach zitierter Quelle erscheint die passende Aussage. Die Pfeile wechseln zur vorherigen oder nächsten Textstelle derselben Quelle. Bei mehreren Belegen lässt sich die Quelle zur selben Aussage wechseln. Esc führt zur ursprünglichen Nummer zurück.
+2. Unter **Quellen → Textstellen prüfen** nach fehlenden Verweisen, Zahlen, reinen Suchauszügen oder Meinungsbeiträgen filtern. Die farbige Markierung hilft, die sprachlich ähnliche Stelle im tatsächlich übergebenen Auszug zu finden. Der Link darunter öffnet die Originaladresse in einem neuen Tab. Der Browser nimmt dabei direkt Kontakt mit der Website auf.
+3. Für eine neue Gegenprobe **An Originalseite prüfen → Versand prüfen** wählen. Das funktioniert an einer zitierten Webseite am Ende des eigenen bearbeitbaren Zweigs mit einem Modell und den Rechten für Websuche und Recherche. Erst das Bestätigen startet den Auftrag. Ein bereits eingegebener Nachrichtenentwurf bleibt erhalten.
+
+Die Gegenprobe liest die gewählte Aussage aus der gespeicherten Antwort. Sie prüft deren Zugehörigkeit zu Chat, Zweig und aktuell zulässigem Modellkontext sowie die Nummer und die Adresse des Belegs. Pro Gegenprobe sind nur die Abrufregeln unter `/robots.txt` und die bestätigte öffentliche HTTPS-Seite zugelassen. Es gibt keine Weiterleitung, Suchanfrage oder neue Konnektorabfrage. Ein abgelehnter oder erfolgloser Abruf beendet diesen Auftrag vor der Modellauswertung. Das Modell erhält bei Erfolg die ausgewählte Textstelle als Fremdinhalt, den neuen Auszug und den zulässigen Chatkontext. Die bisherige Antwort bleibt bestehen.
+
+Das Öffnen des Lesefensters allein erfordert weder eine Such- noch eine Modellanfrage. Bei jeder Abfrage und beim Zurückkehren in den Browser-Tab prüft Chatbob die Berechtigung erneut. Die Zuordnung von Aussagen und Markierungen entsteht beim Lesen aus der Antwort und den gespeicherten Belegen. Zusätzlich gespeichert werden dafür nur Häufigkeiten und Quellennummern. Verdeckte Arbeitsentwürfe für erzeugte Dateien erscheinen hier nicht. Für die Textstellen zu lokalen Dateien siehe [Wissen und Fundstellen](KNOWLEDGE.md).
+
+**Grenzen der Prüfung.** Chatbob ordnet Zitate satzweise oder pro Tabellenzeile zu. Gruppen wie `[1, 2]` und `[1–3]` sind möglich. Nummern in Codebeispielen zählen nicht mit. Verweise und Adressen müssen zu den tatsächlich verwendeten Quellen passen. Die Ansicht umfasst höchstens 160 erkannte Textstellen innerhalb der ersten 180.000 Zeichen und 5.000 Zeilen. Zeilen über 8.192 Zeichen beenden die Zuordnung. Eine unvollständige Prüfung wird gekennzeichnet.
+
+Die Vorschau kürzt einzelne Aussagen nach 640 Zeichen. Gekürzte Aussagen sind von der Gegenprobe ausgeschlossen. Einfache Schreibweisen wie „12,50 Euro“ und „EUR 12,5“ sind vergleichbar. Prozentpunkte und Prozent bleiben getrennt. Die Prüfung betrachtet bis zu 48 verschiedene Zahlenwerte je Textstelle und nennt bis zu acht fehlende Werte. Abkürzungen, Datumsangaben, mehrdeutige Tausendertrennzeichen und eigene Berechnungen können zu falschen Hinweisen führen. Ein gemeinsames Wort oder eine Zahl kann sich auf einen ganz anderen Sachverhalt beziehen. Auch korrekt nummerierte Belege brauchen eine inhaltliche Prüfung.
+
 ### Was in den Bericht gelangt
 
 Die Quellenansicht und die Berichte zeigen die Zahl unterschiedlicher Domains, den Anteil von Volltext- und Suchauszügen und fehlende Datumsangaben. Zitate und übernommene Belege sind einzeln gekennzeichnet. Die Auswahl bevorzugt nach jedem erfolgreichen Abruf weitere Domains und datierte Treffer. Exakt gleiche normalisierte Auszüge und bereits berücksichtigte URLs zählen als Dubletten. Verschiedene Domains belegen keine redaktionelle Unabhängigkeit. Datumsprüfungen verwenden erkennbare ISO- oder Internetdatumsangaben und können Fehler des Herausgebers nicht erkennen.
 
 Bei **Nur Treffer mit Veröffentlichungsdatum** bevorzugt die integrierte Suche Quellen mit prüfbaren Datumsangaben. Undatierte Treffer dürfen noch durch eine freigegebene Originalseite ergänzt werden, solange das Seitenbudget reicht. Ohne Seitenabruf fragt Chatbob dafür nur Dienste ab, die Datumsangaben liefern können. Ein Datum im Fließtext oder ein beliebiger Veranstaltungstermin belegt keine Veröffentlichung.
+
+Chatbob unterscheidet Abrufzeit und Veröffentlichungsdatum. Bei einzelnen Artikeln können Autor und Datum aus eingebetteten Artikelangaben stammen. Externe Verweise darin werden nicht aufgelöst. Die Ansicht kennzeichnet, ob das Datum von der Seite, vom Suchdienst oder aus einem öffentlichen Beitrag stammt. Liegen das Datum der Seite und das Suchdatum mindestens 24 Stunden auseinander, zeigt sie beide Angaben. Der Bericht in DOCX oder PDF enthält ebenfalls beide Daten, die Belegübersicht und bis zu zwölf konkrete Hinweise auf fehlende Verweise, abweichende Zahlen und reine Meinungsbeiträge. Die Exportberechtigung wird beim Start und vor der Auslieferung geprüft.
 
 Es gibt bis zu sechs überprüfbare Suchfragen, maximal zwölf Quellen und ein Gesamtzeitlimit von drei bis 120 Sekunden je Modell. Vergleiche führen getrennte Läufe aus. Die Auswahl der nächsten Belege berücksichtigt bereits vertretene Domains und reserviert Platz für Gegenproben. Die Suchbegriffe stammen ausschließlich aus der Nachricht oder dem bearbeiteten Plan. Dokumente, bereits gefundene Texte und Modellantworten können keine weiteren Suchbegriffe oder Werkzeugaufrufe auslösen.
 
@@ -95,3 +115,15 @@ Der gezielte Durchlauf umfasst 103 Servertests, acht Chromium-Szenarien für Rec
 T21 prüft die Projektgrenzen bei der Einzelsuche. T22 prüft unter anderem die Linkziele, Datumsfilter, Widersprüche, abgewählte Suchläufe, veraltete Steuerbefehle, Pausenablauf, Stopp vor dem Modellaufruf und die spätere Auswahl früherer Belege mit erneuter Freigabe. DOCX und PDF werden mit unabhängigen Lesern geprüft. Die mobilen Tests prüfen den Stopp mit Neuladen und die Weiterarbeit mit einem schon eingegebenen Entwurf. Die Testsuche übermittelt bei Ablehnung der Bestätigung keine Anfrage an die simulierte Suchgegenstelle.
 
 T23 kontrolliert die ausgehenden HTTP-Aufrufe und die unveränderten Freigaben und Erinnerungen nach einer eingebetteten Anweisung. T24 prüft geänderte Empfänger, geänderte Inhalte, Ablehnung, Abbruch, doppelte Ausführung und unsicheren Ausgang. Die Läufe belegen die lokalen Abläufe. Sie belegen weder Verfügbarkeit und Aktualität externer Suchdienste noch die inhaltliche Richtigkeit realer Modellantworten.
+
+### Belegfenster und Einzelprüfung reproduzieren
+
+```powershell
+uv run --offline --frozen python -m pytest -q tests/test_research_evidence.py tests/test_knowledge_evidence.py
+node node_modules/vite/bin/vite.js build --outDir .local/evidence-ui/dist
+node node_modules/@playwright/test/cli.js test -c tests/evidence/config.ts
+```
+
+Am 29.12.2026 bestanden die 36 ergänzenden Servertests sowie acht Chromium-Fälle. Letztere verwenden Port 18520 und schreiben ihre Bildschirmbilder nach `.local/evidence-ui/results`. Geprüft werden 360 und 1.366 Pixel Breite, wiederholte Zitate, ein weit unten liegender Zahlentreffer, Filter, Tastaturfokus, das Verwerfen zuvor gelesener Belege bei fehlendem Zugriff, der neue Versand nach Bestätigung und der exakte Sprung in eine Textdatei mit Emoji. Die Prüfung mit axe erfasst schwere und kritische Befunde in den geprüften Dialogzuständen.
+
+Die Servertests enthalten zusätzlich Sperren über robots.txt, Weiterleitungen, Rechteentzug während der Auswertung, Datumskonflikte sowie unabhängige Leser für DOCX und PDF. In einem kombinierten Fall erhielt der Suchdienst nur die freigegebene öffentliche Teilfrage. Erst der Modellaufruf enthielt auch die erlaubte interne Datei. Nach Entzug des Nutzungsrechts waren beide Belegfenster und der Bericht gesperrt. Mit dem zuvor erstellten Versandplan ließ sich auch keine Gegenprobe mehr starten.

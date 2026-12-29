@@ -32,6 +32,8 @@ import {
 import { officeSelection } from "./officeSelection";
 import VoiceFocus, { type VoiceTurn } from "./VoiceFocus";
 import VoiceOrb, { speechEnvelope } from "./VoiceOrb";
+import { MicrophoneLimit } from "./voiceSafety";
+import { VoiceTimeout, stoppedNotice } from "./VoiceTimeout";
 import "./voice.css";
 
 export function wav(chunks: Float32Array[], rate: number) {
@@ -92,6 +94,9 @@ type Session = {
   manual: boolean;
   preview: boolean;
   review: boolean;
+  personalReview?: string;
+  useDefault: boolean;
+  limit?: MicrophoneLimit;
   gate: AudioGate;
   context?: AudioContext;
   stream?: MediaStream;
@@ -175,10 +180,45 @@ function inputContext(h: Hub) {
   ]);
 }
 function enableInput(s: Session, pending: boolean) {
-  const available = !pending && !s.muted && !s.review && (!s.manual || s.held);
+  const available =
+    !!s.limit?.active &&
+    !pending &&
+    !s.muted &&
+    !s.review &&
+    (!s.manual || s.held);
   s.stream?.getAudioTracks().forEach((track) => {
     track.enabled = available;
   });
+}
+function releaseCapture(s: Session) {
+  s.limit?.stop();
+  s.limit = undefined;
+  if (s.node) {
+    s.node.port.onmessage = null;
+    s.node.onprocessorerror = null;
+    s.node.port.close();
+    s.node.disconnect();
+    s.node = undefined;
+  }
+  s.stream?.getTracks().forEach((x) => {
+    x.onended = null;
+    x.stop();
+  });
+  s.stream = undefined;
+  s.vad = undefined;
+  if (s.context) s.context.onstatechange = null;
+  if (s.context && s.context.state !== "closed")
+    void s.context.close().catch(() => {});
+  s.context = undefined;
+}
+
+function reviewContext(h: Hub, props: Props) {
+  return JSON.stringify([
+    inputContext(h),
+    h.doc?.id,
+    h.doc?.rev,
+    props.attachments?.map((f) => [f.id, f.rev]),
+  ]);
 }
 
 export default function Voice(props: Props) {
@@ -200,6 +240,7 @@ export default function Voice(props: Props) {
     [full, focus] = useState(false);
   const [language, choose] = useState(prefs.speechLang || "auto");
   const [fallback, offerDefault] = useState("");
+  const [seconds, warn] = useState(0);
   const meter = useRef<HTMLMeterElement>(null);
   const volume = useRef(0);
   const jumping = useRef(false);
@@ -210,6 +251,7 @@ export default function Voice(props: Props) {
   function valid(s: Session) {
     return (
       current.current === s &&
+      (!s.limit || s.limit.active) &&
       latest.current.h.can("voice") &&
       !document.hidden &&
       s.target === destination(latest.current.h, s.mode)
@@ -284,18 +326,7 @@ export default function Voice(props: Props) {
     if (s) {
       resetInput(s);
       interrupt(s, cancel);
-      if (s.node) {
-        s.node.port.onmessage = null;
-        s.node.port.close();
-        s.node.disconnect();
-      }
-      s.stream?.getTracks().forEach((x) => {
-        x.onended = null;
-        x.stop();
-      });
-      if (s.context) s.context.onstatechange = null;
-      if (s.context && s.context.state !== "closed")
-        void s.context.close().catch(() => {});
+      releaseCapture(s);
     }
     status("");
     sub("");
@@ -311,6 +342,13 @@ export default function Voice(props: Props) {
   function end() {
     window.dispatchEvent(new Event("bob:hangup"));
     latest.current.props.setMode("");
+  }
+  function expire(s: Session) {
+    if (current.current !== s) return;
+    // Drop the input and queued audio. An already accepted text request may finish.
+    destroy(false);
+    end();
+    notify(stoppedNotice());
   }
   function lost(s: Session, why: string) {
     if (current.current !== s) return;
@@ -431,6 +469,10 @@ export default function Voice(props: Props) {
   useLayoutEffect(() => {
     const s = current.current;
     if (!s) return;
+    if (s.limit && !s.limit.active) {
+      expire(s);
+      return;
+    }
     if (!valid(s) || h.page !== "chat") {
       end();
       return;
@@ -439,6 +481,26 @@ export default function Voice(props: Props) {
     if (document.querySelector(".chatPane[hidden]")) {
       end();
       return;
+    }
+    if (s.personalReview && s.personalReview !== reviewContext(h, props)) {
+      end();
+      return;
+    }
+    if (
+      s.mode !== "read" &&
+      !s.personalReview &&
+      (h.dialog?.name === "task" || h.dialog?.name === "memory")
+    ) {
+      // Private details may be discussed while reviewing a reminder. Release
+      // the actual device even if a permission prompt is still outstanding.
+      s.personalReview = reviewContext(h, props);
+      s.review = true;
+      s.pendingRefs = undefined;
+      resetInput(s);
+      interrupt(s, false);
+      releaseCapture(s);
+      sub("");
+      status("approval");
     }
     if (h.dialog?.type === "screen" || h.dialog?.type === "camera")
       s.cameraContext ??= inputContext(h);
@@ -742,6 +804,7 @@ export default function Voice(props: Props) {
         hearing("partial");
         return;
       }
+      s.limit?.activity();
       if (s.mode === "dictate" || tooLong) {
         props.change([props.text, text].filter(Boolean).join(" "));
         end();
@@ -809,6 +872,7 @@ export default function Voice(props: Props) {
   function frame(s: Session, samples: Float32Array) {
     if (
       s !== current.current ||
+      !s.limit?.active ||
       !s.vad ||
       !s.context ||
       s.processing ||
@@ -831,6 +895,7 @@ export default function Voice(props: Props) {
     );
     updateMeter(Math.min(1, event.rms * 8));
     if (event.onset) {
+      s.limit?.onset();
       interrupt(s);
       s.scope = scope(h, props, h.catalog.services.stt);
       s.inputContext = inputContext(h);
@@ -867,14 +932,25 @@ export default function Voice(props: Props) {
   }
 
   const allowedTts = !!sv.tts && !(h.local && sv.tts.external);
-  async function start(request: string, msg?: Msg, useDefault = false) {
-    if (!request || current.current || document.hidden) return;
+  async function start(
+    request: string,
+    msg?: Msg,
+    useDefault = false,
+    previous?: Session,
+  ) {
+    if (
+      !request ||
+      (current.current && current.current !== previous) ||
+      document.hidden
+    )
+      return;
     const { h } = latest.current,
       prefs = h.user.prefs;
     const service = h.catalog.services.tts,
       output = !!service && !(h.local && service.external);
-    const s: Session = {
+    const s: Session = previous ?? {
       mode: request,
+      useDefault,
       target: destination(h, request),
       speaker: output,
       muted: false,
@@ -886,14 +962,32 @@ export default function Voice(props: Props) {
       gate: new AudioGate(),
       echoUntil: 0,
     };
+    if (previous) {
+      if (
+        current.current !== previous ||
+        !s.personalReview ||
+        !valid(s) ||
+        latest.current.props.pending ||
+        s.personalReview !== reviewContext(h, latest.current.props)
+      )
+        return;
+      s.personalReview = undefined;
+      s.review = false;
+      s.muted = false;
+      mute(false);
+    }
     current.current = s;
     volume.current = 0;
     focus(
-      request === "talk" && !h.doc && !latest.current.props.attachments?.length,
+      !previous &&
+        request === "talk" &&
+        !h.doc &&
+        !latest.current.props.attachments?.length,
     );
     err("");
     status("connect");
-    sound(output);
+    sound(s.speaker);
+    let connecting: AudioContext | undefined;
     try {
       if (request === "read") {
         if (!msg || !readableSpeech(msg.text))
@@ -905,21 +999,30 @@ export default function Voice(props: Props) {
         respond(s, s.turn, msg.text, true);
         return;
       }
+      s.limit = new MicrophoneLimit(
+        warn,
+        () => expire(s),
+        () => !!s.playing && !s.playing.audio.paused,
+      );
       const ac = captureContext();
+      connecting = ac;
       s.context = ac;
       const stream = await connectMicrophone(
         ac,
         h.user.id,
         useDefault,
-        () => valid(s),
-        (e) => lost(s, e.message),
+        () => valid(s) && s.context === ac,
+        (e) => {
+          if (s.context === ac) lost(s, e.message);
+        },
       );
       if (!stream) return;
-      if (!valid(s)) {
+      if (!valid(s) || s.context !== ac) {
         stream.getTracks().forEach((x) => x.stop());
         return;
       }
       s.stream = stream;
+      s.limit?.activity();
       const track = stream.getAudioTracks()[0];
       // If the device cannot confirm echo cancellation, do not listen to the
       // loudspeaker hands-free. Holding the key also cuts playback immediately.
@@ -955,7 +1058,7 @@ export default function Voice(props: Props) {
       worklet.connect(ac.destination);
       status("listen");
     } catch (e) {
-      if (current.current === s) {
+      if (current.current === s && s.context === connecting) {
         lost(s, (e as Error).message);
         if (e instanceof MissingMicrophone) offerDefault(request);
       }
@@ -963,6 +1066,7 @@ export default function Voice(props: Props) {
   }
 
   function muteMic(s: Session) {
+    if (!s.limit?.activity()) return;
     s.muted = !s.muted;
     resetInput(s);
     mute(s.muted);
@@ -1003,6 +1107,7 @@ export default function Voice(props: Props) {
   }
   function pushStart(s: Session) {
     if (s.muted || s.review || props.pending || s.processing || s.held) return;
+    if (!s.limit?.activity()) return;
     s.held = true;
     enableInput(s, props.pending);
     interrupt(s);
@@ -1107,7 +1212,9 @@ export default function Voice(props: Props) {
           {!full && orb}
           <strong role="status">
             {approval
-              ? labels.approval
+              ? s.personalReview && !props.pending
+                ? t("Mikrofon aus", "Microphone off")
+                : labels.approval
               : paused
                 ? t("Pausiert", "Paused")
                 : muted
@@ -1237,7 +1344,9 @@ export default function Voice(props: Props) {
           }}
         />
       )}
-      {mic && (s.manual || s.review || (!full && caption)) && (
+      <VoiceTimeout seconds={seconds} limit={s.limit} />
+      {(s.personalReview ||
+        (mic && (s.manual || s.review || (!full && caption)))) && (
         <div className="row wrap voiceEntry">
           {s.manual && !s.review && (
             <button
@@ -1271,7 +1380,13 @@ export default function Voice(props: Props) {
           {s.review && (
             <button
               type="button"
+              disabled={props.pending}
               onClick={() => {
+                if (s.personalReview) {
+                  void start(s.mode, undefined, s.useDefault, s);
+                  return;
+                }
+                if (!s.limit?.activity(true)) return;
                 s.review = false;
                 status("listen");
                 sub("");

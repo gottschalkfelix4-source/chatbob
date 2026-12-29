@@ -12,6 +12,7 @@ from .db import check, db, encode, now, seal, unseal, valid
 from .model_catalog import (
     DEFAULTS,
     LEVELS,
+    automatic_caps,
     cache_catalog,
     cached_report,
     documented_caps,
@@ -23,6 +24,17 @@ from .model_catalog import (
     output_profile,
     preset,
     refresh,
+    versioned_values,
+)
+from .model_evidence import (
+    manual_cap,
+    output_field,
+    parameter_available,
+    reported_limits,
+    require_output_field,
+    require_text_profile,
+    test_evidence,
+    transport_profile,
 )
 from .network import headers_for, normalize, resolve, route
 from .policy import current, grant, listing, make, require, resource
@@ -118,6 +130,7 @@ class Connection(BaseModel):
 
 class Model(BaseModel):
     expectedRev: int | None = Field(default=None, ge=1, strict=True)
+    connectionRev: int | None = Field(default=None, ge=1, strict=True)
     catalogAt: int | None = Field(default=None, ge=1, strict=True)
     name: str
     connection: str
@@ -126,12 +139,16 @@ class Model(BaseModel):
     tags: list[str] = []
     icon: str = ""
     license: str = ""
-    context: int = Field(default=8192, ge=256, le=1000000000)
+    context: int = Field(default=8192, ge=1, le=1000000000, strict=True)
     input: int | None = Field(default=None, ge=1, le=1000000000, strict=True)
-    output: int = Field(default=1024, ge=1, le=1000000000)
+    output: int = Field(default=1024, ge=1, le=1000000000, strict=True)
     reported: dict = {}
     manualLimits: list[Literal["input", "context", "output"]] | None = None
-    runtime: int | None = Field(None, ge=256, le=1000000000)
+    runtime: int | None = Field(None, ge=1, le=1000000000, strict=True)
+    runtimeInput: int | None = Field(None, ge=1, le=1000000000, strict=True)
+    runtimeOutput: int | None = Field(None, ge=1, le=1000000000, strict=True)
+    outputField: Literal["auto", "max_tokens", "max_completion_tokens"] = "auto"
+    resetCaps: list[str] = Field(default_factory=list, max_length=len(CAPS))
     priceIn: float | None = Field(None, ge=0, allow_inf_nan=False)
     priceOut: float | None = Field(None, ge=0, allow_inf_nan=False)
     currency: str = "EUR"
@@ -143,10 +160,18 @@ class Model(BaseModel):
     allowedGroups: list[str] = []
 
 
-def sanitized(obj):
+def sanitized(obj, *, owner=False):
     m = obj["meta"]
     if obj["kind"] == "model":
-        return {k: v for k, v in m.items() if k not in ("allowedUsers", "allowedGroups", "limits")}
+        public = {
+            k: v for k, v in m.items() if k not in ("allowedUsers", "allowedGroups", "limits", "testedCaps")
+        }
+        if not owner:
+            public["caps"] = {
+                name: {k: v for k, v in info.items() if k != "reason"}
+                for name, info in m.get("caps", {}).items()
+            }
+        return public
     return {k: m[k] for k in ("url", "protocol", "internal", "forwarding", "active", "personal")}
 
 
@@ -210,7 +235,19 @@ def get_model(c, p, mid, local=False):
     # Use the same non-persistent profile in the picker and in send/plan validation.
     profile = {**cfg, **effort_profile(cfg, conn["meta"]), **output_profile(cfg, conn["meta"])}
     profile["documentedCaps"] = documented_caps(cfg, conn["meta"])
-    return {**m, "meta": profile}, conn
+    profile["availableParams"] = sorted(enabled_params(profile))
+    profile["catalogStatus"] = catalog_status(conn, cfg)
+    return {**m, "meta": profile}, {**conn, "meta": transport_profile(conn["meta"], profile)}
+
+
+def catalog_status(co, cfg):
+    """Absence from a list does not revoke a manually registered exact ID."""
+    cache = co["meta"].get("modelCatalog")
+    if not cache:
+        return "manual"
+    if not any(row["id"] == cfg["exact"] for row in cache["models"]):
+        return "missing"
+    return "partial" if cfg.get("retained") else "listed"
 
 
 def guard_for(p, conn, feature=None, mid=None, service=None, extra=None):
@@ -251,7 +288,8 @@ def service_for(c, p, kind, local, consent):
     check(not (local and external(conn)), "Nur lokal · externer Dienst gesperrt")
     check(not external(conn) or consent is True, "Externer Versand nicht bestätigt", 428)
     if kind in HELPERS:
-        helper_model(c, p, kind, conn, sv, local)
+        helper = helper_model(c, p, kind, conn, sv, local)
+        conn = {**conn, "meta": transport_profile(conn["meta"], helper["meta"])}
     else:
         # A service can use an ID absent from the chat catalogue. If an
         # administrator explicitly disabled that exact ID here, respect it.
@@ -277,6 +315,7 @@ def helper_model(c, p, kind, conn, sv, local):
     )
     check(row, "Zuerst das Dienstmodell als Chatmodell freigeben", 409)
     model, _ = get_model(c, p, row["id"], local)
+    require_text_profile(model["meta"])
     if kind == "ocr":
         check(
             conn["meta"]["protocol"] == "chat"
@@ -302,7 +341,7 @@ def catalog(p: User):
                         "id": m["id"],
                         "rev": m["rev"],
                         "name": m["name"],
-                        **sanitized(m),
+                        **sanitized(m, owner=m["owner"] == p.id),
                         "provider": co["name"],
                         "target": co["meta"]["url"],
                         "protocol": co["meta"]["protocol"],
@@ -377,6 +416,9 @@ def connections(p: User):
                                 "manualLimits": sorted(legacy_manual(m["meta"], preset(c, co))),
                                 **output_profile(m["meta"], cfg),
                                 "documentedCaps": documented_caps(m["meta"], cfg),
+                                "automaticCaps": automatic_caps(m["meta"], cfg),
+                                "availableParams": sorted(enabled_params(m["meta"])),
+                                "catalogStatus": catalog_status(co, m["meta"]),
                             },
                         }
                         for m in listing(c, p, "model", "manage")
@@ -463,6 +505,18 @@ async def save_connection(oid: str, body: Connection, p: User):
             )
             check(old["meta"]["personal"] == body.personal, "Besitzbereich ist fest", 422)
             check_audience(c, body, old["meta"])
+            # Rotating a key or adjusting a route must not implicitly remove
+            # an allowlist, clear a budget, or reactivate a paused destination.
+            for name in (
+                "active",
+                "restricted",
+                "allowedModels",
+                "allowedUsers",
+                "allowedGroups",
+                "limits",
+            ):
+                if name not in body.model_fields_set and name in old["meta"]:
+                    cfg[name] = old["meta"][name]
             if not key and not body.removeKey and secret(c, old):
                 check(
                     all(
@@ -527,6 +581,7 @@ def apply_limits(c, co, body, cfg, previous):
         else {}
     )
     trusted = cached_report(co, cfg["exact"]) or cfg["reported"] or None
+    cfg["retained"] = previous.get("retained", {})
     manual = manual_on_save(body, previous, preset(c, co))
     check("input" not in manual or cfg["input"] is not None, "Manuelle Eingabegrenze fehlt", 422)
     if body.manualLimits is not None:
@@ -535,10 +590,15 @@ def apply_limits(c, co, body, cfg, previous):
                 cfg[name] = value
     refresh(cfg, trusted, manual)
     check(
-        cfg["context"] > cfg["output"] or (trusted and "output" not in manual),
+        cfg["context"] > cfg["output"]
+        or (trusted and "output" not in manual)
+        or ("context" not in manual and reported_limits(cfg)["context"]),
         "Kontext muss größer als Ausgabe sein",
         422,
     )
+
+
+MODEL_BOUNDS = ("input", "context", "output", "runtime", "runtimeInput", "runtimeOutput", "outputField")
 
 
 @router.post("/models/preview")
@@ -547,6 +607,7 @@ def preview_limits(body: Model, p: User):
     with db() as c:
         p = current(c, p.session)
         co = manage(c, p, body.connection)
+        check(body.connectionRev in (None, co["rev"]), "Verbindung inzwischen geändert", 409)
         cfg = body.model_dump()
         cfg["exact"] = valid(body.exact, 300)
         row = c.one(
@@ -562,28 +623,40 @@ def preview_limits(body: Model, p: User):
             409,
         )
         previous = old["meta"] if old else {}
-        for field in ("input", "context", "output", "runtime"):
+        for field in MODEL_BOUNDS:
             if field not in body.model_fields_set and field in previous:
                 cfg[field] = previous[field]
         cfg["caps"] = previous.get("caps", {})
+        cfg["testedCaps"] = test_evidence(previous)
         apply_limits(c, co, body, cfg, previous)
-        return {
-            k: cfg.get(k)
-            for k in ("input", "context", "output", "runtime", "manualLimits", "reported", "separateLimits")
-        } | output_profile(cfg, co["meta"])
+        automatic = automatic_caps(cfg, co["meta"])
+        observed = {**cfg, "caps": automatic}
+        return (
+            {
+                k: cfg.get(k)
+                for k in (*MODEL_BOUNDS, "manualLimits", "reported", "retained", "separateLimits")
+            }
+            | output_profile(cfg, co["meta"])
+            | {
+                "automaticCaps": automatic,
+                "offeredParams": [k for k in PARAMS if parameter_available(observed, k)],
+                "catalogStatus": catalog_status(co, cfg),
+            }
+        )
 
 
 @router.put("/models/{mid}")
 def save_model(mid: str, body: Model, p: User):
-    cfg = body.model_dump(exclude={"name", "expectedRev", "catalogAt"})
+    cfg = body.model_dump(exclude={"name", "expectedRev", "catalogAt", "connectionRev", "resetCaps"})
     cfg["exact"] = valid(body.exact, 300)
     checked_limits(body.limits)
-    check(set(body.caps) <= set(CAPS), "Fähigkeiten prüfen", 422)
+    check(set(body.caps) | set(body.resetCaps) <= set(CAPS), "Fähigkeiten prüfen", 422)
     validate_params(body.params)
     with db(True) as c:
         p = current(c, p.session)
         p.recent()
         co = manage(c, p, body.connection)
+        check(body.connectionRev in (None, co["rev"]), "Verbindung inzwischen geändert", 409)
         if body.catalogAt is not None:
             snapshot = cached_report(co, cfg["exact"])
             check(snapshot and snapshot["at"] == body.catalogAt, "Katalog geändert. Liste neu öffnen.", 409)
@@ -592,7 +665,6 @@ def save_model(mid: str, body: Model, p: User):
             not (cfg["personal"] and (body.allowedUsers or body.allowedGroups)),
             "Persönliche Modelle bleiben privat",
         )
-        check_audience(c, body)
         check(
             not c.one(
                 """SELECT 1 FROM resources WHERE kind='model' AND id!=? AND json_extract(meta,'$.connection')=?
@@ -614,21 +686,54 @@ def save_model(mid: str, body: Model, p: User):
                 422,
             )
             previous = old["meta"]
-            for name in ("input", "context", "output", "runtime", "params"):
-                if name not in body.model_fields_set and name in previous:
+            # The normal catalogue deliberately excludes grants and quotas.
+            # Editors must submit an explicit clear, never infer it from that
+            # projection. Keep every omitted field of a partial profile update.
+            for name in cfg.keys() - body.model_fields_set - {"reported", "caps", "personal"}:
+                if name in previous:
                     cfg[name] = previous[name]
+        check_audience(c, body, previous)
         prev = previous.get("caps", {})
         cfg["caps"] = {**prev}
+        cfg["testedCaps"] = test_evidence(previous)
+        for key in body.resetCaps:
+            cfg["caps"].pop(key, None)
         for k, v in body.caps.items():
-            if prev.get(k) == v:
+            if prev.get(k) == v or k in body.resetCaps:
+                continue
+            prior = prev.get(k) or {}
+            if (
+                isinstance(v, dict)
+                and prior.get("state") == v.get("state")
+                and prior.get("source") == v.get("source")
+                and (
+                    prior.get("state") in ("tested", "reported")
+                    or prior.get("source") in ("reported", "retained")
+                    or manual_cap(prior)
+                    and "reason" not in v
+                )
+            ):
+                # The same report can acquire a new timestamp without a
+                # semantic revision. Never turn its denial into an override.
                 continue
             check(
                 isinstance(v, dict) and v.get("state") in ("manual", "unknown", "unsupported"),
                 "Fähigkeitsstatus prüfen",
                 422,
             )
-            cfg["caps"][k] = {"state": v["state"], "reason": valid(v.get("reason", "Manuell")), "at": now()}
+            if v["state"] == "unknown":
+                cfg["caps"].pop(k, None)
+                continue
+            check(
+                isinstance(v.get("reason"), str) and v["reason"].strip(),
+                "Manuelle Fähigkeit begründen",
+                422,
+            )
+            cfg["caps"][k] = {"state": v["state"], "reason": valid(v["reason"]), "at": now()}
         apply_limits(c, co, body, cfg, previous)
+        if cfg["outputField"] != previous.get("outputField", "auto") and cfg["outputField"] != "auto":
+            check(co["meta"]["protocol"] == "chat", "Ausgabefeld nur für Chat Completions", 422)
+            require_output_field(output_field(cfg, co["meta"]))
         for param, value in cfg["params"].items():
             if param in previous.get("params", {}) and value == previous["params"][param]:
                 continue
@@ -653,11 +758,18 @@ def save_model(mid: str, body: Model, p: User):
                 mid,
             )
             m = resource(c, mid)
-        c.run("DELETE FROM grants WHERE object=?", mid)
-        for group in body.allowedGroups:
-            grant(c, m, "group", group, ["use"])
-        for uid in body.allowedUsers:
-            grant(c, m, "user", uid, ["use"])
+        for field, audience in (("allowedUsers", "user"), ("allowedGroups", "group")):
+            if field not in body.model_fields_set:
+                continue
+            # Do not silently renew an expired or revoked grant on a routine
+            # profile save. Only a deliberate change of recipients can do so.
+            before, after = set(previous.get(field, [])), set(cfg[field])
+            for target in before - after:
+                c.run(
+                    "DELETE FROM grants WHERE object=? AND audience=? AND target=?", mid, audience, target
+                )
+            for target in after - before:
+                grant(c, m, audience, target, ["use"])
         c.audit(p.id, "model.save", mid)
         return {"id": mid}
 
@@ -699,7 +811,9 @@ def parameter_preview(body: ParameterPreview, p: User):
                     "settings": settings,
                     "origin": origin,
                     "effectiveLimits": m["meta"]["effectiveLimits"],
+                    "wireOutput": m["meta"]["wireOutput"],
                     "available": sorted(enabled_params(m["meta"])),
+                    "catalogStatus": m["meta"]["catalogStatus"],
                 }
             )
     return {"items": result}
@@ -851,17 +965,25 @@ def probe_target(c, user, oid, body, exact):
         not co["meta"]["allowedModels"] or exact in co["meta"]["allowedModels"], "Modell nicht zugelassen"
     )
     row = c.one(
-        """SELECT id FROM resources WHERE kind='model' AND deleted IS NULL
+        """SELECT id,rev FROM resources WHERE kind='model' AND deleted IS NULL
         AND json_extract(meta,'$.connection')=? AND json_extract(meta,'$.exact')=?""",
         oid,
         exact,
     )
+    # Direct API calls without a preview may target the current exact ID.
+    # Once any binding is present, reject incomplete legacy dialogs too. A
+    # deleted profile can be recreated with the same exact ID and revision.
+    if {"modelId", "modelRev", "connectionRev"}.intersection(body):
+        check(
+            row
+            and body.get("modelId") == row["id"]
+            and type(body.get("modelRev")) is int
+            and body["modelRev"] == row["rev"]
+            and type(body.get("connectionRev")) is int,
+            "Modell inzwischen geändert. Testvorschau erneut öffnen.",
+            409,
+        )
     model = get_model(c, user, row["id"])[0] if row else None
-    check(
-        body.get("modelRev") is None or model and model["rev"] == body["modelRev"],
-        "Modell inzwischen geändert",
-        409,
-    )
     return co, model
 
 
@@ -872,6 +994,7 @@ def probe_preview(oid: str, body: dict, p: User):
         user = current(c, p.session)
         co, model = probe_target(c, user, oid, body, exact)
         counts = probe_limits(model, co, cached_report(co, exact))
+        meta = model["meta"] if model else {"reported": cached_report(co, exact) or {}}
         _, warnings = reserve(c, user, counts, model, co)
         return {
             **counts,
@@ -879,8 +1002,10 @@ def probe_preview(oid: str, body: dict, p: User):
             "currency": model["meta"].get("currency", "EUR") if model else None,
             "message": PROBE_MESSAGES[0]["content"],
             "route": protocols.chat_endpoint(co["meta"], exact, False),
+            "wireOutput": output_field(meta, co["meta"]),
             "streamRoute": protocols.chat_endpoint(co["meta"], exact),
             "connectionRev": co["rev"],
+            "modelId": model["id"] if model else None,
             "modelRev": model["rev"] if model else None,
         }
 
@@ -902,6 +1027,14 @@ async def probe(oid: str, body: dict, p: User):
     def verify(c, user):
         fresh, target = probe_target(c, user, oid, body, exact)
         check(fresh["rev"] == co["rev"], "Verbindung geändert", 409)
+        if action == "models":
+            # Discovery updates cached metadata, not the connection revision.
+            # Do not let a delayed response overwrite a newer catalogue.
+            check(
+                fresh["meta"].get("modelCatalog") == co["meta"].get("modelCatalog"),
+                "Katalog geändert. Liste neu öffnen.",
+                409,
+            )
         if exact:
             check(
                 (target and (target["id"], target["rev"])) == (model and (model["id"], model["rev"])),
@@ -924,8 +1057,10 @@ async def probe(oid: str, body: dict, p: User):
                 report["usage"] = spend
                 spend["currency"] = model["meta"].get("currency", "EUR") if model else None
                 output = ""
+                limited = False
+                wire = transport_profile(cfg, model["meta"] if model else {"reported": evidence or {}})
                 generator = protocols.stream_response(
-                    cfg,
+                    wire,
                     key,
                     exact,
                     PROBE_MESSAGES,
@@ -937,11 +1072,16 @@ async def probe(oid: str, body: dict, p: User):
                     async for ch in generator:
                         if ch.usage:
                             usage.update(ch.usage)
+                        if ch.finish in protocols.LIMIT_REASONS:
+                            limited = True
                         output = (output + ch.text)[:4096]
                         if action == "cancel" and output.strip():
                             break
                 finally:
                     await generator.aclose()
+                if limited:
+                    report["outputLimited"] = True
+                    raise HTTPException(502, "Ausgabelimit bei Modelltest erreicht · Antwort unvollständig")
                 check(output.strip(), "Anbieter lieferte keinen Text", 502)
                 report["answer"] = (output.replace(key, "***") if key else output)[:200]
     except HTTPException as e:
@@ -953,9 +1093,44 @@ async def probe(oid: str, body: dict, p: User):
         user = current(c, p.session)
         fresh = verify(c, user)
         cfg = fresh["meta"]
+        if model:
+            report["modelRev"] = model["rev"]
+            report["outputField"] = model["meta"]["wireOutput"]["name"]
+        if action in ("chat", "stream") and report["ok"] and model:
+            obj = resource(c, model["id"])
+            before = versioned_values(obj["meta"])
+            tests = test_evidence(obj["meta"])
+            for k in ["text", "stream"] if action == "stream" else ["text"]:
+                previous = obj["meta"]["caps"].get(k, {})
+                tests[k] = {"state": "tested", "at": report["at"], "connectionRev": co["rev"]}
+                if manual_cap(previous):
+                    continue
+                obj["meta"]["caps"][k] = tests[k]
+            obj["meta"]["testedCaps"] = tests
+            if before == versioned_values(obj["meta"]):
+                c.run("UPDATE resources SET meta=? WHERE id=?", encode(obj["meta"]), model["id"])
+            else:
+                c.run(
+                    "UPDATE resources SET meta=?,rev=rev+1,updated=? WHERE id=?",
+                    encode(obj["meta"]),
+                    now(),
+                    model["id"],
+                )
+                report["modelRev"] += 1
         cfg.setdefault("tests", {})[action] = {
             k: report[k]
-            for k in ("at", "ok", "ms", "error", "exact", "supportCode", "failure")
+            for k in (
+                "at",
+                "ok",
+                "ms",
+                "error",
+                "exact",
+                "supportCode",
+                "failure",
+                "outputLimited",
+                "modelRev",
+                "outputField",
+            )
             if k in report
         }
         if action == "models" and report["ok"]:
@@ -966,20 +1141,4 @@ async def probe(oid: str, body: dict, p: User):
             c.run("UPDATE resources SET meta=? WHERE id=?", encode(cfg), oid)
         result = "ok" if report["ok"] else report.get("failure", "failed")
         c.audit(p.id, "probe." + action, oid, result, report.get("supportCode"))
-        if action in ("chat", "stream") and report["ok"] and model:
-            obj = resource(c, model["id"])
-            for k in ["text", "stream"] if action == "stream" else ["text"]:
-                previous = obj["meta"]["caps"].get(k, {})
-                if (
-                    previous.get("state") in ("manual", "unsupported")
-                    and previous.get("source") != "reported"
-                ):
-                    continue
-                obj["meta"]["caps"][k] = {"state": "tested", "at": now(), "connectionRev": co["rev"]}
-            c.run(
-                "UPDATE resources SET meta=?,rev=rev+1,updated=? WHERE id=?",
-                encode(obj["meta"]),
-                now(),
-                model["id"],
-            )
     return report

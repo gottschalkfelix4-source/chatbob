@@ -16,7 +16,18 @@ def field(value):
 def fields(value):
     if not isinstance(value, dict):
         return {}
-    return {field(k): v for k, v in islice(value.items(), 256)}
+    result = {}
+    for k, v in islice(value.items(), 256):
+        key = field(k)
+        if key in result:
+            # Aliases such as maxOutputTokens and max_output_tokens can both
+            # occur in gateway metadata. Their order must not widen a limit.
+            if type(v) is bool and type(result[key]) is bool:
+                v = v and result[key]
+            elif x := limit([{key: result[key]}, {key: v}], key):
+                v = x
+        result[key] = v
+    return result
 
 
 def aliases(rows):
@@ -68,6 +79,7 @@ PARAMS = aliases(
     }
 )
 LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"}
+OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
 INPUTS = {
     "image": "vision",
     "images": "vision",
@@ -126,6 +138,8 @@ def modality(values, direction, flag):
 def reported_capabilities(sources, kind, methods):
     caps = {}
     params = {}
+    output_fields = {}
+    explicit_list = False
     effort = []
 
     def flag(name, enabled):
@@ -134,6 +148,8 @@ def reported_capabilities(sources, kind, methods):
             caps[name] = enabled and caps.get(name, True)
 
     def parameter(name, enabled):
+        if name in OUTPUT_FIELDS and type(enabled) is bool:
+            output_fields[name] = enabled and output_fields.get(name, True)
         if name in PARAMS and type(enabled) is bool:
             normalized = PARAMS[name]
             params[normalized] = enabled and params.get(normalized, True)
@@ -178,6 +194,9 @@ def reported_capabilities(sources, kind, methods):
             raw = src.get(key)
             if key == "parameters" and not isinstance(raw, list):
                 continue
+            # A declared, empty list differs from no information at all.
+            if isinstance(raw, list) and key != "parameters":
+                explicit_list = True
             descriptors = raw[:128] if isinstance(raw, list) else [fields(raw).get("reasoning_effort")]
             for entry in descriptors:
                 details = fields(entry)
@@ -225,9 +244,22 @@ def reported_capabilities(sources, kind, methods):
         flag("reasoning", True)
         params.setdefault("reasoning_effort", True)
     if caps.get("reasoning") is False:
-        params.pop("reasoning_effort", None)
+        params["reasoning_effort"] = False
         effort = []
-    return caps, [name for name, allowed in params.items() if allowed], effort
+    result = {
+        "caps": caps,
+        "params": [name for name, allowed in params.items() if allowed],
+        "effort": effort,
+    }
+    if explicit_list or result["params"]:
+        # A lone supports_seed flag says nothing about temperature. Complete
+        # supported_parameters arrays, including empty arrays, are different.
+        result["paramsRestricted"] = explicit_list
+    if denied := sorted(name for name, allowed in params.items() if not allowed):
+        result["deniedParams"] = denied
+    if output_fields:
+        result["outputFields"] = output_fields
+    return result
 
 
 def model_info(raw: dict) -> dict | None:
@@ -266,7 +298,7 @@ def model_info(raw: dict) -> dict | None:
     if not kind:
         families = {KINDS[m] for m in methods if m in KINDS}
         kind = next(iter(families)) if len(families) == 1 else "unknown"
-    caps, params, effort = reported_capabilities(sources, kind, methods)
+    evidence = reported_capabilities(sources, kind, methods)
     return {
         "id": mid,
         "context": limit(
@@ -282,7 +314,55 @@ def model_info(raw: dict) -> dict | None:
             "max_output_tokens output_token_limit max_output_token_limit output_tokens_limit max_completion_tokens max_output_length",
         ),
         "kind": kind,
-        "caps": caps,
-        "params": params,
-        "effort": effort,
+        **evidence,
     }
+
+
+def merge_model_info(first, other):
+    """Combine duplicate exact IDs. A later row may narrow an earlier grant, never widen it."""
+    for key in ("context", "input", "output"):
+        if other.get(key):
+            first[key] = min(first.get(key) or other[key], other[key])
+    for name, allowed in other.get("caps", {}).items():
+        first["caps"][name] = allowed and first["caps"].get(name, True)
+    fields_a = first.get("outputFields", {})
+    fields_b = other.get("outputFields", {})
+    if fields_b:
+        # An explicit list of supported output fields narrows the available
+        # choices. Two disjoint lists must not cause a speculative request.
+        first["outputFields"] = {
+            key: fields_a.get(key, not any(fields_a.values()))
+            and fields_b.get(key, not any(fields_b.values()))
+            for key in fields_a.keys() | fields_b.keys()
+        }
+    deny = set(first.get("deniedParams", ())) | set(other.get("deniedParams", ()))
+    if first.get("paramsRestricted"):
+        if other.get("paramsRestricted"):
+            first["params"] = [v for v in first["params"] if v in other["params"]]
+    elif other.get("paramsRestricted"):
+        first["params"] = other["params"].copy()
+        first["paramsRestricted"] = True
+    elif other["params"]:
+        first["params"] = list(dict.fromkeys(first["params"] + other["params"]))
+        first["paramsRestricted"] = False
+    if first["effort"] and other["effort"]:
+        first["effort"] = [v for v in first["effort"] if v in other["effort"]]
+        if not first["effort"]:
+            first["caps"]["reasoning"] = False
+    elif other["effort"]:
+        first["effort"] = other["effort"].copy()
+    if first["caps"].get("reasoning") is False:
+        deny.add("reasoning_effort")
+    if deny:
+        first["deniedParams"] = sorted(deny)
+        first["params"] = [name for name in first["params"] if name not in deny]
+    if "reasoning_effort" in deny or (
+        first.get("paramsRestricted") and "reasoning_effort" not in first["params"]
+    ):
+        first["effort"] = []
+    if first["kind"] != other["kind"]:
+        first["kindConflict"] = True
+        # Preserve the first descriptor for display. Conflicting service types
+        # must not silently become the default transcription/embedding service.
+        if first["kind"] in ("embedding", "rerank", "stt", "tts"):
+            first["kind"] = "unknown"

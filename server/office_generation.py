@@ -14,6 +14,7 @@ from io import BytesIO
 
 from fastapi import HTTPException
 
+from . import calculated_sheet
 from .db import check
 
 INK = "173650"
@@ -107,6 +108,8 @@ def instruction(ext: str, request: str = "") -> str:
             purpose[ext] += (
                 " Falls keine Spalten vorgegeben sind, verwende " + ", ".join(template.fields) + "."
             )
+    elif ext == "xlsx" and (calculation := calculated_sheet.intent(request)):
+        purpose[ext] = calculation.instruction() + " Beende die Antwort direkt nach der letzten Datenzeile."
     return (
         "Schreibe in der Sprache der Anfrage direkt den fertigen Dokumentinhalt in Markdown, beginnend mit # Titel. "
         + purpose[ext]
@@ -144,6 +147,8 @@ def instruction_for(formats: list[str], request: str) -> str:
                 result += " Keine Beispieldaten."
             if template.customer:
                 result += " Ohne eigene Feldvorgaben verwende " + ", ".join(template.fields) + "."
+        elif "xlsx" in formats and (calculation := calculated_sheet.intent(request)):
+            result += calculation.instruction()
     if "xlsx" in formats or charts_requested(request):
         result += (
             " Erstelle einen eigenen ## Abschnitt für die Markdown-Tabelle mit Trennzeile. "
@@ -191,7 +196,7 @@ def _looks_like_prose(line, delim):
     )
 
 
-def _table(lines, index, ext):
+def _table(lines, index, ext, *, calculating=False):
     if index + 1 >= len(lines):
         return None
     line, after = lines[index : index + 2]
@@ -211,9 +216,21 @@ def _table(lines, index, ext):
         while index < len(lines) and delim in lines[index]:
             if _looks_like_prose(lines[index], delim):
                 break
-            row = next(csv.reader([lines[index]], delimiter=delim, skipinitialspace=True))
+            row = next(
+                csv.reader([lines[index]], delimiter=delim, skipinitialspace=True, strict=calculating)
+            )
             if rows and len(row) != len(rows[0]):
-                break
+                if not calculating:
+                    break
+                # An optional trailing separator must never truncate the
+                # remaining records and leave a plausible partial total.
+                width = len(rows[0])
+                check(
+                    len(row) > width and all(not extra.strip() for extra in row[width:]),
+                    "Unvollständige oder zusätzliche Spalten in der Rechentabelle.",
+                    422,
+                )
+                row = row[:width]
             rows.append([s.strip() for s in row])
             index += 1
         if len(rows) < 2:
@@ -231,7 +248,7 @@ def _table(lines, index, ext):
     return Block("table", rows=rows), index
 
 
-def _parse(ext, text):
+def _parse(ext, text, *, calculating=False):
     check(isinstance(text, str) and text.strip(), "Die Antwort enthält keinen Dokumentinhalt.", 422)
     check(len(text) <= 130000, BIG, 413)
     lines = unicodedata.normalize("NFC", UNSAFE.sub("", text)).strip().splitlines()
@@ -263,7 +280,7 @@ def _parse(ext, text):
             blocks.append(Block("break"))
         elif ext == "xlsx" and re.match(r"^[^|\t;:]{1,70}:\s+", s):
             blocks.append(Block("body", re.sub(r"^[-*+•]\s+", "", s)))
-        elif t := _table(lines, i - 1, ext):
+        elif t := _table(lines, i - 1, ext, calculating=calculating):
             table, i = t
             blocks.append(table)
         elif m := re.match(r"^[-*+•]\s+(.+)", s):
@@ -404,13 +421,16 @@ def _typed(value, header):
             except ValueError:
                 return value, None
     m = re.fullmatch(
-        r"(?i)(€|EUR|CHF|USD|GBP|\$|£)?\s*([+-]?[0-9][0-9.,\u00a0\u202f ]*)\s*(%|€|EUR|CHF|USD|GBP|\$|£)?",
+        r"(?i)(€|EUR|CHF|USD|GBP|\$|£|Euro)?\s*([+-]?[0-9][0-9.,\u00a0\u202f ]*)\s*(%|€|EUR|CHF|USD|GBP|\$|£|Euro)?",
         value,
     )
     if not m or (m[1] and m[3]):
         return value, None
     num = m[2].strip()
     if re.match(r"[+-]?0\d", num) or sum(ch.isdigit() for ch in num) > 15:
+        return value, None
+    num = calculated_sheet.normalize_grouping(num, m[1] or m[3] or header)
+    if num is None:
         return value, None
     if re.fullmatch(r"[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?", num):
         num = "".join(num.split())
@@ -550,7 +570,7 @@ def _sheet_chart(ws, series, offset):
     ws.add_chart(chart, f"A{end + 2 + offset * 22}")
 
 
-def _excel(title, blocks, template=None, comparisons=()):
+def _excel(title, blocks, template=None, comparisons=(), calculation=None, chart=False):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -564,6 +584,11 @@ def _excel(title, blocks, template=None, comparisons=()):
     book.properties.creator = "Chatbob"
 
     def page(name, rows, typed=True):
+        compute = calculation is not None and calculation.rows is rows
+        if compute:
+            name = calculation.request.sheet or name
+            if name.casefold() == calculation.request.report.casefold():
+                name = "Data" if calculation.request.english else "Daten"
         check(len(book.worksheets) < 60, BIG, 413)
         base = re.sub(r"[\\/*?:\[\]']", " ", name).strip()[:29] or "Daten"
         names = {s.casefold() for s in book.sheetnames}
@@ -681,6 +706,8 @@ def _excel(title, blocks, template=None, comparisons=()):
             ws.row_dimensions[y].height = min(390, max(28 if y == head else 21, lines * 16 + 6))
         if len(rows) > 1:
             ws.auto_filter.ref = f"A{head}:{get_column_letter(len(widths))}{head + len(rows) - 1}"
+        if compute:
+            calculated_sheet.write(ws, calculation, chart)
         for offset, series in enumerate(comparisons):
             if series.rows is rows:
                 _sheet_chart(ws, series, offset)
@@ -707,6 +734,10 @@ def _excel(title, blocks, template=None, comparisons=()):
             [["Abschnitt", "Inhalt"], *(notes or [[title, ""]])],
             False,
         )
+    if calculation:
+        from .sheets import save
+
+        return save(book)
     return binary(book)
 
 
@@ -1000,10 +1031,24 @@ def build(ext: str, text: str, request: str = "", *, appendix=()) -> tuple[str, 
     """Produce native bytes. The caller validates with the editor parser before storage."""
     check(ext in DEFAULT, "Dokumentformat nicht unterstützt", 422)
     try:
-        title, blocks = _parse(ext, text)
-        if ext == "xlsx" and (template := _template(request)):
+        from .chat_files import requested_name
+
+        template = _template(request) if ext == "xlsx" else None
+        plan = calculated_sheet.intent(request) if ext == "xlsx" and not template else None
+        title, blocks = _parse(ext, text, calculating=bool(plan))
+        name = requested_name(request, ext)
+        if template:
             title, blocks = _template_blocks(title, blocks, template)
             raw = _excel(title, blocks, template)
+        elif plan:
+            table, layout = calculated_sheet.choose(blocks, plan)
+            table.rows = layout.rows
+            # Keep additional structured sheets but never turn commentary
+            # or a hand-written total into a competing report.
+            blocks = calculated_sheet.workbook_blocks(blocks, table, plan)
+            blocks.extend(appendix)
+            raw = _excel(title, blocks, calculation=layout, chart=charts_requested(request))
+            calculated_sheet.verify(raw, layout, charts_requested(request))
         else:
             comparisons = _comparisons(blocks, request) if ext in ("xlsx", "pptx") else []
             blocks.extend(appendix)
@@ -1011,7 +1056,7 @@ def build(ext: str, text: str, request: str = "", *, appendix=()) -> tuple[str, 
                 raw = (_excel if ext == "xlsx" else _slides)(title, blocks, comparisons=comparisons)
             else:
                 raw = (_word if ext == "docx" else _pdf)(title, blocks)
-        return _filename(title, ext), raw
+        return _filename(name or title, ext), raw
     except HTTPException:
         raise
     except (ValueError, TypeError, OverflowError, csv.Error, RecursionError):

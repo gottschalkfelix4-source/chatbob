@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, Download, FileLock2 } from "lucide-react";
-import { call, type Msg, type Obj, type Ref, run, save, t, url } from "./api";
+import {
+  call,
+  type Msg,
+  type Obj,
+  type Ref,
+  region,
+  run,
+  save,
+  t,
+  url,
+} from "./api";
 import { KindIcon } from "./ui";
 import { useHub } from "./state";
 import { AnswerActivity } from "./AnswerActivity";
@@ -433,6 +443,16 @@ export default function GeneratedFile({ m }: { m: Msg }) {
   const file = slots[0];
   if (!file) return unavailable();
   const detail = (m.meta.outputs?.[0] ?? m.meta.generated).outline || {};
+  const total =
+    typeof detail.total === "number" && Number.isFinite(detail.total)
+      ? detail.total.toLocaleString(region, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }) +
+        (typeof detail.unit === "string" && detail.unit
+          ? " " + detail.unit
+          : "")
+      : "";
   const title = file.name.replace(/\.[^.]+$/, "");
   const labels = Array.isArray(detail.headers)
     ? detail.headers.filter((s: unknown) => typeof s === "string")
@@ -442,22 +462,36 @@ export default function GeneratedFile({ m }: { m: Msg }) {
       <div className="generatedSummary">
         <strong>{title}</strong>
         {t(" ist fertig.", " is ready.")}
-        {detail.slides
-          ? t(
-              ` Die Präsentation hat ${detail.slides} ${detail.slides === 1 ? "Folie" : "Folien"}.`,
-              ` The presentation has ${detail.slides} ${detail.slides === 1 ? "slide" : "slides"}.`,
-            )
-          : detail.pages > 1
-            ? t(
-                ` Das PDF hat ${detail.pages} Seiten.`,
-                ` The PDF has ${detail.pages} pages.`,
-              )
-            : detail.rows > 0 && labels.length > 0 && detail.sheets === 1
-              ? t(
-                  ` Die Tabelle hat ${detail.rows} ${detail.rows === 1 ? "Datenzeile" : "Datenzeilen"}.`,
-                  ` The table has ${detail.rows} ${detail.rows === 1 ? "data row" : "data rows"}.`,
-                )
-              : ""}
+        {total ? (
+          <span
+            title={
+              typeof detail.address === "string" ? detail.address : undefined
+            }
+          >
+            {t(
+              ` ${detail.rows} ${detail.rows === 1 ? "Posten ergibt" : "Posten ergeben"} zusammen `,
+              ` ${detail.rows} ${detail.rows === 1 ? "item totals" : "items total"} `,
+            )}
+            <strong>{total}</strong>.
+          </span>
+        ) : detail.slides ? (
+          t(
+            ` Die Präsentation hat ${detail.slides} ${detail.slides === 1 ? "Folie" : "Folien"}.`,
+            ` The presentation has ${detail.slides} ${detail.slides === 1 ? "slide" : "slides"}.`,
+          )
+        ) : detail.pages > 1 ? (
+          t(
+            ` Das PDF hat ${detail.pages} Seiten.`,
+            ` The PDF has ${detail.pages} pages.`,
+          )
+        ) : detail.rows > 0 && labels.length > 0 && detail.sheets === 1 ? (
+          t(
+            ` Die Tabelle hat ${detail.rows} ${detail.rows === 1 ? "Datenzeile" : "Datenzeilen"}.`,
+            ` The table has ${detail.rows} ${detail.rows === 1 ? "data row" : "data rows"}.`,
+          )
+        ) : (
+          ""
+        )}
         {labels.length > 0 && (
           <p>
             {t("Spalten", "Columns")} · {labels.join(", ")}

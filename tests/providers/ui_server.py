@@ -33,6 +33,7 @@ def run(root, first=False):
     port = 18447 if first else 18449
     a = None if first else start()
     base = f"http://127.0.0.1:{port}/mock/"
+    discoveries = {}
 
     async def resolve(url, internal=False):
         assert internal and url.startswith(base)
@@ -43,6 +44,28 @@ def run(root, first=False):
         guard()
         if url == base + "manual/team/v1/models":
             raise HTTPException(502, "Anbieter verweigert Zugriff")
+        if url.startswith(base + "evidence-"):
+            count = discoveries[url] = discoveries.get(url, 0) + 1
+            row = {"id": "local/sample", "mode": "chat"}
+            if count == 2:
+                return {"data": [row]}
+            if count == 3:
+                return {"data": []}
+            return {
+                "data": [
+                    {
+                        **row,
+                        "max_input_tokens": 1048576,
+                        "max_output_tokens": 65536,
+                        "supported_parameters": [
+                            "temperature",
+                            "max_completion_tokens" if count == 1 else "max_tokens",
+                        ],
+                        "supports_streaming": True,
+                        "supports_vision": False,
+                    }
+                ]
+            }
         return {
             "data": [
                 {
@@ -59,14 +82,29 @@ def run(root, first=False):
     async def reply(cfg, key, mid, messages, settings, guard, stream):
         if cfg["url"] == base + "manual/team/v1":
             assert mid == "local/sample" and not stream
+        elif cfg["url"] == base + "diagnose":
+            assert mid == "local/sample" and not stream and settings["max_tokens"] in (5, 16)
+            assert cfg["_outputField"]["name"] == "max_completion_tokens"
         else:
             assert cfg["url"] == base + "probe" and mid == "local/sample" and settings["max_tokens"] == 16
         assert messages == [{"role": "user", "content": "Answer briefly: 2+3=?"}]
         guard()
+        if settings["max_tokens"] == 5:
+            yield protocols.Chunk(
+                "Abgeschnittenes Fragment",
+                {"prompt_tokens": 12, "completion_tokens": 5},
+                "max_completion_tokens",
+            )
+            return
         yield protocols.Chunk("5", {"prompt_tokens": 12, "completion_tokens": 1}, "stop")
 
     async def conversation(cfg, key, mid, messages, settings, guard, stream):
-        assert cfg["url"] == base + "manual/team/v1" and mid == "local/sample"
+        if cfg["url"] == base + "budget":
+            assert settings == {"max_tokens": 16, "temperature": 0}
+            assert cfg["_outputField"]["name"] == "max_completion_tokens"
+        else:
+            assert cfg["url"] == base + "manual/team/v1"
+        assert mid == "local/sample"
         assert messages[-1] == {"role": "user", "content": "Wie viel ist 2 + 3?"}
         guard()
         yield protocols.Chunk(

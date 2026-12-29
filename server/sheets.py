@@ -124,7 +124,7 @@ def rename_chart(sheet, number, value):
 
 def render_book(raw):
     book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
-    calc = Calculator(book)
+    calc = Calculator(book, trace=True)
     check(
         0 < len(book.worksheets) <= 80 and sum(len(s._cells) for s in book.worksheets) <= 80000,
         "Arbeitsmappe zu groß",
@@ -171,6 +171,8 @@ def render_book(raw):
                 "state": status,
                 "type": c.data_type,
             }
+            if c.data_type == "f" and not status and (refs := calc.inputs.get((s.title, c.coordinate))):
+                cell["inputs"] = refs
             cells[c.coordinate] = cell
             font = c.font
             if font.color is not None and font.color.type == "rgb":
@@ -343,13 +345,27 @@ def typed(raw, old=None):
         return raw[1:]
     if old and (old.number_format == "@" or old.data_type == "s" and old.value is not None):
         return raw
+    if old and old.number_format and old.number_format != "General":
+        from .calculated_sheet import _CASH, number_input
+        from .table_math import unit
+
+        marker = unit(old.number_format)
+        if marker and marker not in ("ambiguous", "%") and len(raw) <= 64 and _CASH.fullmatch(raw.strip()):
+            return number_input(raw, money=True, unit=marker)
     s = raw.replace("€", "").replace("\u00a0", "").strip()
     if re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", s):
         return datetime.strptime(s, "%d.%m.%Y")
     if re.fullmatch(r"-?0\d+", s):
         return raw
-    if "," in s:
-        s = s.replace(".", "").replace(",", ".")
+    if "," in s and "." in s:
+        if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+\.\d+%?", s):
+            s = s.replace(",", "")
+        elif re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})+,\d+%?", s):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            return raw
+    elif "," in s:
+        s = s.replace(",", ".")
     elif re.fullmatch(r"[+-]?\d{1,3}(\.\d{3})+", s) and "€" in raw:
         s = s.replace(".", "")
     if len(s) < 17 and re.fullmatch(r"[-+]?\d+(\.\d+)?%?", s):
@@ -459,6 +475,11 @@ def edit_book(raw, ops, *, extend=None, table=None):
     if extend:
         name, last = extend
         check(name in book.sheetnames and not book[name].protection.sheet, "Blatt geschützt", 422)
+        if table and (calc := table.get("calculation")):
+            from .calculated_growth import input_value, relocate, validate_rows
+
+            check(validate_rows(table, ops) == last, "Zeilenbereich prüfen", 422)
+            relocate(book, book[name], calc, table["start"], last)
         _extend_rows(book[name], last)
     if table and table["columns"] < 64:
         header = f"{table['sheet']}!{get_column_letter(table['columns'] + 1)}{table['header']}"
@@ -470,6 +491,9 @@ def edit_book(raw, ops, *, extend=None, table=None):
                 break
     for change in ops:
         k = change.get("op", "set")
+        if k == "appendRow":
+            check(extend and table and table.get("calculation"), "Berechnete Tabelle fehlt", 422)
+            k = "set"
         name, coord = split_ref(change["target"], book.worksheets[0].title)
         val = change.get("value")
         if k == "addSheet":
@@ -498,6 +522,8 @@ def edit_book(raw, ops, *, extend=None, table=None):
             check(a == c and b == d, "Einzelne Zelle als Ziel wählen", 422)
             cell = sheet[coord]
             check(not isinstance(cell, xl.cell.cell.MergedCell), "Verbundene Zelle", 422)
+            if change.get("op") == "appendRow":
+                val = input_value(calc, a, val)
             assign(cell, val)
         elif k in ("bold", "format", "fill"):
             for row in sheet.iter_rows(min_row=b, max_row=d, min_col=a, max_col=c):
@@ -532,6 +558,10 @@ def edit_book(raw, ops, *, extend=None, table=None):
             sort_records(sheet, (a, b, c, d), val, change.get("sortBy"))
         else:
             raise HTTPException(422, "Unbekannte Tabellenaktion")
+    if extend and table and (calc := table.get("calculation")):
+        from .calculated_growth import complete
+
+        complete(book[table["sheet"]], calc, table["start"], extend[1])
     from .office_checks import verify_cells
 
     raw = save(book)

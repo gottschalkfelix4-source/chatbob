@@ -2,11 +2,11 @@
 
 Selbst gehosteter KI-Arbeitsbereich für Text, Sprache und Dokumente. Die Oberfläche läuft im Browser, die Daten liegen auf deinem Server. Du entscheidest, welche Modellanbieter und Funktionen die einzelnen Konten verwenden dürfen.
 
-**Version 0.7.1 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+**Version 0.8.0 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
 
-In 0.7.1 bleiben hochgeladene Dateien am Eingabefeld. Du kannst eine Datei anklicken oder gleich eine Änderung beschreiben. Während die KI daran arbeitet, zeigt die [Live-Ansicht](docs/DOCUMENT-CHECKS.md) den Entwurf. Die neue Aktivitätsanzeige begleitet Suche, Antwort und Dateierstellung. Am Modellnamen lässt sich der Denkaufwand stufenweise verstellen.
+**Neu in 0.8.0** · Chatbob kann [Excel-Kostenpläne mit Formeln](docs/DOCUMENT-CHECKS.md#rechentabellen) erstellen. Beschreibe Mengen, Einzelpreise, Summenzeile und bei Bedarf ein Berichtsblatt mit Diagramm. In der Vorschau siehst du die Rechnung, kannst Zellbezügen folgen und mehrere Werte auf einmal einfügen. Frage im Chat nach dem Unterschied zur vorigen Version oder ergänze weitere Positionen.
 
-Weitere Neuerungen betreffen [Projekte und die Bibliothek](docs/LIBRARY.md), [Sprachchat](docs/VOICE.md), [persönliche Erinnerungen](docs/MEMORY-CHECKS.md), [Projektaufgaben](docs/TASKS.md) und die [Verwaltung](docs/OPERATIONS.md).
+Ein Klick auf die Quellennummer führt zur [Textstelle für die jeweilige Aussage](docs/RESEARCH.md#eine-aussage-prüfen). Im [Sprachchat](docs/VOICE.md) lassen sich [Termine und Dateiprüfungen](docs/TASKS.md) vorbereiten und verschieben. Die [Anbieterverwaltung](docs/PROVIDER-CHECKS.md#grenzen-und-parameter) zeigt, woher die Grenzen eines Modells kommen und welche Werte für die nächste Antwort gelten.
 
 **Bestehende Installation aktualisieren**
 
@@ -32,10 +32,10 @@ Zum Pausieren und Weiterarbeiten genügen `docker compose stop` und `docker comp
 Eine neue Installation startet über das Unraid-Terminal. Das Skript richtet zwei DockerMan-Vorlagen ein, prüft die Images und fragt nach der Bindung des Webdienstes. Prüfe [Installationsweg und Voraussetzungen](docs/UNRAID.md) und [Skript](deploy/unraid/install.sh) vor dem Ausführen.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
-Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.7.1` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.7.1`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.7.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.7.1).
+Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.8.0` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.8.0`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.8.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.8.0).
 
 ## Möglichkeiten
 

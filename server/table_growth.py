@@ -22,8 +22,17 @@ def source_column(ref, name, first, last):
     sheet, _, cells = ref.rpartition("!")
     if sheet != quote_sheetname(name):
         return None
-    m = re.fullmatch(r"\$([A-Z]{1,2})\$(\d+):\$\1\$(\d+)", cells)
-    return column_index_from_string(m[1]) if m and (int(m[2]), int(m[3])) == (first, last) else None
+    m = re.fullmatch(r"\$([A-Z]{1,2})\$(\d+)(?::\$\1\$(\d+))?", cells)
+    if m and (int(m[2]), int(m[3] or m[2])) == (first, last):
+        return column_index_from_string(m[1])
+    return None
+
+
+def longer_reference(ref, last):
+    """Excel uses a single absolute cell instead of a range for one item."""
+    sheet, _, cells = ref.rpartition("!")
+    start = cells.split(":", 1)[0]
+    return f"{sheet}!{start}:{start.rsplit('$', 1)[0]}${last}"
 
 
 def growth_limit(sheet):
@@ -72,7 +81,7 @@ def extend_charts(sheet, bottom, last):
     for chart in sheet._charts:
         serie = chart.series[0]
         for ref in (serie.val.numRef, serie.cat.numRef or serie.cat.strRef):
-            ref.f = ref.f.rsplit("$", 1)[0] + "$" + str(last)
+            ref.f = longer_reference(ref.f, last)
             if hasattr(ref, "numCache"):
                 ref.numCache = None
             if hasattr(ref, "strCache"):
@@ -91,7 +100,7 @@ def expected_growth(original, updated, ops):
     for op in ops:
         name, _, coord = op["target"].rpartition("!")
         if (
-            op.get("op", "set") == "set"
+            op.get("op", "set") in ("set", "appendRow")
             and name == original["name"]
             and re.fullmatch(r"[A-Z]{1,2}\d{1,5}", coord)
         ):

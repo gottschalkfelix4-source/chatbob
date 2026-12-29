@@ -95,7 +95,61 @@ class _Excerpt:
         )
 
 
-def creation(text: str, formats: list[str], final: bool = False) -> dict | None:
+def _show_calculation(out, spec, names, values, n, amount, unit, chart):
+    from .calculated_sheet import grand_total, product
+
+    col = spec["result"]
+    out.data["calculation"] = {
+        "result": col,
+        "price": spec["price"],
+        "unit": unit,
+        "total": amount if spec["summary"] else None,
+        "footer": n + 1 if spec["summary"] else 0,
+        "link": out.text(spec["report"], 32),
+        "formula": grand_total(col, n) if spec["summary"] else product(spec["quantity"], spec["price"], n),
+        "chart": [{"label": out.text(name, 40), "value": v} for name, v in zip(names[-6:], values[-6:])]
+        if chart
+        else [],
+        "partial": bool(chart and len(values) > 6),
+        "direction": chart or "",
+    }
+
+
+def _preview_plan(out, section, table, plan, request, final):
+    from .calculated_sheet import layout
+    from .office_generation import charts_requested
+
+    if not plan or len(table) < 2:
+        return False
+    try:
+        spec = layout(table, plan)
+    except HTTPException:
+        # A partial line or ambiguous input is never a computed result.
+        return False
+    if not spec:
+        return False
+    out.table(plan.sheet or section, spec.rows[0], spec.display_rows())
+    _show_calculation(
+        out,
+        {
+            "result": spec.result,
+            "quantity": spec.quantity,
+            "price": spec.price,
+            "summary": plan.summary,
+            "report": plan.report,
+        },
+        [r[0] for r in spec.rows[1:]],
+        spec.values,
+        len(spec.rows),
+        spec.total,
+        spec.unit,
+        plan.chart_type(len(spec.inputs)) if charts_requested(request) else "",
+    )
+    out.data["calculation"]["pending"] = not final
+    return True
+
+
+def creation(text: str, formats: list[str], final: bool = False, *, request="") -> dict | None:
     """Parse only completed lines, using the same Markdown grammar as build()."""
     if (
         not isinstance(text, str)
@@ -114,11 +168,21 @@ def creation(text: str, formats: list[str], final: bool = False) -> dict | None:
     # its closing delimiter is not available to the regular document parser.
     text = _FENCE.sub("", text.lstrip(), count=1)
     ext = "xlsx" if "xlsx" in formats else formats[0]
+    plan = None
+    if ext == "xlsx" and request:
+        from .calculated_sheet import intent
+        from .chat_files import requested_name
+        from .office_generation import _template
+
+        if not _template(request):
+            plan = intent(request)
     try:
-        title, blocks = _parse(ext, text)
+        title, blocks = _parse(ext, text, calculating=bool(plan))
     except (HTTPException, ValueError, csv.Error):
         return None
     out = _Excerpt("create", list(dict.fromkeys(formats)), title)
+    if ext == "xlsx" and request and (label := requested_name(request, ext)):
+        out.data["title"] = out.text(label, 82)
     section = title
     lines = []
     slides = []
@@ -141,7 +205,9 @@ def creation(text: str, formats: list[str], final: bool = False) -> dict | None:
                 table = [header]
         if table:
             tables += 1
-            out.table(section, table[0], table[1:])
+            if not _preview_plan(out, section, table, plan, request, final):
+                out.data.pop("calculation", None)
+                out.table(section, table[0], table[1:])
             if "pptx" in formats:
                 if slide_lines:
                     slides.append((section, slide_lines))
@@ -284,6 +350,34 @@ def _sheet(out, view, focus, filled):
     )
     if sheet["cols"] > len(columns) or len(view["sheets"]) > 1:
         out.data["truncated"] = True
+    if sheet is view["sheets"][0] and header == 1 and sheet.get("filter"):
+        from .calculated_growth import recognize
+        from .table_math import unit
+
+        if spec := recognize(view["sheets"]):
+            end = range_boundaries(sheet["filter"])[3]
+            result = get_column_letter(spec["result"])
+            cells = sheet["cells"]
+            values = [cells.get(result + str(i), {}).get("value") for i in range(2, end + 1)]
+            total = cells.get(result + str(end + 1), {}).get("value")
+            if all(type(v) in (float, int) and math.isfinite(v) for v in values) and (
+                not spec["summary"] or type(total) in (float, int)
+            ):
+                names = [cells.get(f"A{i}", {}).get("value") for i in range(2, end + 1)]
+                from .table_growth import source_column
+
+                chart = next(
+                    (
+                        c["direction"]
+                        for c in sheet["charts"]
+                        if c.get("direction") in ("col", "bar")
+                        and source_column(c.get("range"), name, 2, end) == spec["result"]
+                    ),
+                    "",
+                )
+                _show_calculation(
+                    out, spec, names, values, end, total, unit(cells[result + "2"]["format"]) or "", chart
+                )
 
 
 def _document(out, view, focus):
@@ -338,7 +432,12 @@ def _edit(p, ref, text, fill, final):
     if not ops or len(ops) > 250:
         return None
     for op in ops:
-        if set(op) != {"target", "before", "value"} or not isinstance(op["target"], str):
+        fields = (
+            {"target", "before", "value", "op"}
+            if fill and fill.get("calculation")
+            else {"target", "before", "value"}
+        )
+        if set(op) != fields or not isinstance(op["target"], str):
             return None
         for atom in (op["before"], op["value"]):
             if (

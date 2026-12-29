@@ -56,3 +56,27 @@
   max-width: 100%;
   font-size: 13px;
 }
+.answerPassages {
+  overflow-wrap: anywhere;
+}
+.answerPassages section {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+  min-width: 0;
+}
+.answerPassages blockquote {
+  margin: 0;
+  font-size: 15px;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.answerPassages button {
+  white-space: normal;
+  min-height: 40px;
+}
+.answerPassages .tag {
+  margin-inline-start: 6px;
+}

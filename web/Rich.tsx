@@ -2,6 +2,7 @@ import {
   createContext,
   isValidElement,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -103,13 +104,19 @@ const plugins = [gfm, math];
 const none: any[] = [];
 type Props = {
   text: string;
-  cite?: (i: number) => void;
+  cite?: (i: number, occurrence: number) => void;
+  evidenceOnly?: boolean;
   extra?: any[];
   streaming?: boolean;
   outline?: boolean;
 };
 
-const Block = memo(function Block({ text, cite, extra = none }: Props) {
+const Block = memo(function Block({
+  text,
+  cite,
+  evidenceOnly,
+  extra = none,
+}: Props) {
   return (
     <Markdown
       remarkPlugins={plugins}
@@ -125,14 +132,28 @@ const Block = memo(function Block({ text, cite, extra = none }: Props) {
           <em>{alt || t("Bild blockiert", "Image blocked")}</em>
         ),
         a: ({ href, children }) =>
-          cite && href && /^#source-[1-9]\d?$/.test(href) ? (
+          cite &&
+          href &&
+          /^#source-[1-9]\d?$/.test(href) &&
+          String(children) === href.slice(8) ? (
             <button
+              type="button"
+              aria-label={t("Quelle ", "Source ") + href.slice(8)}
               className="researchRef"
-              onClick={() => cite(Number(href.slice(8)) - 1)}
+              onClick={(event) => {
+                const button = event.currentTarget;
+                const refs = button
+                  .closest(".prose")
+                  ?.querySelectorAll(".researchRef");
+                cite(
+                  Number(href.slice(8)) - 1,
+                  refs ? Array.from(refs).indexOf(button) : -1,
+                );
+              }}
             >
               {children}
             </button>
-          ) : linkAllowed(href) ? (
+          ) : !evidenceOnly && linkAllowed(href) ? (
             <a href={href} target="_blank" rel="noopener noreferrer nofollow">
               {children}
             </a>
@@ -146,7 +167,13 @@ const Block = memo(function Block({ text, cite, extra = none }: Props) {
   );
 });
 
-export function Render({ text, cite, streaming, outline }: Props) {
+export function Render({
+  text,
+  cite,
+  evidenceOnly,
+  streaming,
+  outline,
+}: Props) {
   // Keep the same visible Markdown tree while optional syntax support loads.
   // A late code fence should never replace the whole answer with plain text.
   const [extensions, setExtensions] =
@@ -174,6 +201,16 @@ export function Render({ text, cite, streaming, outline }: Props) {
         : extensions.syntax
       : none;
   const root = useRef<HTMLDivElement>(null);
+  // Keep the actual inline button mounted while its dialog opens. The caller
+  // can refresh its message and handler without losing keyboard focus on close.
+  const citation = useRef(cite);
+  useLayoutEffect(() => {
+    citation.current = cite;
+  }, [cite]);
+  const onCite = useCallback(
+    (i: number, occurrence: number) => citation.current?.(i, occurrence),
+    [],
+  );
   const jump = useRef<HTMLElement | null>(null);
   const [sections, setSections] = useState<HTMLElement[]>([]);
   const index = !!outline && !streaming && text.length >= 800;
@@ -215,7 +252,13 @@ export function Render({ text, cite, streaming, outline }: Props) {
         value={!streaming ? extensions?.Formula : undefined}
       >
         {(streaming ? previewBlocks(text) : [text]).map((part, i) => (
-          <Block key={i} text={part} cite={cite} extra={extra} />
+          <Block
+            key={i}
+            text={part}
+            cite={cite ? onCite : undefined}
+            evidenceOnly={evidenceOnly}
+            extra={extra}
+          />
         ))}
       </FormulaContext.Provider>
     </div>

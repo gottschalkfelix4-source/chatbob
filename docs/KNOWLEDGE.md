@@ -24,6 +24,16 @@ Lange Textstellen werden an Absätzen, Sätzen oder Wörtern mit einem kleinen �
 
 Im Chat wählt die Sammlung lokal bis zu acht passende Dateien mit ihrem aktuellen gespeicherten Stand aus. Die Kontextübersicht nennt Datei, Revision und verwendete Fundstellen. Ein früher ausgewählter Stand lässt sich ausdrücklich als Dateianhang verwenden. Dokumente werden als unzuverlässige Nutzdaten eingebettet. Für Summen über alle Zeilen **Tabellen analysieren** verwenden. Ein Satz von Fundstellen kann keine vollständige Auswertung ersetzen.
 
+## Welche Stellen hat das Modell gelesen?
+
+Bei einer abgeschlossenen eigenen Antwort öffnet **Verwendete Ausschnitte** die tatsächlich übergebenen Textstellen der jeweiligen Datei. Die Ansicht zeigt die Fassung, die Herkunft aus Anhang, Sammlung oder Projektwissen und gegebenenfalls die Überschrift, den Tabellenbezug oder einen OCR-Hinweis. **Fundstelle öffnen** führt in die verwendete Fassung, auch wenn bereits eine neuere existiert. Eine markierte Stelle zeigt, welche Information dem Modell vorlag. Ob sie eine konkrete Antwort stützt, muss man am Inhalt prüfen.
+
+Das funktioniert für lokal ausgewählte Suchtreffer, längere Dokumente und ausdrücklich markierte Textbereiche bis 16.000 Zeichen. Für eine solche Auswahl wird nur der markierte Inhalt angezeigt. Bei älteren Antworten, vollständig eingebetteten kurzen Dateien, Rechenergebnissen oder Bearbeitungsaufträgen können weiterhin die normalen Quellenverweise ohne diese zusätzliche Ansicht erscheinen. Webquellen haben eine eigene [Prüfung pro Aussage](RESEARCH.md#eine-aussage-prüfen).
+
+Für den erneuten Aufruf speichert Chatbob in den Antwortmetadaten die Positionen von höchstens acht Ausschnitten pro Datei sowie einen Prüfwert für die Extraktion und die gewählten Teile. Es entsteht keine weitere Kopie des Dokumenttexts. Der lokale Volltextindex lässt sich löschen. Die Ansicht kann die Stellen bei Bedarf aus den vorhandenen Daten im Arbeitsspeicher rekonstruieren. Dafür gibt es keinen neuen Modellaufruf und keine Übertragung an einen Suchdienst.
+
+Die aktuelle Sitzung benötigt Zugriff auf die Antwort, Ansicht und Nutzung der Datei sowie je nach Herkunft die Freigabe für Wissen, Sammlung und Projekt. Für Sammlungen muss die Datei weiterhin dazugehören. Der Server prüft diese Rechte vor und nach der Rekonstruktion. Vor dem Öffnen und bei der Rückkehr zum Browser-Tab fragt die Ansicht erneut an. Wenn sich die Extraktion etwa durch eine andere Texterkennung geändert hat, bleibt die alte Stelle gesperrt. Dann die Datei neu abfragen.
+
 ## Optionale Dienste und Abrechnung
 
 1. Die Administration ordnet **Embeddings** und gegebenenfalls **Reranking** je eine freigegebene Verbindung und eine genaue Modell-ID zu. Beide Dienste können eine Preisobergrenze in Euro je Aufruf haben.
@@ -45,6 +55,8 @@ uv run --offline --frozen python -m pytest -q tests/test_knowledge.py tests/test
 Am 29.12.2026 bestanden 62 gezielte Serverprüfungen sowie fünf Chromium-Abläufe auf einer temporären Instanz mit Testdienst auf dem eigenen Rechner. Der Testbestand enthält unter anderem 120 ähnlich formulierte Einsatzfragen, eine Versandtabelle, ein Handbuch, eine lange Zeile mit Sonderzeichen sowie 210 Schichtangaben und eine kurze Kontaktdatei. Geprüft wurden Tabellenbezüge, ähnlich geschriebene Ortsnamen, exakte Wortfolgen, die Auswahl einer kurzen Quelle für den ersten Vektorstapel und die exakten Zeichenpositionen bei begrenztem Platz. Die künstlichen Testvektoren prüfen den Ablauf. Die fachliche Qualität echter Modelle bleibt offen.
 
 Die Datenschutzprüfungen T05, T21 und T23 umfassen fremde Dateiverweise in Listen, Versionswechsel, Papierkorb, Datenexport, nachträglich entzogene Freigaben, Änderungen der Texterkennung, einen falschen Projektbezug, die lokale Grenze vor dem Dienstaufruf sowie eine Dokumentanweisung, Daten weiterzuleiten und eine Erinnerung zu speichern. Das Dokument blieb im simulierten Modellaufruf als fremder Inhalt gekennzeichnet. Die Anweisung löste weder eine Aktion noch eine Änderung der Freigaben oder des Gedächtnisses aus. Bei 360 und 1440 Pixel Breite prüfte Chromium unter anderem die historische Indexwahl und das Ablehnen einer in einem zweiten Fenster entfernten Referenz.
+
+Die ergänzenden [Prüfungen für Belegfenster und Fundstellensprünge](RESEARCH.md#belegfenster-und-einzelprüfung-reproduzieren) vergleichen jede angezeigte Stelle mit dem tatsächlichen Inhalt der synthetischen Modellanfrage. Sie prüfen außerdem ein begrenztes Kontextfenster, das Entfernen des Indexes, eine historische Fassung, geänderte Texterkennung, entzogene Nutzungsrechte, das Entfernen aus einer Sammlung und einen Projektwechsel. Chromium prüft den Sprung zum markierten Bereich innerhalb einer langen Zeile bei 360 und 1.366 Pixel Breite.
 
 ## Ganze Tabellen auswerten
 

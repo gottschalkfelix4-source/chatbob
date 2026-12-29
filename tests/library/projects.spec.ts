@@ -256,7 +256,12 @@ for (const width of [1366, 360]) {
         }),
       ).toBeVisible();
       if (width === 360) await button(page, "Navigation öffnen").click();
-      const item = button(page, "Bereinigte Kopie").first();
+      // Earlier cases leave identically named copies in projects. Only the
+      // just-opened private copy can be shared with this recipient.
+      const item = button(page, "Bereinigte Kopie").and(
+        page.locator('[aria-current="page"]'),
+      );
+      await expect(item).toHaveCount(1);
       await item.click({ button: "right" });
       await page.getByRole("menuitem", { name: "Teilen", exact: true }).click();
       await lookup.fill("robin@example.test");
@@ -264,6 +269,13 @@ for (const width of [1366, 360]) {
         options.locator("option").filter({ hasText: "Konto · Marie" }),
       ).toHaveCount(1);
       await options.selectOption({ index: 1 });
+      await expect
+        .poll(() =>
+          calls.some((u) =>
+            u.endsWith("/api/items/" + saved.id + "/share/review"),
+          ),
+        )
+        .toBe(true);
       const approve = d.getByLabel("Inhalt und Auswirkungen geprüft");
       await expect(approve).toBeVisible();
       await expect(d).toContainText("1 berechtigtes Konto");

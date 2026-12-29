@@ -5,6 +5,16 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .db import check, decode, encode, now
+from .model_evidence import (
+    manual_cap,
+    observed_caps,
+    output_field,
+    parameter_available,
+    positive,
+    reported_limits,
+    retain,
+    test_evidence,
+)
 
 LIMITS = ("input", "context", "output")
 PRESET_URL = "https://api.airouter.ch/v1"
@@ -48,13 +58,7 @@ def airouter_chat(connection):
 
 def effort_profile(cfg, connection):
     """Derive controls at read time, including on installations with an older cached catalogue."""
-    reported = cfg.get("reported") or {}
-    params = reported.get("params") or []
-    if (
-        cfg.get("caps", {}).get("reasoning", {}).get("state") == "unsupported"
-        or (reported.get("caps") or {}).get("reasoning") is False
-        or (params and "reasoning_effort" not in params)
-    ):
+    if not parameter_available(cfg, "reasoning_effort"):
         return {"effort": [], "effortSource": "unsupported"}
     levels = [v for v in LEVELS if v in (cfg.get("effort") or [])]
     if levels:
@@ -80,19 +84,19 @@ def documented_caps(cfg, connection):
         supported.append("video")
     raw = cfg.get("reported") or {}
     caps = raw.get("caps") or {}
-    params = raw.get("params") or []
     param_for = {"tools": "tools", "reasoning": "reasoning_effort", "structured": "response_format"}
     return {
         k: {"state": "documented", "at": AI_ROUTER_CHECKED, "source": "airouter-docs"}
         for k in supported
         if k not in cfg.get("caps", {})
         and k not in caps
-        and not (k in param_for and params and param_for[k] not in params)
+        and not (k in param_for and not parameter_available(cfg, param_for[k]))
     }
 
 
-def positive(value):
-    return value if type(value) is int and 0 < value <= 10**9 else None
+def automatic_caps(cfg, connection):
+    observed = observed_caps(cfg)
+    return {**documented_caps({**cfg, "caps": observed}, connection), **observed}
 
 
 def smallest(*values):
@@ -100,12 +104,15 @@ def smallest(*values):
 
 
 def effective_limits(cfg, connection=None):
-    raw = cfg.get("reported") or {}
+    raw = reported_limits(cfg)
     context = cfg.get("context")
     output = cfg.get("output")
     # This endpoint reports separate ceilings. Its documented combined window
     # is also binding for long input. A newer explicit report takes precedence.
-    if connection and cfg.get("exact") in AI_ROUTER_CONTEXT and airouter_chat(connection):
+    projected = cfg.get("documentedLimits", {})
+    if cfg.get("exact") in AI_ROUTER_CONTEXT and (
+        (connection and airouter_chat(connection)) or (connection is None and projected)
+    ):
         manual = cfg.get("manualLimits")
         # A partial model list must not reactivate synthetic startup values.
         # Legacy profiles lacking ownership information remain conservative.
@@ -119,8 +126,8 @@ def effective_limits(cfg, connection=None):
             output = AI_ROUTER_OUTPUT
     return {
         "context": smallest(context, cfg.get("runtime"), raw.get("context")),
-        "input": smallest(cfg.get("input"), raw.get("input")),
-        "output": smallest(output, raw.get("output")),
+        "input": smallest(cfg.get("input"), cfg.get("runtimeInput"), raw.get("input")),
+        "output": smallest(output, cfg.get("runtimeOutput"), raw.get("output")),
     }
 
 
@@ -131,22 +138,21 @@ def output_profile(cfg, connection):
     limits = effective_limits(cfg, connection)
     documented = {}
     if cfg.get("exact") in AI_ROUTER_CONTEXT and airouter_chat(connection):
-        raw = cfg.get("reported") or {}
+        raw = reported_limits(cfg)
         if not positive(raw.get("context")):
             documented["context"] = AI_ROUTER_CONTEXT[cfg["exact"]]
         if not positive(raw.get("output")):
             documented["output"] = AI_ROUTER_OUTPUT
-    return {"effectiveLimits": limits, "defaultOutput": limits["output"], "documentedLimits": documented}
+    return {
+        "effectiveLimits": limits,
+        "defaultOutput": limits["output"],
+        "documentedLimits": documented,
+        "wireOutput": output_field(cfg, connection),
+    }
 
 
 def enabled_params(cfg):
-    supported = (cfg.get("reported") or {}).get("params") or []
-    blocked = cfg.get("caps", {}).get("reasoning", {}).get("state") == "unsupported"
-    return {
-        k: v
-        for k, v in cfg["params"].items()
-        if (not supported or k in supported) and not (blocked and k == "reasoning_effort")
-    }
+    return {k: v for k, v in cfg["params"].items() if parameter_available(cfg, k)}
 
 
 def preset(c, co):
@@ -204,48 +210,58 @@ def manual_on_save(body, old, starter):
 def refresh(cfg, report, manual):
     """Keep author-set values and separately enforce all lower provider/runtime ceilings."""
     previous = cfg.get("reported") or {}
+    prior_limits = reported_limits(cfg)
+    retained = retain(previous, cfg.get("retained", {}), report)
+    if retained:
+        cfg["retained"] = retained
+    else:
+        cfg.pop("retained", None)
     cfg["manualLimits"] = [k for k in LIMITS if k in manual]
     cfg.setdefault("input", None)
     cfg["reported"] = report or {}
     if not report:
         report = {}
+    limits = reported_limits(cfg)
     for k in ("input", "output"):
         if k not in manual:
-            if positive(report.get(k)):
-                cfg[k] = report[k]
-            elif previous.get(k):
+            if limits[k]:
+                cfg[k] = limits[k]
+            elif prior_limits[k]:
                 cfg[k] = DEFAULTS[k]
     cfg["separateLimits"] = False
     if "context" not in manual:
-        if positive(report.get("context")):
-            cfg["context"] = report["context"]
-        elif positive(report.get("input")):
+        if limits["context"]:
+            cfg["context"] = limits["context"]
+        elif limits["input"]:
             # There is no combined provider ceiling. This upper bound only combines
             # two separately enforced limits for clients requiring a numeric budget.
-            cfg["context"] = min(10**9, report["input"] + cfg["output"])
+            cfg["context"] = min(10**9, limits["input"] + cfg["output"])
             cfg["separateLimits"] = True
-        elif previous.get("context") or previous.get("input"):
+        elif prior_limits["context"] or prior_limits["input"]:
             cfg["context"] = DEFAULTS["context"]
     cfg["effectiveLimits"] = effective_limits(cfg)
     cfg["defaultOutput"] = cfg["effectiveLimits"]["output"]
     cfg["effort"] = [v for v in report.get("effort", []) if v in LEVELS]
-    # Only the report itself can grant the "reported" state. A tested or manual
-    # state survives later discovery and stays distinguishable from a negative report.
-    caps = {
-        k: v
-        for k, v in cfg.get("caps", {}).items()
-        if v.get("state") != "reported" and v.get("source") != "reported"
-    }
+    # Keep neutral probes separately so removing an override can recover their
+    # genuine source. A new denial invalidates a previous positive probe.
+    tests = test_evidence(cfg)
     for k, value in report.get("caps", {}).items():
-        if k in caps and caps[k].get("state") != "unknown":
-            continue
-        caps[k] = {
-            "state": "reported" if value else "unsupported",
-            "source": "reported",
-            "at": report["at"],
-            "connectionRev": report["connectionRev"],
-        }
-    cfg["caps"] = caps
+        if not value and previous.get("caps", {}).get(k) is not False:
+            tests.pop(k, None)
+    if tests:
+        cfg["testedCaps"] = tests
+    else:
+        cfg.pop("testedCaps", None)
+    caps = cfg.get("caps", {})
+    observed = observed_caps({**cfg, "caps": {}})
+    cfg["caps"] = {
+        **observed,
+        **{
+            k: value
+            for k, value in caps.items()
+            if manual_cap(value) or (value.get("state") == "unknown" and k not in observed)
+        },
+    }
 
 
 def cached_report(co, exact):
@@ -268,10 +284,15 @@ def versioned_values(profile):
         data["reported"] = {k: v for k, v in data["reported"].items() if k != "at"}
     data["caps"] = {
         k: {name: value for name, value in cap.items() if name != "at"}
-        if cap.get("source") == "reported"
+        if cap.get("source") == "reported" or cap.get("state") == "tested"
         else cap
         for k, cap in data.get("caps", {}).items()
     }
+    if "testedCaps" in data:
+        data["testedCaps"] = {
+            k: {name: value for name, value in cap.items() if name != "at"}
+            for k, cap in data["testedCaps"].items()
+        }
     return data
 
 
@@ -324,7 +345,7 @@ def cache_catalog(c, p, co, rows, *, source, stamp=None):
         }
         grouped = defaultdict(list)
         for row in rows:
-            if row["kind"] in AUX:
+            if row["kind"] in AUX and not row.get("kindConflict"):
                 grouped[row["kind"]].append(row["id"])
         services = c.setting("services", {})
         for name, ids in grouped.items():
@@ -382,6 +403,7 @@ def inherit_connection(c, co, new_config, key_changed):
         co["id"],
     ):
         profile = decode(row["meta"])
+        profile.pop("testedCaps", None)
         profile["caps"] = {k: v for k, v in profile["caps"].items() if v.get("state") != "tested"}
         refresh(profile, None, legacy_manual(profile, starter))
         c.run(

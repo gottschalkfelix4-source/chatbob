@@ -243,6 +243,10 @@ def validate_formulas(before, after, ops):
             value = op.get("value")
             if isinstance(value, str) and value.startswith("="):
                 expressions[position] = value
+    if any(op.get("op") == "appendRow" for op in ops):
+        from .calculated_growth import verify_growth
+
+        verify_growth(before, after, ops, expressions)
     actual = {
         (sheet["name"], address): cell["raw"]
         for sheet in after["sheets"]

@@ -159,6 +159,65 @@ def test_explicit_ranges_match_the_active_sheet_only_and_reject_whole_column_dou
 
 
 @pytest.mark.parametrize(
+    "expression",
+    ["=B2+B3", "=SUM(B2,B3)", "=SUM($B$2,$B$3)", "=SUM('Plan A'!B2:B3)", "=SUM(A2:C3)"],
+)
+def test_implicit_column_does_not_add_its_own_subtotal_twice(expression):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Plan A"
+    sheet.append(["Artikel", "Betrag"])
+    sheet.append(["A", 10])
+    sheet.append(["B", 20])
+    sheet.append(["Gesamt inkl. USt", expression])
+    out = BytesIO()
+    book.save(out)
+    anchors = render_book(out.getvalue())["anchors"]
+    assert next(a for a in anchors if a["anchor"] == "Plan A!B4")["numeric"] == 30
+    assert resolve("Summe der Spalte Betrag", "", anchors) is None
+    assert resolve("Summe der Spalte B", "", anchors) is None
+    assert resolve("Summe B2:B3", "Plan A!B2:B3", anchors)[0]["value"] == "30"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "north",
+    [
+        [["Ort", "Betrag", "Betrag"], ["A", 10, 20]],
+        [["Ort", "Betrag"], ["A", 10], ["B", "=B2+10"]],
+        [["Ort", "Betrag"], ["A", 10], ["Zwischensumme", 10], ["B", 20]],
+        [["Ort", "Betrag"]],
+    ],
+)
+def test_ambiguous_column_never_silently_selects_the_other_sheet(north, reverse):
+    book = Workbook()
+    book.active.title = "Nord"
+    for row in north:
+        book.active.append(row)
+    south = book.create_sheet("Süd", 0 if reverse else 1)
+    south.append(["Ort", "Betrag"])
+    south.append(["B", 80])
+    out = BytesIO()
+    book.save(out)
+    anchors = render_book(out.getvalue())["anchors"]
+    assert resolve("Summe der Spalte Betrag", "", anchors) is None
+    assert resolve("Summe 'Süd'!Betrag", "", anchors)[0]["value"] == "80"
+
+
+def test_implicit_column_accepts_other_sheets_and_does_not_parse_text_as_a_reference():
+    book = Workbook()
+    book.active.title = "Plan A"
+    book.active.append(["Posten", "Betrag"])
+    book.active.append(["A", "='Preise'!B2"])
+    book.active.append(["B", '=IF("B2"="B2",20,0)'])
+    book.create_sheet("Preise")["B2"] = 10
+    out = BytesIO()
+    book.save(out)
+    anchors = render_book(out.getvalue())["anchors"]
+    assert resolve("Summe der Spalte Betrag", "", anchors)[0]["value"] == "30"
+
+
+@pytest.mark.parametrize(
     ("fmt", "expected"),
     [
         ("[$EUR-407]0.00", "EUR"),

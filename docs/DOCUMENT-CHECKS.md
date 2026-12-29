@@ -1,5 +1,44 @@
 # Dokumente und Vorschau
 
+## Rechentabellen
+
+Für einen ersten Versuch diese Nachricht in einem neuen Chat senden.
+
+> Erzeuge eine Datei „Kosten.xlsx“ mit dem Blatt „Planung“. Spalten A bis D sind Posten, Menge, Einzelpreis und Gesamt. Trage Server mit 2 × 1.200 €, Speicher mit 4 × 150 € und Netzwerk mit 1 × 300 € ein. D2 bis D4 enthalten jeweils Menge mal Einzelpreis, D5 summiert D2 bis D4. Ein zweites Blatt „Bericht“ verweist auf D5. Ein Säulendiagramm verwendet die drei Einzelposten.
+
+1. Die Vorschau zeigt abgeschlossene Zeilen und die laufende Summe. Kontrolliere die Eingaben, insbesondere Zahlen aus dem Modell. Im fertigen Beispiel stehen 3.300 € in Planung!D5 und Bericht!B1. Chatbob erzeugt die Formeln aus den geprüften Spalten und liest die gespeicherte Arbeitsmappe erneut ein.
+2. Klicke auf D3 und wähle **Zellbezüge anzeigen** neben der Formelzeile. Dort erreichst du Menge und Einzelpreis sowie die davon abhängige Summe. Bei nicht auswertbaren Formeln fehlen diese Verknüpfungen. Der Sprung zu einer Zelle läuft lokal.
+3. Ändere den Einzelpreis für Speicher von 150 auf 165 und speichere eine neue Version. Vergleiche die Summe mit der vorigen Version und frage „Warum sind das 60 Euro mehr?“. Bei einem eindeutig belegten Einzelunterschied zeigt Chatbob den Rechenweg mit den Zelladressen. Vier Stück kosten jeweils 15 € mehr. Bei mehreren möglichen Ursachen entfällt diese Zuordnung.
+4. Ergänze im Chat zwei weitere Posten mit Mengen und Einzelpreisen. Prüfe den Vorschlag vor der Übernahme. In einer erkannten Rechentabelle passen sich Zeilenformeln, Summenbereich, Berichtsverweis, Filter und zugehöriges Diagramm gemeinsam an. Die frühere Version bleibt erhalten. Bei mehrdeutigem Aufbau oder überschriebenen Formeln kann die Erweiterung blockiert sein.
+
+**Einfügen und Kopieren.** Markiere in einer XLSX- oder CSV-Tabelle eine Zielzelle und füge einen rechteckigen, mit Tabulatoren getrennten Textblock ein. Nutze Strg bzw. ⌘ mit C und V außerhalb des Zelltexteditors. Das Einfügen umfasst höchstens 250 Zellen und 100.000 Zeichen und zählt zum Änderungslimit des Entwurfs. Entferne aktive Filter zuerst. Enthält das Ziel geschützte Formeln, bleibt der ganze Block unverändert. Eingefügte Formelausdrücke werden als Text behandelt. Die zusammenhängende Eingabe lässt sich im offenen Editor in einem Schritt rückgängig machen.
+
+### Welche Werte gehen in die Summe ein?
+
+Gib bei mehreren ähnlich aufgebauten Blättern das gewünschte Blatt und den Bereich an. Eine Gesamtsumme am Ende der Spalte darf nicht ein zweites Mal in die Summe einfließen. Kann Chatbob den Bereich, eine schon enthaltene Summe oder die Einheit nicht eindeutig zuordnen, fehlt die lokale Bestätigung. Kontrolliere in diesem Fall die Zellen, bevor du eine Zahl aus dem Antworttext übernimmst.
+
+| Eingabe | Auswertung in der Rechentabelle |
+|---|---|
+| `1200`, `1200,00`, `1.200,00` oder `1,200.00` | 1.200 |
+| `1.200 €`, `EUR 1.200` oder `1.200` in einer eindeutig als Euro bezeichneten Preisspalte | 1.200 € |
+| `$1,200` oder `1,200 USD` | 1.200 US-Dollar |
+| `1.200` oder `1,200` ohne Währung | Mehrdeutig. Für 1.200 bitte `1200` eingeben. |
+| Eine Zeile ohne Zahl oder eine andere Währung im selben Summenbereich | Die Berechnung erfordert eine Korrektur. |
+
+Beim normalen Tabellenexport bleibt ein mehrdeutiger Wert als Text erhalten. Für die automatischen Formeln prüft Chatbob die ganze Spalte. Eine Menge wird unabhängig von der Währung der Preisspalte geprüft. Weitere eigenständige Datentabellen bleiben auf eigenen Blättern. Erläuternde Absätze erzeugen bei dieser Berechnung kein zusätzliches Tabellenblatt.
+
+**Grenzen.** Automatische Rechentabellen unterstützen klare Mengen- und Einzelpreisspalten oder die ausdrücklich gewünschte Summe einer Wertespalte. Eine erkannte Tabelle darf höchstens 20.000 Zellen, ein Diagramm höchstens 2.500 Posten enthalten. Ein unverändert wieder hochgeladener eigener Privatdownload kann über den Dateiinhalt erkannt werden. Die frühere Versionsgeschichte wird dabei nicht übernommen. Ein Upload bleibt am Eingabefeld, bis du die Datei öffnest oder einen Bearbeitungsauftrag sendest.
+
+Die [Tests mit echten XLSX-Daten](../tests/test_calculated_books.py) und der [unabhängige LibreOffice-Lauf](../tests/independent.py) prüfen Formeln, gespeicherte Werte, Änderungen und erneuten Import. Für eine unabhängige Prüfung unter PowerShell im Projektverzeichnis ausführen.
+
+```powershell
+docker build -t chatbob-office:check -f deploy/office.Dockerfile .
+$env:TEST_CHATBOB_OFFICE_IMAGE = "chatbob-office:check"
+uv run --frozen pytest -q tests/test_calculated_books.py
+uv run --frozen python -m tests.independent
+uv run --frozen python -m tests.browser_matrix documents liveoffice
+```
+
 ## Änderungen prüfen und Versionen vergleichen
 
 1. Öffne beim fertigen Vorschlag **Änderungen prüfen** im Chat oder **Auswahl** in der Tabelle. Auf kleinen Bildschirmen zeigt das Symbol mit dem Plus- und Minuszeichen dieselbe Ansicht. Während des Live-Streams ist der Entwurf schreibgeschützt.

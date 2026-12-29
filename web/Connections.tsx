@@ -23,6 +23,7 @@ import {
   type Obj,
   type Item,
   good,
+  lang,
   t,
   date,
   region,
@@ -38,11 +39,15 @@ import {
 } from "./api";
 import {
   ProfileLimits,
+  useProfilePreview,
   Capacity,
   TestModel,
   RemoveProvider,
   spendLabel,
 } from "./ProviderControls";
+import { BoundEditor, ModelEvidence } from "./ModelEvidence";
+import { earlierProbe, modelBlock, modelStatus } from "./modelReadiness";
+import { displayError } from "./errorMessages";
 import { useHub } from "./state";
 import { ProviderSetup } from "./ProviderSetup";
 import {
@@ -653,16 +658,22 @@ function ModelForm({
     output: 1024,
     manualLimits: o?.id ? undefined : [],
     ...o?.meta,
+    connectionRev: co.rev,
   });
   const [error, err] = useState("");
-  const update = (k: string, v: any) =>
-    set((prev: Obj) => ({
-      ...prev,
-      [k]: v,
-      ...(["context", "output", "input"].includes(k)
-        ? { manualLimits: [...new Set([...(prev.manualLimits || []), k])] }
-        : {}),
-    }));
+  const change = (patch: Obj) => set((prev: Obj) => ({ ...prev, ...patch }));
+  const update = (k: string, v: any) => change({ [k]: v });
+  const preview = useProfilePreview(d, o.rev);
+  const offered: string[] | undefined = preview?.value?.offeredParams?.filter(
+    (key: string) =>
+      (key !== "reasoning_effort" ||
+        d.caps?.reasoning?.state !== "unsupported") &&
+      (key !== "response_format" ||
+        d.caps?.structured?.state !== "unsupported"),
+  );
+  const inactive = Object.keys(o.meta?.params || {}).filter(
+    (key) => key in d.params && offered && !offered.includes(key),
+  );
   return (
     <Modal
       title={
@@ -712,63 +723,13 @@ function ModelForm({
             onChange={(e) => update("description", e.target.value)}
           />
         </Field>
-        <ProfileLimits draft={d} revision={o.rev} />
-        <details className="expand">
-          <summary>{t("Grenzen anpassen", "Adjust limits")}</summary>
-          <div className="cols">
-            {Object.entries({
-              context: t("Kontext (Tokens)", "Context (tokens)"),
-              input: t("Max. Eingabe", "Max input"),
-              output: t("Max. Ausgabe", "Max output"),
-              runtime: t("Laufzeitkontext", "Runtime context"),
-            }).map(([k, l]) => (
-              <Field key={k} label={l}>
-                <input
-                  required={["context", "output"].includes(k)}
-                  min={["context", "runtime"].includes(k) ? 256 : 1}
-                  max={1000000000}
-                  type="number"
-                  step="1"
-                  value={d[k] ?? ""}
-                  onChange={(e) =>
-                    update(k, e.target.value ? Number(e.target.value) : null)
-                  }
-                />
-              </Field>
-            ))}
-          </div>
-          <small>
-            {t(
-              "Unveränderte Felder folgen neuen Anbietermeldungen. Eine Laufzeitgrenze gilt zusätzlich.",
-              "Unchanged fields follow new reports. A runtime cap applies independently.",
-            )}
-          </small>
-          {d.manualLimits?.length > 0 && (
-            <button
-              type="button"
-              onClick={() =>
-                set({
-                  ...d,
-                  manualLimits: [],
-                  context:
-                    d.reported?.context ||
-                    (d.reported?.input
-                      ? Math.min(
-                          1e9,
-                          d.reported.input + (d.reported.output || 1024),
-                        )
-                      : 8192),
-                  input: d.reported?.input || null,
-                  output: d.reported?.output || 1024,
-                })
-              }
-            >
-              {d.reported?.id
-                ? t("Anbieterwerte übernehmen", "Use provider limits")
-                : t("Manuelle Grenzen zurücksetzen", "Reset manual limits")}
-            </button>
-          )}
-        </details>
+        <ProfileLimits draft={d} preview={preview} />
+        <BoundEditor
+          draft={d}
+          evidence={preview?.value}
+          chat={co.meta.protocol === "chat"}
+          change={change}
+        />
         <CheckBox
           label={t("Aktiv", "Active")}
           value={d.active}
@@ -805,88 +766,12 @@ function ModelForm({
             {t("Fähigkeiten und Parameter", "Capabilities and parameters")}
           </summary>
           <div className="stack">
-            <div className="cols">
-              {Object.entries(capNames()).map(([k, label]) => (
-                <Field
-                  key={k}
-                  label={label}
-                  hint={
-                    d.caps?.[k]?.at
-                      ? date(d.caps[k].at)
-                      : d.documentedCaps?.[k]
-                        ? date(d.documentedCaps[k].at)
-                        : undefined
-                  }
-                >
-                  <select
-                    value={
-                      d.caps?.[k]?.state ||
-                      d.documentedCaps?.[k]?.state ||
-                      "unknown"
-                    }
-                    onChange={(e) =>
-                      update("caps", {
-                        ...d.caps,
-                        [k]: {
-                          state: e.target.value,
-                          reason: t("Manuelle Einstellung", "Manual setting"),
-                        },
-                      })
-                    }
-                  >
-                    {Object.entries({
-                      unknown: t("Unbekannt", "Unknown"),
-                      manual: t("Manuell aktiviert", "Manually enabled"),
-                      unsupported: t("Nicht unterstützt", "Unsupported"),
-                      tested: t("Getestet", "Tested"),
-                      reported: t("Gemeldet", "Reported"),
-                      ...(d.documentedCaps?.[k]
-                        ? {
-                            documented: t(
-                              "Dokumentiert · AI Router",
-                              "Documented · AI Router",
-                            ),
-                          }
-                        : {}),
-                    }).map(([v, n]) => (
-                      <option
-                        key={v}
-                        value={v}
-                        disabled={["tested", "reported", "documented"].includes(
-                          v,
-                        )}
-                      >
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              ))}
-            </div>
-            {Object.entries(capNames())
-              .filter(
-                ([k]) =>
-                  ["manual", "unsupported"].includes(d.caps?.[k]?.state) &&
-                  d.caps[k].source !== "reported",
-              )
-              .map(([k, label]) => (
-                <Field
-                  key={k}
-                  label={label + " · " + t("Begründung", "Reason")}
-                >
-                  <input
-                    required
-                    maxLength={160}
-                    value={d.caps[k].reason || ""}
-                    onChange={(e) =>
-                      update("caps", {
-                        ...d.caps,
-                        [k]: { ...d.caps[k], reason: e.target.value },
-                      })
-                    }
-                  />
-                </Field>
-              ))}
+            <ModelEvidence
+              draft={d}
+              labels={capNames()}
+              evidence={preview?.value}
+              change={change}
+            />
             <JsonField
               label={t(
                 "Freigegebene Parameter mit Standardwerten",
@@ -900,11 +785,24 @@ function ModelForm({
                   "Unset uses the provider default. Zero is an explicit value.",
                 ) +
                 " " +
-                (d.reported?.params?.length
-                  ? d.reported.params.join(", ")
-                  : "temperature, top_p, top_k, seed, frequency_penalty, presence_penalty, stop, reasoning_effort, response_format")
+                (offered?.join(", ") ||
+                  (preview?.value
+                    ? t(
+                        "Keine optionalen Parameter freigegeben.",
+                        "No optional parameters enabled.",
+                      )
+                    : ""))
               }
             />
+            {inactive.length > 0 && (
+              <small className="providerAdvisory">
+                {t(
+                  "Gespeichert, aber derzeit nicht übermittelt. Bei erneuter Unterstützung gelten diese Vorgaben wieder.",
+                  "Saved but currently omitted. These defaults will apply again if support returns.",
+                )}{" "}
+                {inactive.join(", ")}
+              </small>
+            )}
             <div className="cols">
               {Object.entries({
                 priceIn: t("Preis je 1 Mio. Eingabetokens", "Cost / 1M input"),
@@ -1040,13 +938,14 @@ export function Connections({
         exact: model?.meta.exact,
         confirmed: !!model,
         connectionRev: o.rev,
+        modelId: model?.id,
         modelRev: model?.rev,
       });
       set({ id: o.id, ...res });
       probe(undefined);
       if (initial && res.ok) {
         for (const m of res.models
-          .filter((m: Obj) => m.kind === "chat")
+          .filter((m: Obj) => m.kind === "chat" && !m.kindConflict)
           .slice(0, 32)) {
           await importChat(o.id, m.id, res.at);
         }
@@ -1070,6 +969,7 @@ export function Connections({
     const target = co.models.find((m: Obj) => m.id === id);
     if (
       !target?.meta.active ||
+      modelBlock(target.meta) ||
       !h.catalog.models.some(
         (m) =>
           m.id === id &&
@@ -1318,7 +1218,20 @@ export function Connections({
                       : "Chat"}
               </b>{" "}
               {v.exact && v.exact + " · "}
-              {date(v.at)} · {v.ms} ms · {v.ok ? "OK" : v.error}
+              {date(v.at)} · {v.ms} ms ·{" "}
+              {v.ok ? "OK" : displayError(v.error || "", lang)}
+              {v.outputField && <code>{v.outputField}</code>}
+              {earlierProbe(
+                v,
+                co.models.find((m: Obj) => m.meta.exact === v.exact),
+              ) && (
+                <span>
+                  {t(
+                    "Älteres Profil · erneut prüfen",
+                    "Earlier profile · test again",
+                  )}
+                </span>
+              )}
               {v.supportCode && (
                 <span>
                   {t("Supportcode", "Support code")} ·{" "}
@@ -1396,14 +1309,7 @@ export function Connections({
                     <small>
                       {!m.meta.active && t("Deaktiviert · ", "Disabled · ")}
                       {m.meta.exact} · {limitsLabel(m.meta)}
-                      {co.meta.modelCatalog &&
-                        !co.meta.modelCatalog.models.some(
-                          (r: Obj) => r.id === m.meta.exact,
-                        ) &&
-                        t(
-                          " · In letzter Liste nicht enthalten",
-                          " · Missing from the latest list",
-                        )}
+                      {modelStatus(m.meta) && " · " + modelStatus(m.meta)}
                     </small>
                     <small>
                       {m.meta.allowedGroups
@@ -1444,6 +1350,7 @@ export function Connections({
                       disabled:
                         !co.meta.active ||
                         !m.meta.active ||
+                        !!modelBlock(m.meta) ||
                         !h.catalog.models.some((item: Obj) => item.id === m.id),
                       icon: Play,
                       click: () => startTest(m.id),
@@ -1597,7 +1504,17 @@ function Catalog({
               <span className="entryName">
                 <strong>{m.id}</strong>
                 <small>
-                  {[kind(m.kind), limitsLabel(m)].filter(Boolean).join(" · ")}
+                  {[
+                    kind(m.kind),
+                    limitsLabel(m),
+                    m.kindConflict &&
+                      t(
+                        "Widersprüchliche Angaben · einzeln prüfen",
+                        "Conflicting information · review individually",
+                      ),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </small>
               </span>
               {imported.has(m.id) ? (

@@ -6,7 +6,10 @@ import re
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
+from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.utils import column_index_from_string, get_column_letter
+
+from .formula import bounds, split_ref
 
 _COMMAND = re.compile(
     r"(?:(?:ok|bitte|und|jetzt|kannst du|mir|please|can you|could you) )*"
@@ -63,7 +66,7 @@ def unit(fmt):
     return next(iter(markers), "")
 
 
-def _column(sheet, data, selector):
+def _matching_columns(data, selector):
     columns = re.fullmatch(r"(?:spalte|column) ([a-z]{1,3})", selector, re.IGNORECASE)
     name = re.sub(r"^(?:spalte|column) ", "", selector, flags=re.IGNORECASE).strip("'\"„”‘’“»« ")
     # A title row above a table is not its header. A title alone cannot
@@ -100,9 +103,26 @@ def _column(sheet, data, selector):
                     candidates.append((col, row + 1))
         if candidates or (not columns and len(fields) > 1):
             break
-    if len(candidates) != 1:
-        return None
-    col, start = candidates[0]
+    return candidates
+
+
+def _overlaps_column(expression, sheet, column, start, end):
+    """A subtotal can use B2+B3, a list of operands or a rectangular range."""
+    try:
+        for token in Tokenizer(expression).items:
+            if token.type != "OPERAND" or token.subtype != "RANGE":
+                continue
+            other, area = split_ref(token.value, sheet)
+            if other.casefold() == sheet.casefold():
+                left, top, right, bottom = bounds(area)
+                if left <= column <= right and top <= end and bottom >= start:
+                    return True
+    except (TokenizerError, ValueError, TypeError, IndexError):
+        return True
+    return False
+
+
+def _column(sheet, data, col, start):
     end = max(data)
     if start > end:
         return None
@@ -117,11 +137,16 @@ def _column(sheet, data, selector):
         end -= 1
     # A model cannot tell a detail row from an unlabelled subtotal. Do not
     # silently double-count a vertical aggregate in a whole-column question.
-    vertical = re.compile(rf"(?<![A-Z])\$?{col}\$?([0-9]+)\s*:\s*\$?{col}\$?[0-9]+", re.IGNORECASE)
+    column = column_index_from_string(col)
     for row, fields in data.items():
         if start <= row <= end:
-            raw = fields.get(col, {}).get("raw")
-            if isinstance(raw, str) and raw.startswith("=") and vertical.search(raw):
+            cell = fields.get(col, {})
+            raw = cell.get("raw")
+            if (
+                isinstance(raw, str)
+                and raw.startswith("=")
+                and ("numeric" not in cell or _overlaps_column(raw, sheet, column, start, end))
+            ):
                 return None
     return sheet, col, start, col, end
 
@@ -213,9 +238,17 @@ def resolve(text, selection, anchors, *, refresh=None):
         if m := _RANGE.fullmatch(area):
             target = sheet, m[1].upper(), int(m[2]), m[3].upper(), int(m[4])
         else:
-            target = _column(sheet, data, area)
-        if target is not None:
-            results.append((target, data))
+            candidates = _matching_columns(data, area)
+            if not candidates:
+                continue
+            # A matching but ambiguous or unsafe sheet must veto the whole
+            # calculation, even when another sheet has one usable match.
+            if results or len(candidates) != 1:
+                return None
+            target = _column(sheet, data, *candidates[0])
+            if target is None:
+                return None
+        results.append((target, data))
     if len(results) != 1:
         return None
     return _calculate(*results[0], stat)

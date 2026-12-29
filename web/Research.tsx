@@ -4,21 +4,32 @@ import {
   Plus,
   Trash2,
   BookOpen,
-  Download,
-  ExternalLink,
   Search,
   CheckCheck,
   ListRestart,
 } from "lucide-react";
-import { t, lang, post, save, date, good, type Obj, type Msg } from "./api";
+import { t, lang, post, date, good, type Obj, type Msg } from "./api";
 import { useHub } from "./state";
 import { Action, CheckBox, Field, Icon, Issue, Modal } from "./ui";
-import { ResearchProgress, EvidenceStats } from "./researchControls";
+import { ResearchProgress } from "./researchControls";
 import "./research.css";
 import ToolsSources from "./ToolsSources";
 
 function domainList(v: string) {
   return v.split(/[,\s]+/).filter(Boolean);
+}
+function directLinks(text: string) {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    let url = match[0].replace(/[.,;!?»”’]+$/u, "");
+    const excess =
+      (url.match(/\)/g)?.length || 0) - (url.match(/\(/g)?.length || 0);
+    const trim = Math.min(excess, url.match(/\)+$/)?.[0].length || 0);
+    if (trim > 0) url = url.slice(0, -trim);
+    found.add(url);
+    if (found.size === 6) break;
+  }
+  return [...found].join("\n");
 }
 function initialPlan(text: string) {
   const term = text.slice(0, 180);
@@ -86,11 +97,7 @@ export function ResearchDialog({ d }: { d: Obj }) {
       live.current = false;
     };
   }, [startText, previous?.id]);
-  const [addresses, setAddresses] = useState(() =>
-    ((d.text as string).match(/https:\/\/[^\s<>]+/g) || [])
-      .slice(0, 6)
-      .join("\n"),
-  );
+  const [addresses, setAddresses] = useState(() => directLinks(startText));
   const [allow, include] = useState(""),
     [deny, exclude] = useState("");
   const [prefs, setPrefs] = useState<Obj>({
@@ -634,6 +641,8 @@ export function ResearchActivity({
   const again =
     researchAgain &&
     owner &&
+    h.can("web") &&
+    h.can("research") &&
     !running &&
     h.chat?.editable &&
     h.chat.owner === h.user.id &&
@@ -657,16 +666,26 @@ export function ResearchActivity({
           {t("mögliche Widersprüche", "possible conflicts")}
         </span>
       )}
+      {m.meta.citationReview?.numbers > 0 && (
+        <small className="sourceIssue">
+          {t(
+            "Einzelne Zahlen fehlen im zitierten Text.",
+            "Some numbers are missing from the cited text.",
+          )}
+        </small>
+      )}
       {m.meta.uncited && (
         <small>
           {t(
-            "Die Antwort enthält unbelegte Stellen.",
-            "Some statements lack citations.",
+            "Einzelne Quellenverweise fehlen oder sind ungültig.",
+            "Some citations are missing or invalid.",
           )}
         </small>
       )}
       {e.sources?.length > 0 && (
-        <button onClick={() => h.open("sources", { m, index: -1 })}>
+        <button
+          onClick={() => h.open("sources", { m, index: -1, researchAgain })}
+        >
           <BookOpen />
           {t("Quellen", "Sources")} ({e.sources.length})
         </button>
@@ -706,142 +725,4 @@ export function ResearchActivity({
     </div>
   );
 }
-export function SourcesDialog({ d }: { d: Obj }) {
-  const h = useHub(),
-    m = d.m as Msg,
-    evidence = currentEvidence(m),
-    found = evidence.sources || [];
-  const active = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    active.current?.scrollIntoView({ block: "nearest" });
-  }, [d.index]);
-  const labels: Obj = {
-    fulltext: t("Volltextauszug", "Full-text extract"),
-    snippet: t("Suchauszug", "Snippet"),
-    social: t("Öffentlicher Beitrag", "Public post"),
-    connector: t("Konnektor", "Connector"),
-  };
-  return (
-    <Modal
-      title={t("Recherche und Quellen", "Research and sources")}
-      close={h.close}
-      size="medium"
-    >
-      <div className="stack researchText">
-        <EvidenceStats evidence={evidence} />
-        {h.can("export") && (
-          <div className="row wrap">
-            {["docx", "pdf"].map((x) => (
-              <Action
-                key={x}
-                onRun={() =>
-                  save(
-                    "research/" + m.id + "/report?format=" + x,
-                    "Chatbob-" + t("Recherche", "Research") + "." + x,
-                  )
-                }
-              >
-                <Download />
-                {x.toUpperCase()}
-              </Action>
-            ))}
-          </div>
-        )}
-        <small>
-          {t(
-            "Die Antwort ist eine Modellschlussfolgerung. Prüfe die Belege im Kontext.",
-            "The reply is a model inference. Check each source in context.",
-          )}
-        </small>
-        {evidence.conflicts?.length > 0 && (
-          <div className="stack tight">
-            <h3>{t("Mögliche Widersprüche", "Potential conflicts")}</h3>
-            {evidence.conflicts.map((x: string, i: number) => (
-              <p key={i}>{x}</p>
-            ))}
-          </div>
-        )}
-        {evidence.failed?.length > 0 && (
-          <details className="expand">
-            <summary>
-              {t("Nicht zugänglich", "Unavailable")} ({evidence.failed.length})
-            </summary>
-            {evidence.failed.map((x: Obj, i: number) => (
-              <p key={i} className="break">
-                {x.origin} · {x.reason}
-              </p>
-            ))}
-          </details>
-        )}
-        <div>
-          {found.map((s: Obj, i: number) => (
-            <section
-              key={i}
-              ref={i === d.index ? active : undefined}
-              className={
-                "researchCitation " + (i === d.index ? "selected" : "")
-              }
-            >
-              <strong>
-                [{i + 1}] {s.title}
-              </strong>
-              <small>
-                {s.origin} · {labels[s.kind] || s.kind}
-                {s.author ? " · " + s.author : ""}
-                {s.published && !Number.isNaN(Date.parse(s.published))
-                  ? " · " + s.published
-                  : s.kind !== "connector"
-                    ? " · " +
-                      t(
-                        "ohne Veröffentlichungsdatum",
-                        "publication date unknown",
-                      )
-                    : ""}
-              </small>
-              {i < (evidence.research?.reused || 0) && (
-                <small>
-                  {t(
-                    "Übernommener Beleg · kein neuer Abruf",
-                    "Retained evidence · not fetched again",
-                  )}
-                </small>
-              )}
-              {Array.isArray(evidence.citations) && (
-                <small>
-                  {evidence.citations.includes(i + 1)
-                    ? t("In der Antwort zitiert", "Cited in the answer")
-                    : t(
-                        "Abgerufen, in der Antwort ohne Verweis",
-                        "Retrieved, no reference in the answer",
-                      )}
-                </small>
-              )}
-              {s.kind === "social" && (
-                <small>
-                  {t(
-                    "Meinungsbeitrag. Aussagen unabhängig prüfen.",
-                    "Opinion. Verify the claims independently.",
-                  )}
-                </small>
-              )}
-              <p>{s.text}</p>
-              {typeof s.url === "string" && s.url.startsWith("https://") && (
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noopener noreferrer nofollow"
-                >
-                  <ExternalLink />
-                  {s.url}
-                </a>
-              )}
-              <small>
-                {t("Abgerufen", "Retrieved")} {date(s.fetched)}
-              </small>
-            </section>
-          ))}
-        </div>
-      </div>
-    </Modal>
-  );
-}
+export { SourcesDialog } from "./ResearchEvidence";

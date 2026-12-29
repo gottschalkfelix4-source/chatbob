@@ -1,5 +1,48 @@
 # T27 · Upgrade, Rückfall und Wiederherstellung
 
+## Linux-Probe von 0.7.1 auf 0.8.0 am 29. Dezember 2026
+
+**T27 bei der Versionsabnahme bestanden.** Der [Prüftreiber](../tests/ops_upgrade.py) lud die Serverquellen von 0.7.1 aus dem lokalen Release-Commit `b249f1f96391aef0210906fc94b8cad0ba2cdee6` und die von 0.8.0 aus dem Arbeitsbaum. Beide Fassungen meldeten beim Start die erwartete Version und verwendeten Schema 3. Der Abnahmelauf nach der letzten Streaming-Korrektur dauerte 44,74 Sekunden bei höchstens einer CPU und 1 GiB Arbeitsspeicher. Er umfasste auch die Änderungen an den Tabellenberechnungen und der Anbieterdiagnose. Der Nachweis gilt für die Serverquellen auf derselben Linux-Laufzeit. Ein später veröffentlichtes Image ist gesondert zu prüfen.
+
+| Prüfobjekt | Kennung |
+|---|---|
+| 0.8.0 zur Abnahme, SHA-256 über Pfade und Inhalte der 103 Serverdateien | `438ae98c89ac3513f13622c2b421a5fd7e49c95964144e246ee691a63e1a440b` |
+| Lokale Testlaufzeit für Linux AMD64 mit Python 3.12.16 und SQLite 3.46.1 | `sha256:1da083ff77c1f9160ea1f6e12e831a7ea43203c0c52b79c1144195dbd3ae8162` |
+
+Der [Ablauf](../tests/ops_upgrade_runner.py) startete jeden Schritt in einem getrennten Prozess. Der Container erhielt ausschließlich synthetische Testdaten in einem flüchtigen Arbeitsverzeichnis. Netzwerk, Hostverzeichnisse und Bestandsvolumes waren ausgeschlossen. Alle 25 direkten Python-Abhängigkeiten waren vorhanden. Die Versionen der 63 installierten Laufzeitpakete stimmten mit [uv.lock](../uv.lock) überein. Starlette meldete beim T27-Testclient eine Warnung zum auslaufenden `httpx`-Adapter. Der reguläre Pytest-Lauf verwendete zusätzlich das Entwicklungspaket `httpx2`.
+
+- **Upgrade und Rückweg.** Nach wiederholtem Start blieben die Prüfsummen beider XLSX-Versionen, die Dateifreigabe, der private Verlauf, das Profil und die wiederkehrende Aufgabe erhalten. Der Rückweg startete 0.7.1 auf einer getrennt wiederhergestellten Sicherung von vor dem Upgrade. Die Zustellung blieb dort pausiert. Das erneute Upgrade auf 0.8.0 gelang. Ein Wechsel zu 0.7.1 auf dem bereits fortgeschriebenen Datenbestand wurde nicht erprobt.
+- **Vier Wiederherstellungen.** Das alte und das neue Inhaltsarchiv wurden jeweils mit dem aktuellen Rechtestand der laufenden Testinstanz sowie mit getrenntem Rechte- und Tresorarchiv wiederhergestellt. Das neue Inhaltsarchiv mit dem veralteten Rechtestand wurde abgewiesen. Zurückgezogene Rechte, gelöschte Dateien und vergessene Erinnerungen blieben nach allen vier Wiederherstellungen gesperrt. Beide Fassungen der Teamnotiz und der Gruppenbeitrag waren nur im jüngeren Archiv und nur für das berechtigte Konto verfügbar.
+- **Abrechnung und Aufgaben.** Die gemessenen 0,18 EUR und die geschätzten 0,12 USD blieben getrennt und nur für das zugehörige Konto sichtbar. Sitzungen, Tickets, letzte Dateiaufrufe, externe Zustellkanäle und ausstehende Zustellversuche waren leer. Zwei weitere Prüfungen derselben Fälligkeit erzeugten weder einen zweiten Lauf noch eine zusätzliche Benachrichtigung.
+
+**Reguläre Python-Tests unter Linux.** Nach der Streaming-Korrektur fanden Windows und Linux dieselben 1.171 Testfälle. Auf dem oben genannten Abnahmestand bestanden 1.158 Tests in 377,52 Sekunden ohne Fehler. Der neue T07-Fall prüfte die Sichtbarkeit ausstehender Textteile während einer Antwortpause und deren Erhalt nach dem Stoppen. Die 13 ausgelassenen Tests erfordern eine gesonderte Freigabe oder Umgebung. Elf davon nutzen einen externen Anbieter, je einer den OCR-Container und den lokalen Sprachdienst.
+
+Der Linux-Testcontainer lief mit maximal zwei CPUs und 2 GiB Arbeitsspeicher. T27 und die Python-Suite liefen nacheinander unter denselben Isolationsbedingungen. Vor und nach der Suite stimmte die Prüfsumme der Serverquellen mit dem T27-Stand überein.
+
+<details>
+<summary>Frühere 0.8.0-Proben und Korrekturen</summary>
+
+| Stand des Servers | T27 bestanden in | SHA-256 über Pfade und Inhalte |
+|---|---:|---|
+| Erste Vorprobe | 42,81 s | `2aee9aa7c99e807a7bb441c3dd2d1f48468ccdd92c9df5f80eac12f025d9397c` |
+| Nach den Korrekturen an Recherche und Dokumenten | 39,94 s | `87f3bee12fd28f96e1070c7db5de8a2304d0c5d04547e9a884b76357bf8206b7` |
+| Vor der letzten Streaming-Korrektur | 43,25 s | `b43729c019856f3cf74a7b6a0d67067b163787d04c13c0833d5a3befbf2cd200` |
+
+Windows und Linux ermittelten zunächst dieselben 1.124 Testfälle. Auf dem ersten Stand bestanden 1.110 Fälle in 367,84 Sekunden. 13 optionale Tests blieben aus. Ein Word-Test scheiterte mit HTTP 409, weil das Anhängen eines Absatzes irrtümlich die Prüfung für Excel-Zeilen auslöste.
+
+Nach der Trennung der Excel-Operation `appendRow` vom Word-Befehl `append` und der Ergänzung dreier Fälle für unvollständige Quellen fanden beide Plattformen dieselben 1.127 Testfälle. Der lokale Linux-Nachtest beschränkte sich auf `test_research_evidence.py`, `test_word_content.py`, `test_calculated_books.py` und `test_review.py`. Alle 90 Fälle bestanden in 17,67 Sekunden, darunter der zuvor betroffene Word-Fall.
+
+Im anschließenden vollständigen Linux-Lauf vor der letzten Streaming-Korrektur bestanden 1.157 der 1.170 Tests in 371,19 Sekunden. Die 13 übrigen Tests waren optional.
+
+</details>
+
+Für eine Wiederholung im isolierten Linux-Projektverzeichnis müssen der vollständige Commit und die Abhängigkeiten lokal vorliegen. Der erste Befehl prüft die Quellstände. Mit einem bereits lokal vorhandenen Ziel-Image kann anschließend der zweite Befehl dessen eigenen Server und dessen Laufzeit prüfen.
+
+~~~sh
+uv run --offline --frozen python -B -m tests.ops_upgrade --source-commit b249f1f96391aef0210906fc94b8cad0ba2cdee6
+uv run --offline --frozen python -B -m tests.ops_upgrade --source-commit b249f1f96391aef0210906fc94b8cad0ba2cdee6 --candidate-image "${CHATBOB_IMAGE:?Lokales Ziel-Image angeben}"
+~~~
+
 ## Linux-Probe von 0.6.1 auf 0.7.0 am 29. Dezember 2026
 
 **Beide Läufe endeten mit `T27 OK`.** Der [Prüftreiber](../tests/ops_upgrade.py) lud die Serverquellen von 0.6.1 aus dem lokalen Release-Commit `78ec5e548d5a49011c90d939cdf7d8161c7e143f`. Als Ziel dienten nacheinander die beiden lokal gebauten Linux-Images für AMD64. Nach Aktualisierung der Oberfläche durchlief RC2 alle Schritte erneut. Der Server meldete jeweils vor dem Upgrade 0.6.1 und danach 0.7.0. Beide Fassungen liefen in getrennten Prozessen mit Python 3.12.16 und SQLite 3.46.1 aus dem jeweiligen Ziel-Image. Für den älteren Stand prüft das Verfahren die Kompatibilität der Serverquellen auf der neuen Laufzeit.

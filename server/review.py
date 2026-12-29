@@ -81,6 +81,8 @@ def _dependencies(expressions, selected, merge):
 
 def _groups(meta, ops, anchors, corrections):
     targets = [op["target"] for op in ops]
+    if all(op.get("op") == "appendRow" for op in ops):
+        return [{"label": "Positionen und Berechnungen", "targets": targets}]
     if meta["ext"] != "xlsx" or len(targets) < 2:
         return [{"label": t, "targets": [t]} for t in targets]
 
@@ -165,7 +167,7 @@ def verify(c, p, snapshot):
 
 def _selection(ops, corrections):
     check(isinstance(corrections, list) and 0 < len(corrections) <= len(ops), _INVALID, 422)
-    available = {op["target"] for op in ops}
+    available = {op["target"]: op.get("op", "set") for op in ops}
     chosen = set()
     for change in corrections:
         check(
@@ -174,7 +176,7 @@ def _selection(ops, corrections):
             and isinstance(change.get("target"), str)
             and change["target"] in available
             and change["target"] not in chosen
-            and change.get("op", "set") == "set"
+            and change.get("op", "set") == available[change["target"]]
             and isinstance(change.get("value"), (str, int, float)),
             _INVALID,
             422,

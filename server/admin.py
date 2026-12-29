@@ -126,6 +126,7 @@ def access_path(paths, groups, direct):
 
 def reasons(c, p, viewer=None):
     """Show only usable models, and never leak another person's private provider setup."""
+    from .model_evidence import require_text_profile
     from .providers import external, get_model
 
     if p.account["state"] != "active":
@@ -137,6 +138,7 @@ def reasons(c, p, viewer=None):
             continue
         try:
             model, connection = get_model(c, p, item["id"])
+            require_text_profile(model["meta"])
         except HTTPException:
             continue
         if (
@@ -403,6 +405,7 @@ class Group(BaseModel):
 
 
 def group_defaults(c, p, values, prior):
+    from .model_evidence import require_text_profile
     from .providers import get_model, validate_params
 
     check(
@@ -415,6 +418,7 @@ def group_defaults(c, p, values, prior):
     validate_params(values.get("params", {}))
     if values.get("model") and prior.get("model") != values["model"]:
         model, connection = get_model(c, p, values["model"])
+        require_text_profile(model["meta"])
         check(
             not model["meta"].get("personal") and not connection["meta"].get("restricted"),
             "Geschützte Verbindungen sind kein Gruppenstandard",

@@ -97,9 +97,23 @@ export function BudgetIssue({
   if (!(error instanceof ApiError)) return <Issue error={error} />;
   const context =
     error.status === 413 && error.detail.startsWith("Kontext zu klein · ");
+  const input =
+    error.status === 413 && error.detail.startsWith("Eingabe zu lang · ");
+  const output =
+    error.status === 422 &&
+    error.detail.startsWith("Ausgabegrenze des Modells überschritten · ");
+  const parameter =
+    error.status === 422 &&
+    (error.detail.startsWith("Parameter im Modellprofil nicht freigegeben") ||
+      error.detail.startsWith("Denkaufwand vom Anbieter nicht unterstützt · "));
+  const profile =
+    error.status === 422 &&
+    (error.detail.startsWith("Ausgabefeld vom Anbieter nicht unterstützt · ") ||
+      error.detail.startsWith("Textausgabe nicht unterstützt · "));
+  const modelIssue = context || input || output || parameter || profile;
   const key = error.meter || "";
   const metric = label(key);
-  if (!context && (error.status !== 429 || !metric))
+  if (!modelIssue && (error.status !== 429 || !metric))
     return <Issue error={error} />;
   const name = scope(
     error.detail.slice(0, Math.max(0, error.detail.lastIndexOf(" · "))),
@@ -162,7 +176,7 @@ export function BudgetIssue({
     <div className="issue budgetIssue" role="alert">
       <AlertCircle />
       <div className="stack tight break">
-        {context ? (
+        {modelIssue ? (
           <span>{displayError(error.detail, t("de", "en"))}</span>
         ) : (
           <>
@@ -180,11 +194,18 @@ export function BudgetIssue({
           <button type="button" className="link" onClick={focus}>
             {t("Entwurf bearbeiten", "Edit draft")}
           </button>
-          {parameters && (context || key === "cost" || key === "output") && (
-            <button type="button" className="link" onClick={parameters}>
-              {t("Antwortlänge anpassen", "Adjust reply length")}
-            </button>
-          )}
+          {parameters &&
+            (parameter ||
+              output ||
+              context ||
+              key === "cost" ||
+              key === "output") && (
+              <button type="button" className="link" onClick={parameters}>
+                {parameter
+                  ? t("Parameter prüfen", "Review parameters")
+                  : t("Antwortlänge anpassen", "Adjust reply length")}
+              </button>
+            )}
           {models && (
             <button type="button" className="link" onClick={models}>
               {t("Modellauswahl prüfen", "Review model selection")}

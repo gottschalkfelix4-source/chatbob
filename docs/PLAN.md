@@ -1,6 +1,8 @@
-# Masterprompt · Stand 0.7.1
+# Masterprompt · Stand 0.8.0
 
-Ausgangspunkt ist der Tag v0.6.1. Das Projekt verwendet FastAPI, SQLite, React und einen separaten Office-Dienst. Diese Aufteilung bleibt erhalten. Der Datenbestand bestehender Installationen und die Zugriffsgrenzen haben Vorrang. Die [früheren Nachweise](ABNAHME.md) und die [Versionsübersicht](../STATUS.md) beschreiben den Ausgangsstand. Jeder Eintrag wird mit den tatsächlich ausgeführten Prüfungen aktualisiert.
+Ausgangspunkt für diese Version ist v0.7.1. Das Projekt verwendet FastAPI, SQLite, React und einen separaten Office-Dienst. Daten und Zugriffsbeschränkungen bestehender Installationen bleiben erhalten. Die [Prüfprotokolle](ABNAHME.md) und die [Versionsübersicht](../STATUS.md) trennen die einzelnen Stände.
+
+Für 0.8.0 stehen fünf zusammenhängende Abläufe im Vordergrund. Abschnitt 04 behandelt die Herkunft von Modellgrenzen und die wirksamen Parameter. In 07 und 12 führt ein Quellenverweis zur verwendeten Textstelle. In 08 lassen sich Rechentabellen erstellen, prüfen und erweitern. Die Abschnitte 09 und 11 verbinden Sprachbefehle mit der Terminvorschau und der Prüfung einer bestimmten Datei. Die Tabelle ordnet auch die bereits bestehenden Funktionen den Abnahmetests zu.
 
 | Anforderungen | Schwerpunkt | Prüfverfahren und Stand |
 |---|---|---|

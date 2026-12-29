@@ -79,6 +79,7 @@ import {
 import { FilePicker, Resources } from "./Pages";
 import { Multi, JsonField } from "./Connections";
 import { ParameterValues, useParameterPreview } from "./ProviderControls";
+import { modelBlock, modelStatus } from "./modelReadiness";
 import Links from "./Links";
 import { HelperDialog } from "./Helper";
 import { MemoryModal, TaskModal } from "./Personal";
@@ -147,7 +148,9 @@ function ModelDialog() {
               .sort((a, b) => score(b) - score(a))
               .map((m) => {
                 const selected = ids.includes(m.id),
-                  blocked = h.local && m.external;
+                  blocked = modelBlock(m, h.local),
+                  status = modelStatus(m, h.local),
+                  input = m.effectiveLimits?.input || m.input;
                 return (
                   <div
                     key={m.id}
@@ -156,7 +159,8 @@ function ModelDialog() {
                     <button
                       className="grow"
                       disabled={
-                        blocked || (compare && !selected && ids.length >= 4)
+                        (!!blocked && !(compare && selected)) ||
+                        (compare && !selected && ids.length >= 4)
                       }
                       onClick={() => {
                         if (!compare) choose([m.id]);
@@ -178,12 +182,11 @@ function ModelDialog() {
                             : t("Lokal", "Local")}{" "}
                           ·{" "}
                           {(
-                            m.effectiveLimits?.input ||
-                            m.input ||
+                            input ||
                             m.effectiveLimits?.context ||
                             m.context
                           ).toLocaleString(region)}{" "}
-                          {m.input
+                          {input
                             ? t("Eingabe", "input")
                             : t("Kontext", "context")}{" "}
                           ·{" "}
@@ -191,7 +194,7 @@ function ModelDialog() {
                             m.effectiveLimits?.output ?? m.output
                           ).toLocaleString(region)}{" "}
                           {t("Ausgabe", "output")}
-                          {m.input &&
+                          {input &&
                             m.effectiveLimits?.context &&
                             (!m.separateLimits ||
                               m.documentedLimits?.context ||
@@ -204,14 +207,7 @@ function ModelDialog() {
                         <small>
                           {m.exact} · {m.target}
                         </small>
-                        {blocked && (
-                          <small>
-                            {t(
-                              "Nur lokales Modell zulässig",
-                              "Only local models allowed",
-                            )}
-                          </small>
-                        )}
+                        {status && <small>{status}</small>}
                         {m.description && <small>{m.description}</small>}
                       </div>
                       {selected && <Check />}
@@ -255,7 +251,16 @@ function ModelDialog() {
           {compare && (
             <button
               className="primary"
-              disabled={ids.length < 2 || ids.length > 4}
+              disabled={
+                ids.length < 2 ||
+                ids.length > 4 ||
+                ids.some(
+                  (id) =>
+                    !h.catalog.models.some(
+                      (m) => m.id === id && !modelBlock(m, h.local),
+                    ),
+                )
+              }
               onClick={() => choose(ids)}
             >
               {t("Vergleichen", "Compare")} ({ids.length})
@@ -1483,18 +1488,38 @@ const Capture = lazy(() => import("./Capture"));
 const Code = lazy(() => import("./Code"));
 function Parameters({ d }: { d: Obj }) {
   const h = useHub(),
-    m = d.model;
-  const available = m.effectiveLimits || m;
+    m = h.catalog.models.find((m) => m.id === d.model.id) || d.model;
+  const selected = h.models.length ? h.models : [m.id];
+  const profiles = h.catalog.models.filter((model) =>
+    selected.includes(model.id),
+  );
+  const defaults = Object.fromEntries(
+    Object.entries(m.params || {}).filter(([key]) =>
+      profiles.every(
+        (model) =>
+          !model.availableParams || model.availableParams.includes(key),
+      ),
+    ),
+  );
   const [noPersonal, privacy] = useState<boolean>(!!d.params.noPersonal);
   const [values, set] = useState<Obj>(d.params.settings || {}),
     [out, change] = useState(d.params.output || "");
   const [reset, redo] = useState(0);
   const preview = useParameterPreview(
-    h.models.length ? h.models : [m.id],
+    selected,
     values,
     d.mode,
     h.local,
     out ? Number(out) : undefined,
+  );
+  const resolved: Obj[] = preview?.value?.items || profiles;
+  const available =
+    resolved.find((item) => item.id === m.id)?.effectiveLimits ||
+    m.effectiveLimits ||
+    m;
+  const maximum = Math.min(
+    ...resolved.map((model) => (model.effectiveLimits || model).output),
+    available.output,
   );
   return (
     <Modal title={t("Modellparameter", "Model parameters")} close={h.close}>
@@ -1528,14 +1553,29 @@ function Parameters({ d }: { d: Obj }) {
             placeholder={
               t("Automatisch", "Automatic") +
               " · " +
-              available.output.toLocaleString(region)
+              maximum.toLocaleString(region)
             }
             type="number"
             min={1}
-            max={available.output}
+            max={maximum}
+            step={1}
             onChange={(e) => change(e.target.value)}
           />
         </Field>
+        {selected.length > 1 && (
+          <small>
+            {t(
+              "Festes Limit für alle Modelle bis ",
+              "Fixed limit across models up to ",
+            )}
+            {maximum.toLocaleString(region)}
+          </small>
+        )}
+        {out !== "" && (
+          <button type="button" className="link" onClick={() => change("")}>
+            {t("Antwortlänge automatisch wählen", "Use automatic reply length")}
+          </button>
+        )}
         <small>
           {t(
             "Leer lassen, um die verfügbare Antwortlänge automatisch zu nutzen. Kontext und Kontingente gelten weiterhin.",
@@ -1552,12 +1592,12 @@ function Parameters({ d }: { d: Obj }) {
             onChange={privacy}
           />
         )}
-        {(Object.keys(m.params).length > 0 ||
+        {(Object.keys(defaults).length > 0 ||
           Object.keys(values).length > 0) && (
           <JsonField
             key={reset}
             label={t("Abweichende Werte", "Overrides")}
-            hint={JSON.stringify(m.params)}
+            hint={JSON.stringify(defaults)}
             value={values}
             update={set}
           />

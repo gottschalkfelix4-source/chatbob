@@ -88,7 +88,7 @@ def test_t25_key_rotation_manual_retry_support_lookup_and_private_exports(caplog
         saved = {**item["meta"], "name": item["name"], "expectedRev": item["rev"], "approved": True}
         for index, category in enumerate(("authentication", "permission", "rate", "timeout"), 1):
             preview = ok(admin.post(probe + "/preview", json=check))
-            checked = {**check, "connectionRev": preview["connectionRev"], "modelRev": preview["modelRev"]}
+            checked = {**check, **{k: preview[k] for k in ("modelId", "modelRev", "connectionRev")}}
             assert len(calls) == index - 1
             reply = ok(admin.post(probe, json=checked))
             assert not reply["ok"] and reply["usage"]["sent"]

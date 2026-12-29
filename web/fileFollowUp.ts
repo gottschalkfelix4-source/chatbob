@@ -191,6 +191,57 @@ function branchTarget(
       (f.actions.includes("edit") &&
         ["xlsx", "docx", "pptx"].includes(f.ext) &&
         wantsEdit(text, f.ext)));
+  // Only a private whole document on the immediately preceding turn can
+  // become a follow-up. A passage, a search result or another participant's
+  // document must never silently become an edit of the complete file.
+  const uploaded = () => {
+    const user = path.at(-2);
+    if (
+      !edit ||
+      user?.role !== "user" ||
+      user.owner !== owner ||
+      user.meta.omitFromContext ||
+      user.meta.files?.length !== 1 ||
+      latest.meta.outputs?.length ||
+      latest.meta.generated ||
+      (latest.meta.edit && latest.meta.proposalState !== "accepted") ||
+      (latest.meta.proposalState && latest.meta.proposalState !== "accepted")
+    )
+      return;
+    const ctx = latest.meta.context?.filter(
+      (x: { kind: string }) => x.kind === "file",
+    );
+    const input = user.meta.files[0];
+    if (
+      ctx?.length !== 1 ||
+      !input ||
+      typeof input.name !== "string" ||
+      !input.id ||
+      input.anchor ||
+      input.historical ||
+      input.projectSearch ||
+      ctx[0].historical ||
+      ctx[0].anchor ||
+      ctx[0].id !== input.id ||
+      ctx[0].rev !== input.rev ||
+      !Number.isSafeInteger(input.rev) ||
+      input.rev < 1 ||
+      !Number.isSafeInteger(input.editableRev) ||
+      input.editableRev < input.rev ||
+      input.editableRev < (latest.meta.acceptedRev || 0) ||
+      (opened && (opened.id !== input.id || opened.rev !== input.editableRev))
+    )
+      return;
+    const ext = input.name.split(".").at(-1)?.toLowerCase();
+    if (
+      !ext ||
+      !["xlsx", "csv", "tsv", "docx", "pptx", "txt", "md"].includes(ext) ||
+      (format && format !== ext) ||
+      !wantsEdit(text, ["csv", "tsv"].includes(ext) ? "xlsx" : ext)
+    )
+      return;
+    return { id: input.id, rev: input.editableRev, name: input.name, ext };
+  };
   if (opened) {
     for (let i = path.length - 1; i >= 0; i--) {
       const m = path[i];
@@ -205,7 +256,7 @@ function branchTarget(
         return opened;
       return;
     }
-    return;
+    return uploaded();
   }
   let candidates = outputs(latest);
   let minRev = 1;
@@ -236,6 +287,7 @@ function branchTarget(
       .filter((f) => f.id === refs[0].id);
   }
   const matches = candidates.filter((f) => !format || f.ext === format);
+  if (!matches.length) return uploaded();
   if (matches.length !== 1 || !eligible(matches[0])) return;
   const file = matches[0];
   return {
@@ -277,7 +329,13 @@ export function readTarget(...args: ParametersForTarget) {
     )
   )
     return;
+  const acceptedDelta =
+    args[1].at(-1)?.meta.proposalState === "accepted" &&
+    /^(?:warum|wieso|weshalb|why) (?:[a-z]+ ){0,5}(?:[0-9][0-9 ]* ?(?:[€$£%]|euro|eur|usd|chf|dollar|prozent|percent) (?:mehr|weniger|more|less)|(?:die |der |the )?(?:differenz|unterschied|difference))\b/.test(
+      q,
+    );
   if (
+    !acceptedDelta &&
     !explicitFormat(q) &&
     !/\b(?:drin|darin|datei|berechnung|arbeitsblatt|gesamtsumme|tabellen?|spalten?|zeilen?|zellen?|absatz|absaetz\w*|kapitel|ueberschrift\w*|[a-z]{1,3}\d{1,7}|formel\w*|dokument|therein|inside|document|file|table|rows?|columns?|cells?|paragraph\w*)\b/.test(
       q,

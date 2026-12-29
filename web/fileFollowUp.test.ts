@@ -223,3 +223,65 @@ it("distinguishes different files in a single answer by explicit format", () => 
   expect(target([both], undefined, "Ändere den Titel")).toBeUndefined();
   expect(target([both], undefined, "Ändere Word und Excel")).toBeUndefined();
 });
+
+it("only resumes the single eligible upload on the same turn", () => {
+  const input = { ...file, rev: 1, editableRev: 2 };
+  const user = { ...answer, id: "u", role: "user", meta: { files: [input] } };
+  const reply = {
+    ...answer,
+    id: "a",
+    meta: { context: [{ kind: "file", id: "sheet", rev: 1 }] },
+  };
+  const run = (a: object = {}, b: object = {}) =>
+    target([
+      { ...user, meta: { files: [{ ...input, ...a }] } },
+      { ...reply, meta: { ...reply.meta, ...b } },
+    ]);
+  expect(run()).toMatchObject({ id: "sheet", rev: 2 });
+  expect(
+    run({}, { edit: true, proposalState: "accepted", acceptedRev: 2 }),
+  ).toMatchObject({ rev: 2 });
+  for (const item of [
+    { anchor: "Plan!C3" },
+    { projectSearch: true },
+    { historical: true },
+    { editableRev: undefined },
+    { editableRev: 0 },
+  ]) {
+    expect(run(item)).toBeUndefined();
+  }
+  for (const opt of [
+    { context: [] },
+    { edit: true },
+    { edit: true, proposalState: "obsolete" },
+    { proposalState: "rejected" },
+    { edit: true, proposalState: "accepted", acceptedRev: 3 },
+  ])
+    expect(run({}, opt)).toBeUndefined();
+  expect(target([user, reply], { ...file, rev: 1 })).toBeUndefined();
+  expect(
+    target([user, reply], undefined, "Was steht in der Datei?"),
+  ).toBeUndefined();
+  expect(target([{ ...user, owner: "other" }, reply])).toBeUndefined();
+  expect(
+    target([{ ...user, meta: { files: [input, input] } }, reply]),
+  ).toBeUndefined();
+});
+it("links a question about a price difference to an accepted workbook only", () => {
+  const accepted = {
+    ...answer,
+    meta: {
+      edit: true,
+      proposalState: "accepted",
+      acceptedRev: 2,
+      context: [{ kind: "file", id: "sheet", rev: 1 }],
+    },
+  };
+  const read = (text: string, messages: Msg[]) =>
+    readTarget(text, messages, "me", undefined, (m) => m.meta.outputs ?? []);
+  expect(
+    read("Warum sind das 60 Euro mehr?", [answer, accepted]),
+  ).toMatchObject({ id: "sheet", rev: 3 });
+  expect(read("Warum sind das 60 Euro mehr?", [answer])).toBeUndefined();
+  expect(read("Warum ist die Sonne rot?", [answer, accepted])).toBeUndefined();
+});

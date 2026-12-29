@@ -78,6 +78,40 @@ def test_T04_T07_T08_T09_T28(stream):
             assert b.post("/api/send", json=question(m)).status_code == 404
 
 
+def test_T07_pending_tokens_visible_before_provider_resumes_and_preserved_on_stop(monkeypatch):
+    import asyncio
+
+    async def burst(cfg, key, mid, messages, settings, guard, stream):
+        guard()
+        yield Chunk("Erster Absatz.\n\n")
+        # Back-to-back chunks fall within the write throttle. The provider
+        # could then wait for a long time before delivering the next piece.
+        yield Chunk("## Abschnitt 45\n\n")
+        yield Chunk("Vollständig.")
+        await asyncio.sleep(8)
+        yield Chunk(" Nachlauf.", finish="stop")
+
+    monkeypatch.setattr(chat, "stream_response", burst)
+    with start() as a:
+        _, model = provider(a, "http://127.0.0.1:18581")
+        job = ok(a.post("/api/send", json=question(model)))
+        answer = job["answers"][0]
+        deadline = time.monotonic() + 1.5
+        try:
+            while True:
+                messages = ok(a.get("/api/chats/" + job["chat"]))["messages"]
+                reply = next(m for m in messages if m["id"] == answer)
+                if reply["text"].endswith("Vollständig.") or time.monotonic() > deadline:
+                    break
+                time.sleep(0.025)
+            assert reply["state"] == "running"
+            assert reply["text"] == "Erster Absatz.\n\n## Abschnitt 45\n\nVollständig."
+        finally:
+            ok(a.post("/api/messages/" + answer + "/stop"))
+        saved = finish(a, job)[0]
+        assert saved["state"] == "stopped" and saved["text"] == reply["text"]
+
+
 def test_external_approval(stream):
     with start() as a:
         co, m = provider(a, "http://127.0.0.1:18581")

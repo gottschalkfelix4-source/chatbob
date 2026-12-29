@@ -56,6 +56,28 @@
     serif;
   color: #aaa;
 }
+.workGrid .formulaBar .formulaLinks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 40px;
+  margin-inline: -5px;
+  border-radius: 7px;
+}
+.workGrid .formulaBar .formulaLinks svg {
+  color: #b4d7ff;
+  width: 17px;
+  height: 17px;
+}
+.workGrid .formulaBar .formulaLinks svg:last-child {
+  width: 12px;
+  height: 12px;
+}
+.workGrid .formulaBar .formulaLinks:is(:hover, [aria-expanded="true"]) {
+  background: #223549;
+}
 .workGrid .gridScroll {
   background: white;
   min-width: 0;

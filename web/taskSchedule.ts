@@ -1,4 +1,5 @@
 import { clockHour, spokenNumbers, taskZone } from "./taskSpeech";
+import { taskChange, watchIntent, withoutSourceName } from "./taskIntent";
 
 export const zone = () =>
   Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Berlin";
@@ -68,6 +69,7 @@ const reminder =
 
 export function isTaskRequest(text: string) {
   const s = text.trim().normalize("NFKC").replace(/\s+/g, " ");
+  if (taskChange(s) || watchIntent(s).request) return true;
   if (
     /^(?:bitte[, ]+)?(?:kannst|könntest|würdest) du (?:bitte )?mich\b/iu.test(s)
   )
@@ -79,7 +81,10 @@ export function isTaskRequest(text: string) {
   if (!check) return false;
   // A question about a recurring event is not itself a recurring check.
   const rest = normalize(
-    check[1].split(/\b(?:ob|warum|wie|wann|wo|whether|when|if|how)\b/iu, 1)[0],
+    withoutSourceName(check[1]).split(
+      /\b(?:ob|warum|wie|wann|wo|whether|when|if|how)\b/iu,
+      1,
+    )[0],
   );
   return (
     /\b(?:regelmäßig|täglich|wöchentlich|monatlich|stündlich|werktags|daily|weekly|monthly|hourly)\b/.test(
@@ -120,6 +125,19 @@ const monthNames =
   "januar februar märz april mai juni juli august september oktober november dezember".split(
     " ",
   );
+const dayName =
+  "(?:heute|morgen|übermorgen|(?:(?:am|nächsten|jeden) )?(?:" +
+  days.join("|") +
+  ")s?)";
+const timedTitle = new RegExp("^(.+?)\\s+" + dayName + "\\s+(um .+)$", "iu");
+const moveDate = new RegExp(
+  "^(?:(?:am|den) )?(?:" +
+    dayName +
+    "|nächsten (?:werk|arbeits)tag|\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}\\.\\s*(?:\\d{1,2}|" +
+    monthNames.join("|") +
+    ")(?:\\.?\\s*\\d{4})?)$",
+  "u",
+);
 const datePattern = new RegExp(
   "(?<![\\p{L}\\d])(?:(\\d{4})-(\\d{1,2})-(\\d{1,2})|(\\d{1,2})\\.\\s*(\\d{1,2}|" +
     monthNames.join("|") +
@@ -127,7 +145,12 @@ const datePattern = new RegExp(
   "gu",
 );
 function normalize(s: string) {
-  return spokenNumbers(s.toLowerCase().replace(/\s+/g, " "))
+  return spokenNumbers(
+    s
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .replace(/\bgegen\s+/g, "um "),
+  )
     .replace(
       /\b(?:jeden|every) (morgen|abend|morning|evening)\b/g,
       (_, period) => "täglich " + (period === "morgen" ? "morgens" : period),
@@ -268,7 +291,9 @@ function weekdaysIn(text: string) {
 }
 
 export function parseTask(raw: string, preferred: string, now = new Date()) {
-  const source = taskZone(raw, preferred);
+  const watch = watchIntent(raw);
+  const speech = watch.request ? withoutSourceName(raw) : raw;
+  const source = taskZone(speech, preferred);
   const tz = source.zone || "UTC";
   const local = new Date(wallTime(now, tz) + "Z");
   const normalized = normalize(source.speech);
@@ -277,6 +302,16 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
       /\b(?:(?:um|at)\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm)\b(?!\s+\d+\.))?|(\d{1,2})(?:[:.](\d{2}))?\s*uhr\b|(\d{1,2}):(\d{2})\b)(?!\d|[.:]\d)/g,
     ),
   ];
+  const suggestWatch =
+    watch.request &&
+    !watch.event &&
+    !times.length &&
+    !/\bin \d+ (?:minuten?|minutes?|min|stunden?|hours?)\b/iu.test(
+      normalized,
+    ) &&
+    !/\b(?:halb|gegen|um|uhr|vormittags?|nachmittags?|abends?|nachts?|stündlich|hourly|alle|every)\b/iu.test(
+      normalized,
+    );
   const time = times[0];
   const s = time
     ? normalized.slice(0, time.index) +
@@ -310,9 +345,11 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
   const interval = intervals[0],
     step = interval ? Number(interval[1]) : 1;
   const event =
-    /bei (?:einer )?(?:neuen |neuer )?dateiversion|sobald.*datei|on file change|when.*file changes/.test(
-      s,
-    );
+    watch.event ||
+    (!watch.request &&
+      /bei (?:einer )?(?:neuen |neuer )?dateiversion|sobald.*datei|on file change|when.*file changes/.test(
+        s,
+      ));
   const monthEnd =
     /\b(?:monatsende|letzten tag (?:im monat|(?:des|jedes|jeden) monats)|last day of (?:the |each )?month)\b/.test(
       s,
@@ -460,6 +497,8 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
       invalid = true;
       clockConflict = true;
     } else d.setUTCHours(hour, minute);
+  } else if (suggestWatch) {
+    d.setUTCHours(9, 0);
   } else if (!dates.start && !event && !relative) {
     const add =
       repeat === "minutes" ? step : repeat === "hourly" ? 60 * step : 60;
@@ -480,7 +519,13 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
   }
   // An unqualified clock time denotes the next occurrence. An explicit
   // "today" in the past needs clarification instead of silently shifting.
-  if (!dates.start && !relative && !weekdays.length && time && d <= local)
+  if (
+    !dates.start &&
+    !relative &&
+    !weekdays.length &&
+    (time || suggestWatch) &&
+    d <= local
+  )
     d.setUTCDate(d.getUTCDate() + 1);
   if (repeat === "once" && dates.start && d <= local && (!time || d < local))
     invalid = true;
@@ -490,6 +535,7 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
     !event &&
     !interval &&
     !hourly &&
+    !suggestWatch &&
     !nextWorkday &&
     raw.trim()
   )
@@ -513,7 +559,7 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
     if (mins > 525600) invalid = true;
     else start = wallTime(new Date(now.getTime() + mins * 60000), tz);
   }
-  const title = raw
+  let title = raw
     .trim()
     .replace(reminder, "")
     .replace(/^\s*[,]?\s*(?:bitte )?/iu, "")
@@ -521,6 +567,17 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
     .replace(/^.*?\b(?:an|to|daran,)\s+/i, "")
     .replace(/\s+erinnern\??$/i, "")
     .trim();
+  // “Erinnere mich an den Bericht morgen um 8 Uhr” and the corresponding
+  // time-first phrase should produce the same name for later voice commands.
+  if (!invalid && reminder.test(raw) && !watch.request && time) {
+    const tail = timedTitle.exec(title);
+    if (
+      tail &&
+      /^um \d{1,2}(?::\d{2})?(?: uhr)?[.?!]?$/u.test(normalize(tail[2]))
+    ) {
+      title = tail[1].replace(/,$/u, "");
+    }
+  }
   return {
     title,
     workdays,
@@ -528,7 +585,7 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
     explicitZone: source.explicit,
     uncertainZone: !source.zone,
     clockConflict,
-    suggestedTime: nextWorkday && !time && !invalid,
+    suggestedTime: (nextWorkday || suggestWatch) && !time && !invalid,
     invalid,
     schedule: {
       start: invalid ? "" : start,
@@ -545,11 +602,52 @@ export function parseTask(raw: string, preferred: string, now = new Date()) {
       exceptDates: dates.exceptDates,
       channel: "internal",
       destination: null,
-      changesOnly:
-        repeat !== "event" &&
-        /nur bei (?:datei)?änder|nur wenn [^.!?]{0,80}(?:geändert|ändert)|only[^.!?]{0,80}chang/.test(
-          s,
-        ),
+      changesOnly: repeat !== "event" && watch.changesOnly,
     },
   };
+}
+
+export function movedStart(
+  when: string,
+  tz: string,
+  current: number,
+  now = new Date(),
+) {
+  if (!when || !current) return "";
+  const s = normalize(when)
+    .trim()
+    .replace(/[.?!]+$/, "");
+  // “Um 20 Minuten” shifts the existing occurrence. “In 20 Minuten”
+  // shifts relative to now. Only an explicit preview can apply either.
+  const shift =
+    /^um (\d+) (minuten?|stunden?|min)(?: (später|nach hinten|früher|nach vorn(?:e)?))?$/u.exec(
+      s,
+    );
+  if (shift) {
+    const mins = Number(shift[1]) * (shift[2].startsWith("stund") ? 60 : 1);
+    if (mins < 1 || mins > 525600) return "";
+    const direction = /^(?:früher|nach vorn)/u.test(shift[3]) ? -1 : 1;
+    return wallTime(new Date(current + direction * mins * 60000), tz);
+  }
+  const clockOnly =
+    /^(?:(?:um )?\d{1,2}(?::\d{2})?(?: uhr)?)(?: (?:morgens?|abends?|nachmittags?))?$/.test(
+      s,
+    );
+  const dateOnly = moveDate.test(s);
+  const raw = clockOnly
+    ? wallTime(new Date(current), tz).slice(0, 10) +
+      " " +
+      (/^\d/.test(s) ? "um " : "") +
+      s
+    : dateOnly
+      ? s + " um " + wallTime(new Date(current), tz).slice(11)
+      : when;
+  const plan = parseTask("Erinnere mich " + raw, tz, now);
+  if (
+    plan.invalid ||
+    plan.schedule.repeat !== "once" ||
+    plan.schedule.zone !== tz
+  )
+    return "";
+  return plan.schedule.start;
 }

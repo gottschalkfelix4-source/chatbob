@@ -23,6 +23,7 @@ from .document_ocr import recognition
 from .fileguard import MIME, picture
 from .formats import bridge
 from .model_catalog import effective_limits
+from .model_evidence import require_text_profile
 from .network import route
 from .policy import current, policy_local, require
 from .protocols import stream_response
@@ -239,6 +240,7 @@ def scope(c, session, oid, b):
         )
         model, co = get_model(c, p, b.model, local)
         cfg = model["meta"]
+        require_text_profile(cfg)
         check(
             co["meta"]["protocol"] == "chat"
             and cfg["caps"].get("vision", {}).get("state") in ("manual", "tested"),

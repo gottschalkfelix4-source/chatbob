@@ -122,6 +122,29 @@
 .voiceBox .voiceEntry {
   gap: 8px;
 }
+.voiceBox .voiceTimeout {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.9em;
+  background: var(--voice-bg);
+  border-radius: 12px;
+  padding: 4px 6px 4px 12px;
+}
+.focusVoice .voiceTimeout {
+  order: 4;
+}
+.voiceTimeout time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.voiceTimeout button {
+  flex: none;
+  min-height: 36px;
+}
 .voiceBox .voiceState select {
   flex: 0 1 auto;
   width: auto;

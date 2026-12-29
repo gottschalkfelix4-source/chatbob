@@ -22,7 +22,21 @@ Drücke einmal auf **Diktieren** oder **Sprachchat**. Während der Browser die F
 | Gewähltes Mikrofon nicht verfügbar | **Einmal mit Standardmikrofon starten** verwendet für diese Sitzung den Systemstandard. Die gespeicherte Auswahl bleibt erhalten. Zum dauerhaften Ändern öffne **Einstellungen → Sprache**. |
 | Audiomodul konnte nicht geladen werden | Prüfe die Auslieferung von `capture.js` über denselben Ursprung einschließlich eines möglichen Pfadpräfixes. |
 
-Die Sprechtaste schaltet die Mikrofonspur nur für die Dauer des Drückens frei. Sehr kurze Tastendrücke unter 160 ms verwirft Chatbob. Bei Fokusverlust während des Drückens entfällt die noch offene Aufnahme. Die Browserfreigabe endet beim Auflegen.
+Die Sprechtaste schaltet die Mikrofonspur nur für die Dauer des Drückens frei. Sehr kurze Tastendrücke unter 160 ms verwirft Chatbob. Bei Fokusverlust während des Drückens entfällt die noch offene Aufnahme. Beim Auflegen beendet Chatbob die Aufnahme. Ob der Browser die Websiteberechtigung speichert, hängt von den Browsereinstellungen ab.
+
+### Wann sich das Mikrofon ausschaltet
+
+Im Diktat, im klassischen Sprachchat und im direkten Echtzeitgespräch endet die Aufnahme nach zwei Minuten ohne Aktivität. Ein erkannter Satz, laufende Sprachausgabe oder eine bewusste Mikrofonbedienung setzt diese Frist zurück. Beginnt kurz vor Ablauf ein Satz, bleibt einmalig Zeit, ihn abzuschließen. Ohne erkannte Sprache kann ein weiteres Geräusch diese Frist nicht erneut verlängern.
+
+Nach spätestens 20 Minuten endet eine durchgehende Aufnahme auch bei regelmäßiger Sprache. 20 Sekunden vor einer Abschaltung zeigt Chatbob die verbleibende Zeit. **Mehr Zeit** verlängert beide Fristen ausdrücklich. **Auflegen** beendet das Gespräch sofort. Zum Vorlesen einer Antwort wird kein Mikrofon geöffnet.
+
+Die Kontrolle läuft im Browser und vergleicht Systemzeit und verstrichene Zeit. Wenn der Rechner oder der Browser vorübergehend keine Programme ausführt, kann die Anzeige verzögert sein. Nach Ablauf verwirft Chatbob ausstehende Berechtigungen und Transkripte. Ein bereits abgesendeter Textauftrag kann fertiglaufen. Die Rückkehr zur Seite startet keine neue Aufnahme.
+
+### Aufgaben und Gedächtnis
+
+Im klassischen Sprachchat öffnet „Prüfe jeden Freitag, ob sich die Quelle geändert hat, und melde dich nur bei Änderungen“ den persönlichen Zeitplan. Bei mehreren Anhängen nenne die gewünschte Datei oder wähle sie im Formular. „Verschiebe die Erinnerung an den Bericht auf morgen um halb zehn“ bereitet die Änderung des nächsten Termins vor. „Merk dir, dass ich montags frei habe“ führt zum persönlichen Gedächtnis.
+
+Mit dem Öffnen dieser Formulare gibt Chatbob die Mikrofonspur und den Aufnahmeprozess frei. Nach dem Abbrechen bleibt das Mikrofon aus. Tippe auf **Weiter zuhören**, um im selben Kontext fortzufahren. Ein erkannter Satz allein speichert keinen Termin. Die [Aufgabenhilfe](TASKS.md) beschreibt die Vorschau, die Bezugsdatei und die Zeitberechnung. Beim Diktat kannst du den erkannten Satz zunächst im Eingabefeld ändern.
 
 ### Fokusansicht im klassischen Sprachchat
 
@@ -90,6 +104,8 @@ Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien un
 * Minutenkontingente berücksichtigen die tatsächliche Mikrofonlaufzeit pro Aufruf und Schätzungen für Sprachausgabe. Ist ein Minutenlimit aktiv, müssen auch hochgeladene Audiodateien als prüfbares PCM-WAV vorliegen. Ein hartes Kostenlimit blockiert Anfragen mit unbekanntem Preis.
 
 ## Prüfprotokoll
+
+Die [ergänzende Abnahme für Sprache und Aufgaben](VOICE-CHECKS.md#sprache-und-aufgaben) prüft das tatsächliche Ende der Mikrofonspur, verspätete Freigaben, abgeschlossene Transkripte und den manuellen Neustart. Für die damalige integrierte Laufzeitmessung mit lokalem Sprachcontainer gelten die folgenden Zahlen.
 
 Am 29.12.2026 bestanden 27 Chromium-Prüfungen zur klassischen Sprachsteuerung, acht zum [direkten Sprachkanal](REALTIME.md) und sieben [integrierte Fälle](VOICE-CHECKS.md). Die neue Mikrofonprüfung simuliert unsicheres HTTP, eine sperrende Website-Richtlinie, fehlende Browserfunktionen, ein belegtes Gerät, einen veralteten Geräteeintrag, eine späte Freigabe und ein getrenntes Mikrofon. Beim Diktat erschien der vorläufige Text zuerst im Sprachbalken. Nur die endgültige Fassung gelangte in den Entwurf. Eine absichtlich verspätete Zwischenfassung erzeugte keine zweite Chatfrage.
 

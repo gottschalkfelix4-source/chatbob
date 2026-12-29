@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "../ui/support";
+import { addChatFiles, attachedInChat } from "../chatAttachment";
 
 const headers = { "X-Chatbob": "1" };
 type Gate = "first" | "second";
@@ -1359,4 +1360,276 @@ test("Chatentwürfe · Verbindung kommt zurück, nur letzter Text wird gesichert
   );
   await field.fill("");
   expect((await reset).ok()).toBe(true);
+});
+
+const costRequest =
+  "Erzeuge eine Datei „Kosten.xlsx“ mit dem Blatt „Planung“. Spalten A bis D sind Posten, Menge, " +
+  "Einzelpreis und Gesamt. Trage Server mit 2 × 1.200 €, Speicher mit 4 × 150 € und Netzwerk mit " +
+  "1 × 300 € ein. D2 bis D4 enthalten jeweils Menge mal Einzelpreis, D5 summiert D2 bis D4. " +
+  "Ein zweites Blatt „Bericht“ verweist auf D5. Ein Säulendiagramm verwendet die drei Einzelposten.";
+const moreCosts =
+  "Füge zwei weitere Positionen hinzu. Kabel mit Menge 3 und Einzelpreis 12, Maus mit Menge 5 und Einzelpreis 20.";
+
+for (const width of [1440, 390]) {
+  test(
+    "Rechentabelle · Summen und Diagramm entstehen live bei " + width + " px",
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      const turn = await ask(page, costRequest);
+      const pane = live(page);
+      const line = pane.locator(".liveCalculation");
+      const bars = pane.locator(".liveSheetPlot");
+      const currentCell = pane.locator('td[data-live-latest="true"]');
+      const open = async () => {
+        if (width < 700)
+          await page
+            .locator(".switch")
+            .getByRole("button", { name: "Datei", exact: true })
+            .click();
+      };
+      await held(page, turn, "xlsx", "first");
+      await open();
+      await expect(line.locator("strong")).toHaveText("3.000,00 €");
+      // The editor is ready for the live-to-saved transition, but no
+      // document is mounted or exposed until the server returns the file.
+      const editors = page.locator(".docPane .docContainer");
+      await expect(editors).toBeAttached();
+      await expect(editors).toBeHidden();
+      await expect(editors.locator(".docInstance")).toHaveCount(0);
+      await expect(currentCell).toHaveAttribute("data-cell", "D4");
+      await expect(currentCell).toHaveText("3.000,00 €");
+      await expect(line).toContainText("=SUM(D2:D3)");
+      await expect(line).toContainText("Bericht!B1");
+      await expect(bars).toContainText("Server");
+      await expect(bars).toContainText("Speicher");
+      await control(page, "first");
+      await held(page, turn, "xlsx", "second");
+      await expect(line.locator("strong")).toHaveText("3.300,00 €");
+      await expect(currentCell).toHaveAttribute("data-cell", "D5");
+      await expect(currentCell).toHaveText("3.300,00 €");
+      await expect(bars).toContainText("Netzwerk");
+      await expect(bars).toBeVisible();
+      await expect(bars).toHaveAttribute("data-direction", "col");
+      for (const address of ["A4", "D4", "D5"]) {
+        const element = pane.locator('[data-cell="' + address + '"]');
+        await expect(element).toBeInViewport({ ratio: 0.99 });
+        expect(
+          await element.evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).toBe(true);
+      }
+      await page.screenshot({
+        path: ".local/liveoffice/calculated-" + width + ".png",
+        animations: "disabled",
+      });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await control(page, "second");
+      const file = await finished(page, turn);
+      expect(file.name).toBe("Kosten.xlsx");
+      if (width >= 700)
+        await expect(page.locator(".generatedSummary")).toContainText(
+          "3 Posten ergeben zusammen 3.300,00 €",
+        );
+      await expect(finalHead(page)).toContainText("Kosten.xlsx");
+      await expect(editors).toBeVisible();
+      await expect(editors.locator(".docInstance")).toHaveCount(1);
+      const original = await native(page, file, "xlsx");
+      const grid = page.locator(".docPane .workGrid:visible");
+      await expect(grid.locator('[data-cell="D5"]')).toContainText("3.300");
+      await grid.locator('[data-cell="C3"]').click();
+      const links = button(page, "Zellbezüge anzeigen");
+      await links.click();
+      const item = (text: string) =>
+        page.getByRole("menuitem", { name: new RegExp("^" + text) });
+      await expect(item("Planung!D3")).toContainText("600,00");
+      await expect(item("Planung!D5")).toContainText("3.300,00");
+      await expect(item("Bericht!B1")).toBeInViewport();
+      await page.screenshot({
+        path: ".local/liveoffice/formula-" + width + ".png",
+        animations: "disabled",
+      });
+      await item("Bericht!B1").click();
+      const bar = page.getByLabel("Formelzeile", { exact: true });
+      await expect(bar).toHaveValue("=Planung!D5");
+      await links.click();
+      await item("Planung!D5").click();
+      await expect(bar).toHaveValue("=SUM(D2:D4)");
+      await links.click();
+      await item("Planung!D2:D4").click();
+      await expect(page.getByLabel("Zelladresse", { exact: true })).toHaveValue(
+        "D2:D4",
+      );
+      await grid.locator('[data-cell="D3"]').click();
+      await links.press("Enter");
+      await expect(item("Planung!C3")).toContainText("150,00");
+      await expect(item("Planung!B3")).toContainText("4");
+      await page.keyboard.press("Escape");
+      await expect(links).toBeFocused();
+      expect(await control(page)).toEqual(["xlsx", "first", "second", "done"]);
+      if (width < 700) return;
+      await button(page, "Datei schließen").click();
+      await control(page, "reset");
+      const input = page.getByLabel("Nachricht", { exact: true });
+      await input.fill(moreCosts);
+      await expect(editChip(page)).toContainText(file.name);
+      const edit = await ask(page, moreCosts);
+      await expect.poll(() => control(page)).toEqual(["fill", "first"]);
+      await expect(line.locator("strong")).toHaveText("3.336,00 €");
+      await expect(line).toContainText("=SUM(D2:D5)");
+      await control(page, "first");
+      await expect(line.locator("strong")).toHaveText("3.436,00 €");
+      await expect(line).toContainText("=SUM(D2:D6)");
+      await expect(bars).toContainText("Maus");
+      expect(await revisions(page, file)).toEqual([1]);
+      await page.screenshot({
+        path: ".local/liveoffice/calculated-append.png",
+        animations: "disabled",
+      });
+      await control(page, "second");
+      await expect(button(page, "Annehmen")).toBeEnabled();
+      expect((await answer(page, edit)).meta.proposal).toBeTruthy();
+      await expect(grid.locator('[data-cell="D7"]')).toContainText("3.436");
+      await button(page, "Annehmen").click();
+      await expect(button(page, "Version speichern")).toBeEnabled();
+      expect(await revisions(page, file)).toEqual([1]);
+      await button(page, "Version speichern").click();
+      await expect(finalHead(page)).toContainText("v2");
+      expect(await revisions(page, file)).toEqual([2, 1]);
+      expect((await native(page, file, "xlsx")).equals(original)).toBe(true);
+      expect(
+        (await native(page, { ...file, rev: 2 }, "xlsx")).equals(original),
+      ).toBe(false);
+      await expect(grid.locator('[data-cell="D7"]')).toContainText("3.436");
+      await button(page, "Datei schließen").click();
+      await control(page, "reset");
+      const question = await ask(
+        page,
+        "Warum sind das in der Tabelle 136 Euro mehr?",
+      );
+      await expect.poll(() => control(page)).toEqual(["read", "done"]);
+      expect((await answer(page, question)).meta.proposal).toBeFalsy();
+      expect(await revisions(page, file)).toEqual([2, 1]);
+    },
+  );
+}
+
+test("Rechentabelle · eigener Anhang bleibt nach der Frage geschlossen und bei Änderung eindeutig", async ({
+  page,
+}) => {
+  await addChatFiles(page, "tests/fixtures/Kosten.xlsx");
+  await attachedInChat(page, "Kosten.xlsx");
+  const read = await ask(
+    page,
+    "Wie hoch ist der Speicherpreis in der Tabelle?",
+  );
+  await expect.poll(() => control(page)).toEqual(["inspect", "done"]);
+  await expect.poll(async () => (await answer(page, read)).state).toBe("done");
+  await expect(page.locator(".docPane")).toHaveCount(0);
+  await control(page, "reset");
+  const secondRead = await ask(page, "Was ist der Speicherpreis in Euro?");
+  await expect.poll(() => control(page)).toEqual(["inspect", "done"]);
+  await expect
+    .poll(async () => (await answer(page, secondRead)).state)
+    .toBe("done");
+  await expect(page.locator(".docPane")).toHaveCount(0);
+  const input = page.getByLabel("Nachricht", { exact: true });
+  const prompt =
+    "Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen.";
+  await input.fill(prompt);
+  await expect(editChip(page)).toContainText("Kosten.xlsx");
+  await expect(page.locator(".docPane")).toHaveCount(0);
+  await control(page, "reset");
+  const turn = await ask(page, prompt);
+  await expect.poll(() => control(page)).toEqual(["revise", "done"]);
+  await expect(button(page, "Annehmen")).toBeEnabled();
+  const result = await answer(page, turn);
+  const source = (await answer(page, read)).meta.context.find(
+    (r: { kind: string }) => r.kind === "file",
+  );
+  expect(result.meta.edit).toBe(true);
+  const proposal = await page.request.get(
+    "./api/edits/" + result.meta.proposal,
+    { headers },
+  );
+  expect(proposal.ok()).toBe(true);
+  expect(await proposal.json()).toMatchObject({
+    object: source.id,
+    base: 1,
+    changes: [{ target: "Planung!C3", before: 150, value: 165 }],
+  });
+  const file = { id: source.id, name: "Kosten.xlsx", rev: 1 };
+  expect(await revisions(page, file)).toEqual([1]);
+  const review = page.locator(".changeReview");
+  await expect(review.locator(".diff")).toHaveCount(4);
+  await expect(review).toContainText("3360");
+  await expect(review).toContainText("Bericht!B1");
+  await button(page, "Annehmen").click();
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page)).toContainText("v2");
+  expect(await revisions(page, file)).toEqual([2, 1]);
+  await expect(page.locator(".workGrid [data-cell='D5']")).toContainText(
+    "3.360",
+  );
+  await button(page, "Datei schließen").click();
+  await input.fill("Ändere die Menge für Speicher auf 5.");
+  await expect(editChip(page)).toContainText("Kosten.xlsx");
+  await editChip(page).getByRole("button").click();
+  await expect(editChip(page)).toHaveCount(0);
+  expect(await control(page)).toEqual(["revise", "done"]);
+});
+
+test("Zwischenablage · Zellblock, Formelschutz und Rückgängig bis zur gespeicherten Arbeitsmappe", async ({
+  page,
+}) => {
+  const turn = await ask(page, costRequest);
+  await held(page, turn, "xlsx", "first");
+  await control(page, "release");
+  const file = await finished(page, turn);
+  const cell = (pos: string) =>
+    page.locator('.workGrid [data-cell="' + pos + '"]');
+  await expect(cell("D5")).toContainText("3.300");
+  const clipboard = async (pos: string, block?: string) => {
+    const target = cell(pos);
+    if (block !== undefined) await target.click();
+    return target.evaluate((el, text) => {
+      const data = new DataTransfer();
+      if (text !== undefined) data.setData("text/plain", text);
+      const event = new ClipboardEvent(text === undefined ? "copy" : "paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(event);
+      return data.getData("text/plain");
+    }, block);
+  };
+  await clipboard("B2", "3\t1000\t9000");
+  await expect(page.getByText(/D2 enthält eine Formel/).first()).toBeVisible();
+  await expect(cell("B2")).toHaveText("2");
+  await expect(cell("D5")).toContainText("3.300");
+  await clipboard("B2", "3\t1000\r\n5\t160\r\n");
+  await expect(cell("D5")).toContainText("4.100");
+  expect(await clipboard("B2")).toMatch(/^3\t1\.000,00\s€\r\n5\t160,00\s€/);
+  await button(page, "Rückgängig").click();
+  await expect(cell("B2")).toHaveText("2");
+  await expect(cell("D5")).toContainText("3.300");
+  await button(page, "Wiederholen").click();
+  await expect(cell("D5")).toContainText("4.100");
+  await clipboard("A3", "=1+1");
+  await expect(cell("A3")).toHaveText("=1+1");
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  expect(await revisions(page, file)).toEqual([1]);
+  await button(page, "Speichern").click();
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page)).toContainText("v2");
+  const result = await page.request.get(
+    "./api/files/" + file.id + "/view?rev=2",
+    { headers },
+  );
+  const sheets = (await result.json()).view.sheets;
+  expect(sheets[0].cells.A3).toMatchObject({ raw: "=1+1", type: "s" });
+  expect(sheets[0].cells.D3).toMatchObject({ raw: "=B3*C3", value: 800 });
+  expect(sheets[1].cells.B1.value).toBe(4100);
+  expect(await control(page)).toEqual(["xlsx", "first", "second", "done"]);
 });

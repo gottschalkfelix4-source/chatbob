@@ -190,11 +190,13 @@ class FormulaParser:
 
 
 class Calculator:
-    def __init__(self, book):
+    def __init__(self, book, *, trace=False):
         self.book = book
         self.cache = {}
         self.visiting = set()
         self.steps = 0
+        self.inputs = {} if trace else None
+        self.remaining = 50000
 
     def at(self, sheet, coordinate):
         key = (sheet, coordinate)
@@ -209,6 +211,7 @@ class Calculator:
         if cell.data_type == "f":
             safe(value)
             self.visiting.add(key)
+            used = {}
             try:
 
                 def lookup(ref):
@@ -217,9 +220,20 @@ class Calculator:
                     if self.steps > 300000:
                         raise ValueError()
                     values = [self.at(*a) for a in addrs]
+                    # Preserve the references actually read by the calculator.
+                    # One rectangular range remains one address, never thousands
+                    # of cells in the client or in a serialized document view.
+                    if self.inputs is not None and self.remaining and len(used) < 65:
+                        first, last = addrs[0], addrs[-1]
+                        if first[0] == last[0]:
+                            coord = first[1] + (":" + last[1] if first != last else "")
+                            used[f"{first[0]}!{coord}"] = None
                     return values if ":" in ref else values[0]
 
                 value = FormulaParser(value, lookup).result()
+                if self.inputs is not None and used and len(used) <= min(self.remaining, 64):
+                    self.inputs[key] = list(used)
+                    self.remaining -= len(used)
             finally:
                 self.visiting.discard(key)
         self.cache[key] = value

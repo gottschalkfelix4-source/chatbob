@@ -54,9 +54,48 @@ _CONVERT = re.compile(
 )
 
 
+_NAMED_OUTPUT = re.compile(
+    r"\b(?:erstelle?|erzeuge?|generiere?|schreibe?|mache?|bau[e]?|speichere?|exportiere?|"
+    r"create|generate|make|build|save|export)"
+    r"(?:\s+(?:mir|uns|mal|bitte|doch|eine?|ein(?:e[nsrm]?)?|neue[nsrm]?|neues|"
+    r"datei|arbeitsmappe|dokument|excel(?:-datei)?|tabelle|textdokument|präsentation|"
+    r"namens|mit dem namen|als|me|an?|new|file|workbook|spreadsheet|called|named|as)){0,9}\s+$",
+    re.IGNORECASE,
+)
+
+
+def _intent(text: str):
+    """Quoted examples and input file names stay inert. Permit an explicit output name."""
+    names = {}
+    source = text[:8000]
+
+    def replace(match):
+        name = match[0].strip("\"„“”«»‘’‚'")
+        m = re.fullmatch(r"([\w][\w -]{0,80})\.(xlsx|docx|pptx|pdf)", name, re.IGNORECASE)
+        prefix = source[max(0, match.start() - 180) : match.start()]
+        converted = re.search(
+            r"\b(?:erstelle?|mache?|erzeuge?|wande?le?|konvertiere?|convert|export)"
+            r"\s+(?:mir\s+)?(?:aus\s+)?[„“«»\"'‘]?[\w -]{1,80}\.(?:xlsx|docx|pptx|pdf)"
+            r"[“”«»\"'’]?\s+(?:eine?|als|in|to|into)\s+$",
+            prefix,
+            re.IGNORECASE,
+        )
+        if m and (_NAMED_OUTPUT.search(prefix) or converted):
+            ext = m[2].lower()
+            names.setdefault(ext, m[1])
+            return (" als " if converted else " ") + ext + " "
+        return " "
+
+    return _EXAMPLES.sub(replace, source), names
+
+
+def requested_name(text: str, ext: str):
+    return _intent(text)[1].get(ext)
+
+
 def requested_files(text: str) -> list[str]:
     """Recognize user-requested outputs in order. Never inspect attachments or the reply."""
-    q = _EXAMPLES.sub(" ", text[:8000]).casefold()
+    q = _intent(text)[0].casefold()
     q = " ".join(q.split())
     if not q or _NO_FILE.search(q):
         return []
@@ -155,12 +194,34 @@ def outline(parsed):
             for coord, cell in first["cells"].items()
             if re.fullmatch(rf"[A-Z]+{row}", coord) and cell.get("value") is not None
         ]
+        from .calculated_growth import recognize
+
+        measured = {}
+        count = max(0, first["rows"] - row)
+        if (calc := recognize(sheets)) and calc["summary"]:
+            from openpyxl.utils import get_column_letter, range_boundaries
+
+            bottom = range_boundaries(first["filter"])[3]
+            count = bottom - row
+            target = f"{get_column_letter(calc['result'])}{bottom + 1}"
+            cell = first["cells"][target]
+            if (
+                not cell.get("state")
+                and type(cell["value"]) in (int, float)
+                and math.isfinite(cell["value"])
+            ):
+                measured = {
+                    "total": cell["value"],
+                    "unit": calc["unit"],
+                    "address": first["name"] + "!" + target,
+                }
         return {
             "headers": labels[:8],
             "columns": len(labels),
             "sheets": len(sheets),
             "charts": sum(len(sheet.get("charts", [])) for sheet in sheets),
-            "rows": max(0, first["rows"] - row),
+            "rows": count,
+            **measured,
         }
     if parsed["type"] == "slides":
         return {
@@ -200,10 +261,15 @@ def entry_table(parsed):
     """Bounds of one unambiguous chat table, derived solely from the current revision."""
     from openpyxl.utils import get_column_letter, range_boundaries
 
+    from .calculated_growth import recognize
+
     if parsed.get("type") != "sheet" or parsed.get("readonly"):
         return None
     sheet, *extra = parsed["sheets"]
+    calc = recognize(parsed["sheets"])
     for other in extra:
+        if calc and other["name"] == calc["report"]:
+            continue
         # A plain "Label: value" in the answer is emitted as Kennzahlen by
         # office_generation. Only exact, known companion sheets are eligible.
         system = {
@@ -237,6 +303,12 @@ def entry_table(parsed):
     for coord, cell in cells.items():
         if cell.get("raw") is not None:
             x, y, _, _ = range_boundaries(coord)
+            if calc and calc["summary"] and y == bottom + 1 and x in (1, calc["result"]):
+                continue
+            if not calc and cell.get("type") == "f":
+                # Appending raw values to an unknown computed column would make
+                # new positions look plausible while omitting its calculation.
+                return None
             if y > bottom or (y >= header and x > width):
                 return None
             last = max(last, y)
@@ -245,6 +317,15 @@ def entry_table(parsed):
     spare = max(0, 80000 - sum(len(s["cells"]) for s in parsed["sheets"]))
     growth = sheet.get("growthLimit", 0 if sheet.get("charts") else 50000)
     end = min(50000, last + 250 // width, max(bottom, min(growth, bottom + spare // width)))
+    if calc:
+        return {
+            "sheet": sheet["name"],
+            "header": header,
+            "start": last + 1,
+            "end": min(end, 49999),
+            "columns": width,
+            "calculation": calc,
+        }
     return {"sheet": sheet["name"], "header": header, "start": last + 1, "end": end, "columns": width}
 
 
@@ -260,11 +341,19 @@ def table_position(table, target):
     return None
 
 
+def managed_table(meta):
+    """Only native chat tables and recognized personal reimports may grow."""
+    return meta.get("ext") == "xlsx" and (
+        meta.get("origin") == "chat"
+        or (meta.get("origin") == "upload" and bool((meta.get("entryTable") or {}).get("calculation")))
+    )
+
+
 def current_table(c, f):
     meta = f["meta"]
-    if meta.get("origin") != "chat" or meta.get("ext") != "xlsx":
+    if not managed_table(meta):
         return None
-    if ("entryTable" in meta and meta.get("tableProfile") == 3) or c is None:
+    if ("entryTable" in meta and meta.get("tableProfile") == 4) or c is None:
         return meta.get("entryTable")
     # Older files may have cached an ambiguous area for a generated summary.
     from .documents import view
@@ -309,7 +398,7 @@ _COUNT_WORD = re.compile(r"\b(?:" + "|".join(_ROW_NUMBERS) + r")\b")
 
 def fill_plan(f, body, c=None):
     meta = f["meta"]
-    if meta.get("origin") != "chat" or meta.get("ext") != "xlsx":
+    if not managed_table(meta):
         return None
     q = " ".join(body.text.casefold().split())
     # Ordinary corrections retain the existing target/before/value contract.
@@ -332,12 +421,12 @@ def fill_plan(f, body, c=None):
     if not append and not populate:
         return None
     records = re.search(
-        r"\b(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|rows?|records?|customers?|samples?|examples?|contacts?)\b",
+        r"\b(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|posten|position(?:en)?|artikel|items?|rows?|records?|customers?|samples?|examples?|contacts?)\b",
         q,
     )
     spoken = _COUNT_WORD.sub(lambda m: str(_ROW_NUMBERS[m[0]]), q)
     count = re.search(
-        r"\b(\d{1,6})\s+(?:(?:weitere|neue|zusätzliche|fiktive|mehr|more|new|sample|example)\s+){0,3}(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|rows?|records?|customers?|samples?|examples?|contacts?)\b",
+        r"\b(\d{1,6})\s+(?:(?:weitere[nr]?|neue[nr]?|zusätzliche[nr]?|fiktive|mehr|more|new|sample|example)\s+){0,3}(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|posten|position(?:en)?|artikel|items?|rows?|records?|customers?|samples?|examples?|contacts?)\b",
         spoken,
     )
     # "Noch 3 mehr" continues an existing table, but "bei Papier 3 mehr"
@@ -391,7 +480,11 @@ def fill_operations(table, rows, *, partial=False):
             422,
         )
     changes = []
+    spec = table.get("calculation")
     for i, values in enumerate(rows, table["start"]):
+        if spec and spec["quantity"] and isinstance(values, list) and len(values) == table["columns"] - 1:
+            values = list(values)
+            values.insert(spec["result"] - 1, None)
         check(
             isinstance(values, list) and len(values) == table["columns"],
             "Die Anzahl der Spalten stimmt nicht mit der Vorlage überein.",
@@ -409,8 +502,17 @@ def fill_operations(table, rows, *, partial=False):
                 422,
             )
             target = f"{table['sheet']}!{get_column_letter(j)}{i}"
+            if spec:
+                from .calculated_growth import input_value
+
+                value = input_value(spec, j, value)
             changes.append({"target": target, "before": None, "value": value})
         check(len(changes) > before, "Vollständig leere Datensätze sind nicht zulässig", 422)
+    if spec:
+        from .calculated_growth import validate_rows
+
+        changes = [dict(change, op="appendRow") for change in changes]
+        validate_rows(table, changes)
     return changes
 
 

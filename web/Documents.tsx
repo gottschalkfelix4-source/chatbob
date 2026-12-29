@@ -35,6 +35,7 @@ import { useHub } from "./state";
 import { actionsFor } from "./selectionActions";
 import ChangeReview from "./ChangeReview";
 import MergeDraft, { type MergePlan } from "./MergeDraft";
+import { pasteBatch, splitUndo } from "./sheetClipboard";
 import VersionCompare from "./VersionCompare";
 import {
   type Obj,
@@ -175,7 +176,7 @@ function Editor({
     return () => clearTimeout(timer);
   }, [openedFile, h.user.id]);
   const [ops, edit] = useState<Obj[]>([]),
-    [future, redo] = useState<Obj[]>([]),
+    [future, redo] = useState<Obj[][]>([]),
     [preview, setPreview] = useState<Obj>(),
     [printPage, setPrintPage] = useState("PDF1"),
     [exporting, setExporting] = useState(false),
@@ -573,6 +574,15 @@ function Editor({
       window.dispatchEvent(new Event("bob:office-cursor"));
     };
   }, [file, obj, orig, loading, q.error, q.checking, tab, anchor, editable]);
+  function pasteCells(cells: Obj[]) {
+    if (!editable || proposal || changing.current || !cells.length) return;
+    pasteBatch(cells, ops.length);
+    dirty.current = true;
+    unsaved.current = true;
+    setError("");
+    redo([]);
+    edit((old) => [...old, ...cells]);
+  }
   function apply(op: Obj, previous?: Obj, cancel = false) {
     if (!editable || proposal || changing.current) return;
     dirty.current = true;
@@ -1108,8 +1118,9 @@ function Editor({
                     if (proposal)
                       return chooseSelection(pastSelections.at(-1)!, "back");
                     dirty.current = true;
-                    redo([...future, ops.at(-1)!]);
-                    edit(ops.slice(0, -1));
+                    const [remaining, last] = splitUndo(ops);
+                    redo([...future, last]);
+                    edit(remaining);
                     setError("");
                   }}
                 >
@@ -1125,7 +1136,7 @@ function Editor({
                     if (proposal)
                       return chooseSelection(nextSelections.at(-1)!, "forward");
                     dirty.current = true;
-                    edit([...ops, future.at(-1)!]);
+                    edit([...ops, ...future.at(-1)!]);
                     redo(future.slice(0, -1));
                   }}
                 >
@@ -1407,6 +1418,7 @@ function Editor({
         ) : type === "sheet" ? (
           <Grid
             {...props}
+            clipboard={{ copy: canDownload, paste: pasteCells }}
             csvFile={
               ["csv", "tsv"].includes(ext) &&
               obj.actions.includes("use") &&

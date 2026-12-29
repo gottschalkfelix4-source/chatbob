@@ -19,9 +19,10 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 from .db import check
 from .research import Search, public_url
+from .research_evidence import CITATION, excerpt, lines, prose, review
 from .research_flow import quality, timestamp
 
-CITATION = re.compile(r"\[(\d{1,2})\]\(#source-\1\)")
+DATE_ORIGIN = {"page": "Originalseite", "search": "Suchdienst", "post": "Beitrag"}
 KIND = {
     "snippet": "Suchauszug",
     "fulltext": "Volltextauszug",
@@ -50,6 +51,54 @@ def fragments(line, urls):
         yield clean(line[start:]), ""
 
 
+def checks(text, sources, urls):
+    """Keep warnings tied to the exact claim and the same links as the source list."""
+    data = review(text, sources)
+    stats = data["counts"]
+    if not stats["total"] and not stats["limited"]:
+        return
+    yield "heading", [("Belege zu den Aussagen", "")]
+    yield (
+        "body",
+        [
+            (
+                (
+                    f"{stats['total'] - stats['unlinked']} von {stats['total']} Textstellen mit Quellenverweis · "
+                    f"{stats['numbers']} mit fehlenden Zahlen im Auszug · {stats['snippet']} nur mit Suchauszug"
+                ),
+                "",
+            )
+        ],
+    )
+    yield (
+        "note",
+        [
+            (
+                (
+                    "Der Textabgleich erkennt Verweise und wörtliche Zahlen. Er prüft weder die Richtigkeit "
+                    "einer Aussage noch Ergebnisse eigener Berechnungen oder Inhalte anderer Dateien."
+                ),
+                "",
+            )
+        ],
+    )
+    if stats["limited"]:
+        yield "note", [("Die Prüfung umfasst nur einen Teil der Antwort.", "")]
+    attention = [row for row in data["rows"] if not row["refs"] or row["missing"] or row["opinionOnly"]]
+    for row in attention[:12]:
+        if row["missing"]:
+            label = "In den zitierten Auszügen fehlt " + ", ".join(row["missing"])
+        elif row["opinionOnly"]:
+            label = "Nur durch einen Meinungsbeitrag belegt"
+        else:
+            label = "Ohne Quellenverweis"
+        runs = [(clean(label + " · " + row["text"]), "")]
+        runs.extend((f" [{n}]", urls.get(n, "")) for n in row["refs"])
+        yield "body", runs
+    if len(attention) > 12:
+        yield "note", [(f"{len(attention) - 12} weitere Hinweise in der Quellenansicht.", "")]
+
+
 def sections(text, packet, state):
     urls = {}
     for i, source in enumerate(packet["sources"], 1):
@@ -59,6 +108,8 @@ def sections(text, packet, state):
     if state != "done":
         yield "note", [("Zwischenstand · Die Auswertung wurde noch nicht abgeschlossen.", "")]
     flow = packet.get("research", {})
+    if flow.get("originalCheck"):
+        yield "note", [("Die Originalseite wurde zur Prüfung einer früheren Aussage neu abgerufen.", "")]
     if flow.get("status") == "partial":
         yield (
             "note",
@@ -75,11 +126,22 @@ def sections(text, packet, state):
         yield "note", [("Modellschlussfolgerung · Bitte prüfe die Aussagen anhand der Belege.", "")]
     if packet.get("uncited"):
         yield "note", [("Nicht alle Aussagen sind durch gültige Verweise belegt.", "")]
-    for line in text.splitlines():
+    for line, active in lines(text):
         if line.strip():
+            line = line.rstrip("\r\n")
+            if not active:
+                yield "body", [(clean(line), "")]
+                continue
             heading = bool(re.match(r"^#{1,6}\s+", line))
-            line = re.sub(r"^#{1,6}\s+", "", line).replace("**", "")
-            yield "heading" if heading else "body", list(fragments(line, urls))
+            runs = []
+            for part, linked in prose(re.sub(r"^#{1,6}\s+", "", line)):
+                if linked:
+                    runs.extend(fragments(part.replace("**", ""), urls))
+                else:
+                    runs.append((clean(part), ""))
+            yield "heading" if heading else "body", runs
+    if text and state == "done" and not packet.get("artifact"):
+        yield from checks(text, packet["sources"], urls)
     stats = quality(packet["sources"])
     if stats["domains"] or flow:
         yield "heading", [("Prüfstand der Quellen", "")]
@@ -113,22 +175,28 @@ def sections(text, packet, state):
     for i, source in enumerate(packet["sources"], 1):
         url = urls.get(i, "")
         yield "source", [(f"[{i}] " + clean(source["title"]), url)]
-        at = datetime.fromtimestamp(source["fetched"] / 1000, UTC).strftime("%d.%m.%Y %H:%M UTC")
+        fetched = source.get("fetched")
+        at = datetime.fromtimestamp(fetched / 1000, UTC).strftime("%d.%m.%Y %H:%M UTC") if fetched else None
         parts = [
             source["origin"],
-            KIND[source["kind"]],
+            KIND.get(source.get("kind"), "Quellenverweis"),
             source.get("author"),
             source.get("published")
             if timestamp(source.get("published")) is not None
             else "ohne bekanntes Veröffentlichungsdatum"
-            if source["kind"] != "connector"
+            if source.get("kind") != "connector"
             else None,
-            "Abruf " + at,
+            DATE_ORIGIN.get(source.get("dateOrigin")),
+            "Abweichendes Datum laut Suchdienst " + source["searchDate"]
+            if timestamp(source.get("searchDate")) is not None
+            else None,
+            "Abruf " + at if at else None,
+            "Tabellen auf der Seite mit wiederholten Spaltennamen" if source.get("tableRows") else None,
             "Übernommener Beleg · kein neuer Abruf" if i <= flow.get("reused", 0) else None,
             "Im Bericht zitiert" if i in packet.get("citations", []) else None,
         ]
         yield "note", [(" · ".join(clean(x) for x in parts if x), "")]
-        yield "body", [(clean(source["text"]), "")]
+        yield "body", [(clean(excerpt(source)) or "Kein Textauszug verfügbar.", "")]
         if url:
             yield "url", [(url, url)]
 

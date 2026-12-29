@@ -21,7 +21,11 @@ function matchSheet(before: string, candidates: string[]) {
 }
 
 export function sourceLocations(
-  file: { sources?: unknown; anchor?: unknown },
+  file: {
+    sources?: unknown;
+    anchor?: unknown;
+    difference?: { target?: unknown; factor?: unknown };
+  },
   text: string,
 ) {
   const all = new Set<string>(
@@ -33,6 +37,9 @@ export function sourceLocations(
       : [],
   );
   const first = new Set<string>();
+  for (const key of [file.difference?.target, file.difference?.factor]) {
+    if (typeof key === "string" && all.has(key)) first.add(key);
+  }
   if (typeof file.anchor === "string" && all.has(file.anchor))
     first.add(file.anchor);
   const cells = new Map<string, string[]>();

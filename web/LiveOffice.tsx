@@ -8,7 +8,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { type Msg, t } from "./api";
+import { type Msg, region, t } from "./api";
 import { KindIcon } from "./ui";
 import "./liveOffice.css";
 
@@ -25,6 +25,19 @@ type Change = {
   before: string;
   value: string;
   direct: boolean;
+};
+type Calculation = {
+  result: number;
+  price: number;
+  unit: string;
+  total?: number;
+  footer: number;
+  link: string;
+  formula: string;
+  pending: boolean;
+  chart: { label: string; value: number }[];
+  direction: "col" | "bar";
+  partial: boolean;
 };
 type Sample = {
   mode: "create" | "edit";
@@ -43,6 +56,7 @@ type Sample = {
   changes: Change[];
   changeCount: number;
   truncated: boolean;
+  calculation?: Calculation;
 };
 
 const supported = ["xlsx", "pptx", "docx", "pdf", "csv", "tsv", "md", "txt"];
@@ -55,6 +69,38 @@ const index = (n: unknown, fallback = 0) =>
   typeof n === "number" && Number.isSafeInteger(n) && n >= fallback
     ? n
     : fallback;
+
+function computation(
+  c: Partial<Calculation> | undefined,
+): Calculation | undefined {
+  if (!c || !index(c.result) || index(c.result) > 64 || !index(c.price)) return;
+  return {
+    result: index(c.result),
+    price: index(c.price),
+    footer: index(c.footer),
+    unit: ["€", "EUR", "$", "CHF", "USD", "GBP", "£"].includes(c.unit || "")
+      ? c.unit!
+      : "",
+    total:
+      typeof c.total === "number" && Number.isFinite(c.total)
+        ? c.total
+        : undefined,
+    link: bounded(c.link).slice(0, 32),
+    formula: bounded(c.formula).slice(0, 64),
+    pending: c.pending === true,
+    direction: c.direction === "col" ? "col" : "bar",
+    partial: c.partial === true,
+    chart: list(c.chart, 6)
+      .filter(
+        (item) =>
+          typeof item?.value === "number" && Number.isFinite(item.value),
+      )
+      .map((item) => ({
+        label: bounded(item.label).slice(0, 50),
+        value: item.value,
+      })),
+  };
+}
 
 // Keep the preview inert. Never render message.text, resolve links or parse
 // document commands in the browser, including during incomplete edits.
@@ -89,6 +135,7 @@ function sample(
     })),
     changeCount: index(value.changeCount),
     truncated: value.truncated === true,
+    calculation: computation(value.calculation),
   };
 }
 
@@ -106,7 +153,78 @@ function address(change?: Change) {
 function latest(changes: Change[]) {
   return changes.filter((c) => c.direct).at(-1) ?? changes.at(-1);
 }
+function amount(value: number, c: Calculation) {
+  return (
+    value.toLocaleString(region, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }) + (c.unit ? " " + c.unit : "")
+  );
+}
+
+function CalculationLine({ sheet, c }: { sheet: string; c: Calculation }) {
+  const label = c.pending
+    ? t("Zwischensumme", "Running total")
+    : t("Summe", "Total");
+  return (
+    <div className="liveCalculation">
+      <span title={sheet}>{c.footer ? col(c.result) + c.footer : sheet}</span>
+      <i aria-hidden="true">ƒx</i>
+      <code>{c.formula}</code>
+      {c.link && (
+        <span className="liveReportLink" title={c.link + "!B1"}>
+          <ArrowRight aria-hidden="true" />
+          {c.link}!B1
+        </span>
+      )}
+      {c.total !== undefined && (
+        <strong title={label}>{amount(c.total, c)}</strong>
+      )}
+    </div>
+  );
+}
+
+function ChartPreview({ c, label }: { c: Calculation; label: string }) {
+  const start = Math.min(0, ...c.chart.map((item) => item.value));
+  const range = Math.max(0, ...c.chart.map((item) => item.value)) - start || 1;
+  const zero = (-start / range) * 100;
+  return (
+    <figure
+      className="liveSheetPlot"
+      data-direction={c.direction}
+      style={
+        { "--loItems": c.chart.length, "--loZero": zero + "%" } as CSSProperties
+      }
+    >
+      <figcaption>
+        {label}{" "}
+        {c.partial && <small>{t("Letzte 6 Positionen", "Last 6 items")}</small>}
+      </figcaption>
+      {c.chart.map(({ label, value }, i) => (
+        <div key={i}>
+          <span title={label}>{label}</span>
+          <div aria-hidden="true">
+            <i />
+            <b
+              data-outflow={value < 0}
+              style={
+                {
+                  "--loOffset":
+                    Math.min(zero, ((value - start) / range) * 100) + "%",
+                  "--loExtent": (Math.abs(value) / range) * 100 + "%",
+                } as CSSProperties
+              }
+            />
+          </div>
+          <span title={amount(value, c)}>{amount(value, c)}</span>
+        </div>
+      ))}
+    </figure>
+  );
+}
+
 function Sheet({ data: d }: { data: Sample }) {
+  const calc = d.calculation;
   const columns = Math.max(
     d.headers.length,
     ...d.rows.map((row) => row.length),
@@ -125,8 +243,19 @@ function Sheet({ data: d }: { data: Sample }) {
       .at(-1)
       ?.map((v) => !!v.trim())
       .lastIndexOf(true) ?? -1;
+  // A new calculated sheet shows the running total in the formula bar.
+  // Use that address in the grid too. During edits the changed input wins.
+  const computed =
+    d.mode === "create" &&
+    calc &&
+    d.rows.length &&
+    letters.includes(col(calc.result)) &&
+    (!calc.footer || calc.footer === end + 1)
+      ? col(calc.result) + (calc.footer || end)
+      : "";
   const current =
     last ||
+    computed ||
     letters[Math.max(0, lastFilled)] + (d.rows.length ? end : d.headerRow);
   const activeColumn = current.replace(/\d+$/, "");
   const activeRow = Number(current.slice(activeColumn.length));
@@ -135,6 +264,7 @@ function Sheet({ data: d }: { data: Sample }) {
     <div className="liveOfficeSheet">
       <table
         className="liveOfficeGrid"
+        data-compact={(!!calc && d.colStart === 1 && columns <= 4) || undefined}
         aria-label={d.sheet || t("Arbeitsblatt", "Worksheet")}
       >
         <colgroup>
@@ -170,35 +300,73 @@ function Sheet({ data: d }: { data: Sample }) {
           )}
         </thead>
         <tbody>
-          {Array.from({ length: Math.max(26, d.rows.length + 4) }, (_, i) => {
-            const n = d.rowStart + i;
-            const row = d.rows[i];
-            return (
-              <tr key={n}>
-                <th scope="row" data-active={activeRow === n}>
-                  {n}
-                </th>
-                {letters.map((l, j) => {
-                  const key = l + n;
-                  const change = edits.get(key);
-                  const value = row?.[j] ?? change?.value ?? "";
-                  return (
-                    <td
-                      key={key}
-                      data-cell={key}
-                      data-changed={!!change}
-                      data-live-latest={key === current}
-                      title={value}
-                    >
-                      {value}
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
+          {Array.from(
+            {
+              length: calc?.chart.length
+                ? d.rows.length + 1
+                : Math.max(26, d.rows.length + 4),
+            },
+            (_, i) => {
+              const n = d.rowStart + i;
+              const row = d.rows[i];
+              const footer = n === calc?.footer;
+              return (
+                <tr key={n} data-total={footer || undefined}>
+                  <th scope="row" data-active={activeRow === n}>
+                    {n}
+                  </th>
+                  {letters.map((l, j) => {
+                    const key = l + n;
+                    const change = edits.get(key);
+                    const column = j + d.colStart;
+                    const span =
+                      footer && calc && d.colStart === 1 ? calc.result - 1 : 1;
+                    if (j > 0 && j < span) return null;
+                    const currency =
+                      calc && (column === calc.result || column === calc.price);
+                    const raw = row?.[j] ?? change?.value ?? "";
+                    const value =
+                      footer && column === 1
+                        ? calc?.pending
+                          ? t("Zwischensumme", "Running total")
+                          : t("Summe", "Total")
+                        : footer &&
+                            calc &&
+                            column === calc.result &&
+                            calc.total !== undefined
+                          ? amount(calc.total, calc)
+                          : currency &&
+                              calc &&
+                              raw !== "" &&
+                              Number.isFinite(Number(raw))
+                            ? amount(Number(raw), calc)
+                            : raw;
+                    return (
+                      <td
+                        key={key}
+                        colSpan={j === 0 ? span : 1}
+                        data-cell={key}
+                        data-changed={!!change}
+                        data-live-latest={key === current}
+                        data-amount={currency || undefined}
+                        title={value}
+                      >
+                        {value}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            },
+          )}
         </tbody>
       </table>
+      {!!calc?.chart.length && (
+        <ChartPreview
+          c={calc}
+          label={d.headers[calc.result - d.colStart] || t("Beträge", "Amounts")}
+        />
+      )}
     </div>
   );
 }
@@ -560,6 +728,9 @@ function Pane({
           <span>{t("Stoppen", "Stop")}</span>
         </button>
       </div>
+      {sheet && visible?.calculation && (
+        <CalculationLine c={visible.calculation} sheet={visible.sheet} />
+      )}
       <div className="liveOfficeStage">
         <div
           className="liveOfficeScroll"

@@ -321,7 +321,7 @@ def slides(before, after, ops):
 
 def workbook(before, after, ops):
     from .sheet_structure import Insertion, validate_formulas
-    from .table_growth import expected_growth
+    from .table_growth import expected_growth, longer_reference
 
     names = [s["name"] for s in before["sheets"]]
     names.extend(op["value"] for op in ops if op.get("op") == "addSheet")
@@ -345,8 +345,7 @@ def workbook(before, after, ops):
             if growth:
 
                 def longer(ref, more=growth):
-                    start, end = ref.rsplit("$", 1)
-                    return start + "$" + str(int(end) + more)
+                    return longer_reference(ref, int(ref.rsplit("$", 1)[1]) + more)
 
                 values, labels = longer(values), longer(labels)
                 col, row = chart["position"]

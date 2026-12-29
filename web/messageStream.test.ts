@@ -1,7 +1,111 @@
 import { expect, test } from "vitest";
-import type { Msg } from "./api";
-import { appendPart } from "./messageStream";
+import type { Chat, Msg } from "./api";
+import { appendPart, reconcileChat } from "./messageStream";
 import { markdownBlocks } from "./markdownBlocks";
+
+const first: Msg = {
+  id: "answer",
+  chat: "room",
+  parent: "question",
+  owner: "account",
+  role: "assistant",
+  text: "Montag",
+  model: "lab",
+  state: "running",
+  meta: {},
+  created: 12,
+  seq: 4,
+};
+const second = { ...first, seq: 5, text: "Montag, Dienstag" };
+const room = (...messages: Msg[]): Chat => ({
+  id: "room",
+  kind: "chat",
+  name: "Woche",
+  rev: 1,
+  updated: 11,
+  owner: "account",
+  local: true,
+  editable: true,
+  meta: {},
+  messages,
+});
+
+test("a late history response cannot roll back streaming text or restore a removed branch", () => {
+  const removed = { ...first, id: "old" };
+  const fresh = { ...first, id: "new", role: "user", text: "Weiter?" };
+  const snapshot = {
+    ...room({ ...first }, fresh),
+    name: "Neuer Titel",
+    editable: false,
+  };
+  const chat = reconcileChat(
+    snapshot,
+    room(first, removed),
+    room(second, removed),
+  );
+  expect(chat.messages).toEqual([second, fresh]);
+  expect(chat.name).toBe("Neuer Titel");
+  expect(chat.editable).toBe(false);
+  expect(snapshot.messages[0].seq).toBe(4);
+});
+
+test("a stopped or finished answer stays terminal when a prior fetch is still running", () => {
+  for (const state of ["stopped", "interrupted", "done", "failed"]) {
+    const finished = { ...second, state };
+    expect(
+      reconcileChat(room(first), room(first), room(finished)).messages[0],
+    ).toBe(finished);
+  }
+  const complete = { ...second, state: "done", text: "Geprüft" };
+  expect(
+    reconcileChat(room(complete), room(first), room(second)).messages[0],
+  ).toBe(complete);
+});
+
+test("redaction wins in either order, even at equal sequence, until a fresh request", () => {
+  for (const state of ["restricted", "interrupted"]) {
+    const masked = { ...first, state, text: "", meta: {} };
+    expect(
+      reconcileChat(room(masked), room(first), room(second)).messages[0],
+    ).toBe(masked);
+    expect(
+      reconcileChat(room(first), room(first), room(masked)).messages[0],
+    ).toBe(masked);
+    const after = room(masked);
+    expect(reconcileChat(room(second), after, after).messages[0]).toBe(second);
+  }
+});
+
+test("updates never cross account, origin, chat, source or message boundaries", () => {
+  const base = room(first);
+  for (const change of [
+    { owner: "another" },
+    { role: "user" },
+    { chat: "different" },
+    { model: "different" },
+    { id: "different" },
+    { created: 13 },
+    { parent: "other" },
+  ]) {
+    expect(reconcileChat(base, base, room({ ...second, ...change }))).toEqual(
+      base,
+    );
+  }
+  for (const change of [
+    { owner: "another" },
+    { id: "other" },
+    { kind: "snapshot" },
+  ]) {
+    expect(reconcileChat(base, base, { ...room(second), ...change })).toBe(
+      base,
+    );
+  }
+  expect(reconcileChat(base, base, undefined)).toBe(base);
+  const fresh = { ...first, seq: 8, text: "Montag bis Freitag" };
+  expect(reconcileChat(room(fresh), base, room(second)).messages[0]).toBe(
+    fresh,
+  );
+});
 
 test("appends only to an exact base, discards replays and requests a snapshot on gaps", () => {
   const initial = { id: "m", seq: 10, text: "Grü", state: "running" } as Msg;

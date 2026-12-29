@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Play } from "lucide-react";
 import { date, type Obj, t } from "./api";
 import { useHub } from "./state";
 import { Field } from "./ui";
+import { earlierProbe, modelBlock, modelStatus } from "./modelReadiness";
 
 export function ProviderSetup({
   initial,
@@ -164,9 +165,14 @@ export function ProviderSetup({
                           <dd>
                             {!chat
                               ? t("Ungeprüft", "Untested")
-                              : (chat.ok
-                                  ? t("Erfolgreich", "Passed")
-                                  : t("Fehlgeschlagen", "Failed")) +
+                              : (earlierProbe(chat, model)
+                                  ? t(
+                                      "Älteres Profil · erneut prüfen",
+                                      "Earlier profile · test again",
+                                    )
+                                  : chat.ok
+                                    ? t("Erfolgreich", "Passed")
+                                    : t("Fehlgeschlagen", "Failed")) +
                                 " · " +
                                 date(chat.at)}
                           </dd>
@@ -201,6 +207,11 @@ export function ProviderSetup({
                       </>
                     )}
                   </dl>
+                  {model && modelStatus(model.meta) && (
+                    <small className="providerAdvisory">
+                      {modelStatus(model.meta)}
+                    </small>
+                  )}
                   {!co.meta.active ||
                   co.canProbe === false ||
                   (model && !current) ? (
@@ -240,7 +251,9 @@ export function ProviderSetup({
                         </button>
                         <button
                           className="primary"
-                          disabled={busy || !current}
+                          disabled={
+                            busy || !current || !!modelBlock(model.meta)
+                          }
                           onClick={() => start(model.id)}
                         >
                           <Play />

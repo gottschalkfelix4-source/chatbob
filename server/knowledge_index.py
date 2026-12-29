@@ -427,14 +427,18 @@ def _focused(part, terms, size):
                 if len(counts) > best:
                     best = len(counts)
                     offset = max(0, min(len(text) - size, hits[left][0] - size // 8))
-    item = {**part, "text": text[offset : offset + size]}
+    return excerpt(part, offset, size)
+
+
+def excerpt(part, offset, size):
+    item = {**part, "text": part["text"][offset : offset + size]}
     if item.get("location"):
-        start = int(item["location"].rsplit("–", 1)[0].rsplit(" ", 1)[1]) + offset
+        start = _first(part) + offset
         item["location"] = f"{part['anchor']} · {start}–{start + len(item['text']) - 1}"
     return item
 
 
-def passages(c, p, f, base, anchors, query, selection="", limit=8, budget=9000):
+def passages(c, p, f, base, anchors, query, selection="", limit=8, budget=9000, *, positions=None):
     require(c, p, f["id"], "file", "use")
     index = local_index(c, p, f, base, anchors)
     hits = ranked(index, query, selection)
@@ -452,5 +456,21 @@ def passages(c, p, f, base, anchors, query, selection="", limit=8, budget=9000):
         if len(encode(item)) > budget:
             break
         chosen.append(item)
+        if positions is not None:
+            if part.get("location"):
+                offset = _first(item) - _first(part)
+            else:
+                # In a repeated, identical stretch the source anchor and excerpt remain the same.
+                offset = part["text"].find(item["text"])
+            positions.append([i, offset, len(item["text"])])
         budget -= len(encode(item))
     return chosen
+
+
+def _first(part):
+    return int(part["location"].rsplit("–", 1)[0].rsplit(" ", 1)[1])
+
+
+def passage_stamp(row, chosen):
+    """Bind the final cuts, including heading, OCR and locator, to the exact extraction."""
+    return digest(fingerprint(row) + "\n" + encode(chosen))

@@ -16,14 +16,16 @@ import {
   Pin,
   PinOff,
   SlidersHorizontal,
+  SquareFunction,
 } from "lucide-react";
-import { t, region as locale, type Obj } from "./api";
+import { fail, notify, t, region as locale, type Obj } from "./api";
+import { asTextBlock, planBlock } from "./sheetClipboard";
 import { Icon, Drop, Modal } from "./ui";
 import { WorkbookChart } from "./WorkbookChart";
+import { linkIndex } from "./formulaLinks";
 import { SheetSort } from "./SheetSort";
 import { CsvSummary, type CsvSource } from "./CsvSummary";
 import "./grid.css";
-import { useHub } from "./state";
 import {
   useDraftInput,
   type ApplyDraft,
@@ -31,6 +33,7 @@ import {
 } from "./useDraftInput";
 
 export interface EditorProps {
+  clipboard?: { copy: boolean; paste: (ops: Obj[]) => void };
   csvFile?: CsvSource;
   v: Obj;
   anchor: string;
@@ -73,10 +76,20 @@ export function display(c: Obj | undefined, locale: string) {
     });
   if (typeof c.value !== "number") return String(c.value);
   const fmt = c.format || "";
-  if (fmt.includes("€"))
+  const currency =
+    fmt.includes("€") || fmt.includes("EUR")
+      ? "EUR"
+      : fmt.includes("CHF")
+        ? "CHF"
+        : fmt.includes("GBP") || fmt.includes("£")
+          ? "GBP"
+          : fmt.includes("USD") || fmt.includes('"$"')
+            ? "USD"
+            : "";
+  if (currency)
     return c.value.toLocaleString(locale, {
       style: "currency",
-      currency: "EUR",
+      currency,
     });
   if (fmt.includes("%"))
     return c.value.toLocaleString(locale, {
@@ -191,6 +204,7 @@ function CellInput({
 export function Grid({
   v,
   csvFile,
+  clipboard,
   anchor,
   select,
   apply,
@@ -201,7 +215,6 @@ export function Grid({
   query,
   changed,
 }: EditorProps) {
-  const h = useHub();
   const sheets = v.sheets as Obj[];
   const ix = anchor.lastIndexOf("!"),
     sheet = sheets.find((x) => x.name === anchor.slice(0, ix)) || sheets[0];
@@ -235,6 +248,11 @@ export function Grid({
   const wrap = useRef<HTMLDivElement>(null),
     drag = useRef("");
   const csv = ext !== "xlsx";
+  const trace = useMemo(() => (csv ? null : linkIndex(sheets)), [csv, sheets]);
+  const refs = useMemo(
+    () => (!activeChart && !end && trace ? trace(editTarget) : []),
+    [activeChart, end, trace, editTarget],
+  );
   const choose = (x: string) => select(sheet.name + "!" + x);
   const count = Math.min(50000, Math.max(sheet.rows + 5, 42, b, d)),
     cols = Math.min(512, Math.max(sheet.cols + 3, 13, a, c));
@@ -371,6 +389,89 @@ export function Grid({
   const numeric: number[] = [],
     labels: Obj[] = [];
   const filtered = !!(filter.trim() || query.trim());
+  function copySelection(event: React.ClipboardEvent) {
+    if (
+      edit ||
+      event.target !== event.currentTarget ||
+      !clipboard?.copy ||
+      activeChart
+    )
+      return;
+    event.preventDefault();
+    const height = d - b + 1,
+      width = c - a + 1;
+    if (height * width > 2500)
+      return notify(
+        t(
+          "Zum Kopieren höchstens 2.500 Zellen auswählen.",
+          "Select up to 2,500 cells to copy.",
+        ),
+      );
+    let remaining = 1000000;
+    const block: string[][] = [];
+    for (const y of rows) {
+      if (y < b || y > d) continue;
+      const line = [];
+      for (let x = a; x <= c; x++) {
+        const cell = cells[col(x) + y];
+        if (cell?.state)
+          return notify(
+            t(
+              "Formeln zuerst in Office neu berechnen.",
+              "Recalculate the formulas in Office first.",
+            ),
+          );
+        const text = display(cell, locale);
+        remaining -= text.length;
+        if (remaining < 0)
+          return notify(
+            t(
+              "Bitte einen kleineren Bereich kopieren.",
+              "Copy a smaller range.",
+            ),
+          );
+        line.push(text);
+      }
+      block.push(line);
+    }
+    try {
+      event.clipboardData.setData("text/plain", asTextBlock(block));
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function pasteSelection(event: React.ClipboardEvent) {
+    if (
+      edit ||
+      event.target !== event.currentTarget ||
+      !clipboard ||
+      !editable ||
+      activeChart
+    )
+      return;
+    event.preventDefault();
+    if (filtered)
+      return notify(
+        t(
+          "Zum Einfügen zuerst den Filter und die Suche leeren.",
+          "Clear filters and search before pasting.",
+        ),
+      );
+    try {
+      const data = planBlock(event.clipboardData.getData("text/plain"), {
+        sheet,
+        csv,
+        coords: [a, b, c, d],
+        column: col,
+        parse: coord,
+      });
+      if (!data.ops.length) return;
+      clipboard.paste(data.ops);
+      choose(first === data.end ? first : range(first, data.end));
+    } catch (error) {
+      fail(error);
+    }
+  }
   const visible = useMemo(
     () => (filtered ? new Set(rows) : undefined),
     [filtered, rows],
@@ -722,9 +823,45 @@ export function Grid({
             }
           }}
         />
-        <i>
-          {activeChart ? <ChartColumn aria-hidden="true" size={16} /> : "fx"}
-        </i>
+        {refs.length ? (
+          <Drop
+            trigger={
+              <Icon
+                className="formulaLinks"
+                label={t("Zellbezüge anzeigen", "Trace formula references")}
+              >
+                <SquareFunction aria-hidden="true" />
+                <ChevronDown aria-hidden="true" />
+              </Icon>
+            }
+            items={refs.map(({ target, input, via, cell }) => {
+              const label = display(cell, locale).slice(0, 90);
+              return {
+                label: target + (label ? " · " + label : ""),
+                hint: input
+                  ? t("Eingabe für ", "Input to ") + first
+                  : via === editTarget
+                    ? t("Berechnet aus ", "Calculated from ") + first
+                    : t("Über ", "Via ") + via,
+                click: () => {
+                  extension.current = null;
+                  search("");
+                  setFilterCol("");
+                  setFilter(false);
+                  select(target);
+                },
+                focusAfter: () =>
+                  wrap.current?.querySelector<HTMLElement>(
+                    "[aria-selected=true]",
+                  ) || null,
+              };
+            })}
+          />
+        ) : (
+          <i>
+            {activeChart ? <ChartColumn aria-hidden="true" size={16} /> : "fx"}
+          </i>
+        )}
         <CellInput
           key={editTarget}
           csv={csv}
@@ -914,6 +1051,8 @@ export function Grid({
                           choose(range(drag.current, key));
                       }}
                       onDoubleClick={() => editable && enter(key)}
+                      onCopy={copySelection}
+                      onPaste={pasteSelection}
                       onFocus={() => {
                         if (!drag.current && !selected) choose(key);
                       }}

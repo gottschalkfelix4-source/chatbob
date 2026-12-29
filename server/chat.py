@@ -51,7 +51,7 @@ class Send(BaseModel):
     noPersonal: bool = False
     edit: bool = False
     params: dict = {}
-    output: int | None = Field(default=None, ge=1)
+    output: int | None = Field(default=None, ge=1, le=10**9, strict=True)
     approval: str | None = None
     questions: list[str] = Field(default=[], max_length=6)
     search: dict = {}
@@ -337,7 +337,9 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
                 c.run("RELEASE chat_output")
         if not text:
             text = msg["text"]
-        elapsed = now() - row["created"]
+        # Use the same origin as mark_step, even when enqueueing took a few ms.
+        steps = metadata.get("steps") or []
+        elapsed = max(0, now() - msg["created"], steps[-1]["ms"] if steps else 0)
         counts = decode(row["reservation"])
         usage = usage or {}
         measured_in = usage.get("prompt_tokens", usage.get("input_tokens"))
@@ -380,10 +382,14 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
         c.run("UPDATE resources SET updated=? WHERE id=?", now(), msg["chat"])
 
 
-async def watchdog(jid, task):
+async def watchdog(jid, task, flush):
     while not task.done():
         await asyncio.sleep(0.2)
         try:
+            # A burst may end inside the write window, followed by a long
+            # provider pause. write_part revalidates the job in its transaction.
+            if flush():
+                continue
             with db() as c:
                 verify_job(c, jid)
         except HTTPException:
@@ -425,8 +431,9 @@ async def generate(jid, ctx, body, dest):
     extra = {}
     failure = None
     state = "done"
-    last = 0
-    monitor = asyncio.create_task(watchdog(jid, asyncio.current_task()))
+    loop = asyncio.get_running_loop()
+    next_write = 0.0
+    pending = False
     ext = ctx.get("generate")
     output = None
     draft = None
@@ -437,6 +444,17 @@ async def generate(jid, ctx, body, dest):
         with db() as c:
             verify_job(c, jid)
 
+    def flush():
+        nonlocal pending, next_write
+        if not pending or loop.time() < next_write:
+            return False
+        coding = phase == "writing" and code.active(text)
+        write_part(jid, text, phase="code" if coding else phase)
+        next_write = loop.time() + 0.055
+        pending = False
+        return True
+
+    monitor = asyncio.create_task(watchdog(jid, asyncio.current_task(), flush))
     try:
         messages = ctx["messages"].copy()
         with db() as c:
@@ -452,6 +470,7 @@ async def generate(jid, ctx, body, dest):
                 ctx.get("formats", []),
                 ctx["files"][0] if body.edit else None,
                 ctx.get("fill"),
+                request=body.text if ext else "",
             )
         if ctx.get("search"):
             from .research import investigate
@@ -466,7 +485,10 @@ async def generate(jid, ctx, body, dest):
             messages[0] = {
                 "role": "system",
                 "content": messages[0]["content"]
-                + " Cite evidence with [1], [2] next to factual claims. Report conflicts, gaps, inaccessible sources, date and uncertainties. Start with a brief answer. Never invent references.",
+                + " Cite each factual sentence or table row with [1], [2] for the corresponding numbered "
+                "evidence only. For document data use its file name and exact anchor instead. "
+                "Label inferences, conflicts, gaps, source dates and uncertainty. Never invent references. "
+                "Respect the requested output format.",
             }
 
         def begin():
@@ -491,10 +513,11 @@ async def generate(jid, ctx, body, dest):
                     extra["providerFirstMs"] = max(0, first - extra.get("queueMs", 0))
                 if draft:
                     draft.offer(text)
-                if now() - last >= 55:
-                    coding = phase == "writing" and code.active(text)
-                    write_part(jid, text, phase="code" if coding else phase)
-                    last = now()
+                pending = True
+                flush()
+        # From here, post-processing and finalize own the complete text and
+        # the phase. Never overwrite an Office preview with a delayed chunk.
+        pending = False
         if extra.get("finish") in LIMIT_REASONS:
             # A reasoning model can exhaust its budget before the first
             # visible token. Do not parse truncated JSON as an Office proposal.
@@ -512,7 +535,9 @@ async def generate(jid, ctx, body, dest):
         if extra.get("sources"):
             from .research import check_citations
 
-            text = check_citations(text, extra)
+            checked = {"sources": extra["sources"]}
+            text = await asyncio.to_thread(check_citations, text, checked)
+            extra.update(checked)
         if draft:
             await draft.finish(text)
         if body.edit:
@@ -643,6 +668,11 @@ async def send(body: Send, p: User):
             body.text,
             meta={
                 "files": ctx["files"],
+                **(
+                    {"singleAttachment": True}
+                    if ctx.get("singleAttachment") and not ctx.get("teamPost")
+                    else {}
+                ),
                 "mode": body.mode,
                 "edit": body.edit,
                 **notice(c, p, ctx, body, cid),
@@ -734,9 +764,33 @@ def accessible(c, p, msg):
     )
     for item in refs:
         try:
-            require(c, p, item["id"], action="use" if item.get("kind") == "file" else "view")
+            source = require(c, p, item["id"], action="use" if item.get("kind") == "file" else "view")
         except HTTPException:
             return {**msg, "text": "", "state": "restricted", "meta": {}}
+        # A follow-up may refer to a single whole document supplied by its
+        # owner. Derive a hint at read time. Never persist an authorization,
+        # promote a retrieved passage, or widen a user-selected text range.
+        if msg["role"] == "user" and len(meta.get("files", [])) == 1 and item is meta["files"][0]:
+            item.pop("editableRev", None)
+            if (
+                meta.get("singleAttachment") is True
+                and p.scope is None
+                and msg["owner"] == p.id
+                and "office" in p.rights
+                and source["kind"] == "file"
+                and source["owner"] == p.id
+                and not source["project"]
+                and source["meta"].get("ext") in {"xlsx", "docx", "pptx", "csv", "tsv", "md", "txt"}
+                and not (
+                    item.get("anchor")
+                    or item.get("historical")
+                    or item.get("projectSearch")
+                    or item.get("retrieved")
+                    or meta.get("omitFromContext")
+                )
+                and allowed(c, p, source, "edit")
+            ):
+                item["editableRev"] = source["rev"]
     if msg["state"] in ACTIVE:
         try:
             verify_job(c, msg["id"])

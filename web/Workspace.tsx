@@ -1,4 +1,12 @@
-import { useEffect, useState, useRef, useMemo, lazy, Suspense } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useRef,
+  useMemo,
+  lazy,
+  Suspense,
+} from "react";
 import {
   PanelLeft,
   SquarePen,
@@ -41,7 +49,7 @@ import {
   good,
   cache,
   type Item,
-  type Chat,
+  useChat,
   type Msg,
   type Catalog,
   type Ref,
@@ -476,11 +484,7 @@ export function Workspace({
     catalog = catalogQuery.data,
     chats = useWorkspaceIndex("chat", user.id),
     projects = useWorkspaceIndex("project", user.id);
-  const {
-    data: chat,
-    error,
-    refetch,
-  } = useData<Chat>(cid ? "chats/" + cid : "", 30000);
+  const { data: chat, error, refetch } = useChat(cid);
   const teamOffline =
     !!error &&
     chat?.id === cid &&
@@ -744,7 +748,8 @@ export function Workspace({
   }
   // Arm one opening per local send. This also catches replies that finish
   // before the first event-stream subscription without replaying old files.
-  useEffect(() => {
+  // Commit the handoff before painting a closed pane or the previous tab.
+  useLayoutEffect(() => {
     const pending = pendingFile.current;
     if (!pending) return;
     if (
@@ -1155,13 +1160,13 @@ export function Workspace({
                 style={{ width: dual ? portion + "%" : "100%" }}
                 hidden={!pane || (compact && !docView && !full)}
               >
-                {docs.length > 0 && (
-                  <div hidden={!!live} style={{ height: "100%" }}>
-                    <Suspense fallback={<Busy />}>
-                      <Documents full={full} toggle={() => fullscreen(!full)} />
-                    </Suspense>
-                  </div>
-                )}
+                {/* Load the editor while the first draft is visible. With no
+                    saved tabs this mounts no file and requests no file data. */}
+                <div hidden={!!live} style={{ height: "100%" }}>
+                  <Suspense fallback={<Busy />}>
+                    <Documents full={full} toggle={() => fullscreen(!full)} />
+                  </Suspense>
+                </div>
                 {live && (
                   <Suspense fallback={<Busy />}>
                     <LiveOffice

@@ -61,9 +61,58 @@ Nach der Anpassung für hohe Abtastraten lief die integrierte Reihe mit Standard
 
 Die lokale Pause hält den Ausgang bis zur bestätigten Unterbrechung stumm. Nach der Bestätigung wurde in keinem der 20 Fälle die alte Quelle wieder abgespielt. Das Ziel von 300 ms gilt für das Stoppen der hörbaren Ausgabe. Die letzten beiden Zeilen zeigen die unabhängigen Laufzeiten der Sprachdienste mit einem neuen Container für jeden Aufruf. Der Textadapter ist eine Testgegenstelle. Es gab keine physischen Audiogeräte und keine Messung der Laufzeit eines echten Chatmodells.
 
+## 0.8.0 · Unterbrechung der Sprachausgabe
+
+Am 29.12.2026 lief T03/T15 unter Windows mit Headless Chromium, dem Standardprofil und 20 Wiederholungen. Die synthetische Rückfrage war in jedem Zyklus dieselbe. Das Testverfahren mit virtuellem Eingang und gemessenem PCM-Ausgang ist oben beschrieben. Parallel liefen Teile der separaten Browser- und Serverprüfung. Alle Werte sind Millisekunden. Der Test startet für jede lokale Erkennung und Ausgabe einen isolierten Container und sendet keine Aufnahme an ein externes Modell.
+
+| Messpunkt | Anzahl | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Eingangssignal bis zum Pausieren | 20 | 130,1 | 138,7 | 140,6 |
+| Pause bis zur Stille | 20 | 5,7 | 8,3 | 9,6 |
+| Eingangssignal bis zur Stille | 20 | 135,6 | 145,2 | 148,9 |
+| Eingangssignal bis zum endgültigen Verwerfen der Ausgabe | 20 | 374,5 | 382,4 | 383,4 |
+| Erkennung mit Kaltstart | 21 | 2.214,8 | 3.223,3 | 3.473,8 |
+| Ausgabe mit Kaltstart | 21 | 887,8 | 1.347,3 | 1.439,8 |
+
+Damit blieb die Zeit bis zur Stille in allen 20 Durchgängen unter 300 ms. Das endgültige Verwerfen dauert länger, weil die App die Unterbrechung zuerst bestätigt. Die erste Frage wurde als „wie hoch ist der betrag“ erkannt. Bei der zweiten stand „die ist der preis“. Die Messreihe prüft Unterbrechung und Weiterführung der Sitzung. Sie misst keine allgemeine Transkriptionsgenauigkeit. Ein Test im Raum mit Mikrofon, Echo und Lautsprecher steht aus.
+
+## Sprache und Aufgaben
+
+Am 29.12.2026 bestanden die neun [Termin- und Mikrofonfälle](../tests/voice_tasks) mit einem eigenen statischen Build und Headless Chromium unter Windows. Die Prüfinstanz nutzt zwei synthetische Konten, eine temporäre Datenbank sowie die Loopback-Ports 18474 und 18475. Ein virtuelles Audiosignal ersetzt das Mikrofon. Die Gegenstelle liefert festgelegte Transkripte. Es gab keine echten Aufnahmen, Sprachausgaben über Lautsprecher oder Anfragen an externe Anbieter.
+
+| Ablauf | Beobachtung |
+| --- | --- |
+| Sprache → Bezugsdatei → Termin → Änderung | Unter zwei angehängten Dateien war Kosten.txt ausdrücklich benannt. Die Freitagsprüfung wurde auf Donnerstag vorgezogen und umbenannt. Bis zur bewussten Bestätigung blieb der bisherige Stand unverändert. Drei Erkennungsvorgänge liefen einzeln, ohne Textmodell oder Synthese. |
+| Datei vor dem ersten Lauf geändert | Die manuell gestartete Prüfung erkannte v2. Genau ein Hinweis erschien im richtigen Konto. Der nächste geplante Termin blieb erhalten und das zweite Konto sah weder Aufgabe noch Hinweis. |
+| Mehrdeutige Angaben | Bei zwei Dateien ohne Namen im Auftrag und bei gleichem Aufgabentitel musste die gemeinte Datei beziehungsweise Aufgabe gewählt werden. Eine Änderung nach der Vorschau erforderte eine erneute Vorschau. |
+| Zwei getrennte Sitzungen eines Kontos | Eine neue Dateiversion entwertete die alte Vorschau. Eine Vorschau der anderen Sitzung ließ sich nicht übernehmen. Bei konkurrierenden Bearbeitungen blieb der lokale Eingabetext bis zum bewussten Laden der aktuellen Fassung erhalten. |
+| Mikrofon | Nach Abbruch des Formulars war die Spur beendet. Nur **Weiter zuhören** forderte einen neuen Zugriff an. Eine verspätete Freigabe und ein verspätetes Diktat nach Ablauf der Frist blieben wirkungslos. Der vorhandene Entwurf blieb erhalten. |
+| Zeitgrenzen | Die simulierte Browseruhr prüfte zwei Minuten Inaktivität, die Warnung in den letzten 20 Sekunden, **Mehr Zeit** und das Ende nach 20 Minuten trotz fortgesetzter Mikrofonbedienung. Eine neue Aufnahme benötigte eine eigene Benutzeraktion. |
+
+Die drei Axe-Prüfungen für Terminverschiebung am Desktop, die mobile Auswahl bei 360 Pixeln Breite und die Abschaltwarnung meldeten keine Verstöße. Die virtuelle Uhr prüft die Anwendungslogik. Sie misst weder die Erkennungsqualität noch die Gerätefreigabe eines bestimmten Smartphone-Betriebssystems.
+
+Die Gegenprobe umfasste außerdem 27 klassische Sprachfälle, neun Echtzeitfälle, acht Aufgabenfälle, vier natürlich formulierte Erinnerungsabläufe und zwei Werktagsfälle. Die Instrumentierung für T15 muss über den Vite-Testserver laufen, weil sie das aktive Modul `audioGate.ts` benötigt. Im Abnahmelauf mit 20 synthetischen Unterbrechungen lagen die p95-Werte bei 151,3 ms vom Eingangssignal bis zum Pausieren und bei 0,3 ms von der lokalen Erkennung bis zum Pausieren. Diese Werte betreffen das Audioelement. Die Messung des hörbaren Ausgangs mit lokal erzeugten gesprochenen Testaufnahmen ist oben getrennt aufgeführt.
+
+Alle 153 Frontendtests und 91 API- und Zeitplanertests des lokalen Prüflaufs bestanden. Die folgenden Befehle setzen installierte Projektabhängigkeiten und einen verfügbaren Playwright-Chromium voraus. Die zwei separat ausgeführten Docker-Prüfungen sind in diesen Zahlen nicht enthalten.
+
+~~~powershell
+.\node_modules\.bin\playwright.cmd test --config tests/voice_tasks/config.ts
+.\node_modules\.bin\vitest.cmd run web/voiceSafety.test.ts web/microphone.test.ts web/voiceCommands.test.ts web/VoiceFocus.test.ts web/audioGate.test.ts web/realtimeAudio.test.ts web/taskIntent.test.ts web/taskSchedule.test.ts
+uv run --offline --frozen python -B -m pytest -q tests/test_tasks.py tests/test_task_calendar.py tests/test_task_projects.py tests/test_task_recovery.py tests/test_task_changes.py tests/test_personal.py tests/events/test_ingress.py tests/test_voice.py tests/test_realtime.py --deselect=tests/test_voice.py::test_voice_docker_loopback
+~~~
+
+### Separate Prüfung mit lokalen Sprach- und OCR-Diensten
+
+Beide optionalen Integrationstests liefen erfolgreich mit bereits vorhandenen Images in Docker Desktop. Die Prüfsummen von `speech.py` und `office_worker.py` stimmten mit den jeweiligen Dateien im Arbeitsverzeichnis überein. Für die OCR-Prüfung verwendete der Testprozess das lokale Image `chatbob-office:080-rc1`. Das ebenfalls vorhandene Image mit dem Tag `local` enthielt eine andere Version des Workers.
+
+* `test_voice_docker_loopback` verwendete einen eigenen, nur an 127.0.0.1 gebundenen Sprachcontainer. eSpeak NG erzeugte die beiden Testaufnahmen. Vosk erkannte „Heute ist ein schöner Tag“ auf Deutsch vollständig. Im englischen Satz erkannte Vosk „the day“ statt „today“. Das geforderte Stichwort „day“ war vorhanden. Die Erkennung der Aufnahme und die der hochgeladenen WAV-Datei ergaben pro Sprache denselben Text.
+* `test_real_local_ffmpeg_and_tesseract_roundtrip` erzeugte mit FFmpeg 8.1.1 einen stummen WebM-Clip. Tesseract las in zwei isolierten Aufrufen ohne Netzwerkanbindung die Nummer 4711 und den Betrag 385. Die gespeicherten Zeitmarken enthielten genau die geprüften Texte. Es gab keinen Modellaufruf.
+
+Die Testcontainer und der lokale Sprach-Endpunkt wurden nach dem Lauf entfernt.
+
 ## Lokal wiederholen
 
-Vorausgesetzt sind die installierten Projektabhängigkeiten, der Playwright-Browser Chromium, die beiden lokalen Docker-Images `chatbob-voice:check` und `chatbob-office:local` sowie die synthetischen Testdateien [Kosten.xlsx](../tests/fixtures/Kosten.xlsx) und [Beleg.png](../tests/fixtures/Beleg.png). Der Lauf lädt keine Images nach. Beide Worker verwenden `--network=none`, ein schreibgeschütztes Dateisystem und keine eingebundenen Benutzerordner.
+Vorausgesetzt sind die installierten Projektabhängigkeiten, der Playwright-Browser Chromium, die beiden lokalen Docker-Images `chatbob-voice:check` und `chatbob-office:local` (durch `TEST_CHATBOB_OFFICE_IMAGE` auf einen separat gebauten lokalen Office-Tag umstellbar) sowie die synthetischen Testdateien [Kosten.xlsx](../tests/fixtures/Kosten.xlsx) und [Beleg.png](../tests/fixtures/Beleg.png). Der Lauf lädt keine Images nach. Beide Worker verwenden `--network=none`, ein schreibgeschütztes Dateisystem und keine eingebundenen Benutzerordner.
 
 ```powershell
 .\node_modules\.bin\playwright.cmd test --config tests/voice/checks.config.ts --output .local/voice-checks/results

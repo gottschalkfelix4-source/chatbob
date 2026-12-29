@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { Action, Busy, Issue, Modal } from "./ui";
 import { costUnit, QuotaCosts, splitCurrency } from "./QuotaCost";
+import { CatalogNotice, OutputFieldInfo } from "./ModelEvidence";
 import "./ProviderControls.css";
 
 // A draft is evaluated on our server. The URL, model ID and revision are part
@@ -39,32 +40,50 @@ function usePreview(path: string, input: Obj | null) {
   return last?.key === key ? last : undefined;
 }
 
-export function ProfileLimits({
-  draft,
-  revision,
-}: {
-  draft: Obj;
-  revision?: number;
-}) {
-  const { exact, connection, context, input, output, manualLimits, runtime } =
-    draft;
-  const preview = usePreview(
+export function useProfilePreview(draft: Obj, revision?: number) {
+  const {
+    exact,
+    connection,
+    connectionRev,
+    context,
+    input,
+    output,
+    manualLimits,
+    runtime,
+    runtimeInput,
+    runtimeOutput,
+    outputField,
+  } = draft;
+  return usePreview(
     "models/preview",
     exact.trim()
       ? {
           name: "Preview",
           exact,
           connection,
+          connectionRev,
           context,
           input,
           output,
           manualLimits,
           runtime,
+          runtimeInput,
+          runtimeOutput,
+          outputField,
           expectedRev: revision,
         }
       : null,
   );
-  if (!exact.trim()) return null;
+}
+
+export function ProfileLimits({
+  draft,
+  preview,
+}: {
+  draft: Obj;
+  preview: ReturnType<typeof useProfilePreview>;
+}) {
+  if (!draft.exact.trim()) return null;
   if (preview?.error) return <Issue error={preview.error} />;
   const v = preview?.value;
   if (!v)
@@ -90,6 +109,16 @@ export function ProfileLimits({
           " " +
           shown(v.reported[field]),
       );
+    const kept = v.retained?.[field];
+    if (kept)
+      entries.push(
+        [
+          t("Frühere Meldung", "Earlier report") + " " + shown(kept.value),
+          kept.at && date(kept.at),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
     if (v.documentedLimits[field])
       entries.push(
         t("Dokumentiert", "Documented") +
@@ -104,8 +133,13 @@ export function ProfileLimits({
       !(field === "context" && v.separateLimits)
     )
       entries.push(t("Standard", "Default") + " " + shown(v[field]));
-    if (field === "context" && v.runtime)
-      entries.push(t("Laufzeit", "Runtime") + " " + shown(v.runtime));
+    const runtime =
+      field === "context"
+        ? v.runtime
+        : field === "input"
+          ? v.runtimeInput
+          : v.runtimeOutput;
+    if (runtime) entries.push(t("Laufzeit", "Runtime") + " " + shown(runtime));
     return entries.join(" · ") || t("Keine Angabe", "Unspecified");
   };
   return (
@@ -143,6 +177,8 @@ export function ProfileLimits({
           );
         })}
       </dl>
+      <CatalogNotice status={v.catalogStatus} />
+      <OutputFieldInfo wire={v.wireOutput} />
       {v.reported.at && (
         <small>
           {v.reported.source === "offline"
@@ -151,10 +187,25 @@ export function ProfileLimits({
           · {date(v.reported.at)}
         </small>
       )}
-      {v.reported.params?.length > 0 && (
+      {v.reported.params?.length ||
+      v.reported.paramsRestricted ||
+      v.retained?.parameters ? (
         <small>
-          {t("Gemeldete Parameter", "Reported parameters")} ·{" "}
-          {v.reported.params.join(", ")}
+          {v.retained?.parameters
+            ? t("Früher gemeldete Parameter", "Previously reported parameters")
+            : t("Gemeldete Parameter", "Reported parameters")}{" "}
+          ·{" "}
+          {(v.retained?.parameters?.params || v.reported.params).join(", ") ||
+            t("Keine optionalen Parameter", "No optional parameters")}
+        </small>
+      ) : null}
+      {(v.reported.deniedParams || v.retained?.deniedParams) && (
+        <small>
+          {t("Ausgeschlossen", "Excluded")} ·{" "}
+          {[
+            ...(v.reported.deniedParams || []),
+            ...Object.keys(v.retained?.deniedParams || {}),
+          ].join(", ")}
         </small>
       )}
       <small>
@@ -194,6 +245,7 @@ export function TestModel({
 }) {
   const preview = usePreview("connections/" + co.id + "/probe/preview", {
     exact: model.meta.exact,
+    modelId: model.id,
     modelRev: model.rev,
     connectionRev: co.rev,
   });
@@ -208,6 +260,16 @@ export function TestModel({
           <Issue error={preview.error} />
         ) : !v ? (
           <Busy />
+        ) : !model.id ||
+          v.modelId !== model.id ||
+          v.modelRev !== model.rev ||
+          v.connectionRev !== co.rev ? (
+          <p role="alert">
+            {t(
+              "Die Vorschau passt nicht zum Modellprofil. Seite neu laden und Test erneut öffnen.",
+              "The preview does not match the model profile. Reload the page and reopen the test.",
+            )}
+          </p>
         ) : (
           <>
             {v.streamRoute && v.streamRoute !== v.route ? (
@@ -234,6 +296,7 @@ export function TestModel({
             <div>
               <b>{t("Geschätztes Budget", "Estimated budget")}</b>
               <p>{spendLabel(v)}</p>
+              <OutputFieldInfo wire={v.wireOutput} />
               <small>
                 {t(
                   "Die Ausgabe ist auf die angezeigte Tokenzahl begrenzt. Ohne Verbrauchsmeldung bleibt die Schätzung gebucht.",
@@ -438,7 +501,11 @@ export function ParameterValues({
           <dl>
             {Object.entries(item.settings).map(([field, value]) => (
               <div key={field}>
-                <dt>{field}</dt>
+                <dt>
+                  {field === "max_tokens"
+                    ? item.wireOutput?.name || field
+                    : field}
+                </dt>
                 <dd>
                   <code>{JSON.stringify(value)}</code>
                   <small>{labels[item.origin[field]]}</small>
@@ -450,11 +517,25 @@ export function ParameterValues({
                 <dt>{t("Ausgabe", "Output")}</dt>
                 <dd>
                   {t("Automatisch bis ", "Automatic, up to ")}
-                  {item.effectiveLimits.output.toLocaleString(region)}
+                  {Math.min(
+                    item.effectiveLimits.output,
+                    item.effectiveLimits.context,
+                  ).toLocaleString(region)}
+                  {item.effectiveLimits.output >=
+                    item.effectiveLimits.context && (
+                    <small>
+                      {t(
+                        "Kontextgrenze vor Abzug der Eingabe",
+                        "Context ceiling before subtracting the input",
+                      )}
+                    </small>
+                  )}
                 </dd>
               </div>
             )}
           </dl>
+          <OutputFieldInfo wire={item.wireOutput} />
+          <CatalogNotice status={item.catalogStatus} />
         </div>
       ))}
       <small>

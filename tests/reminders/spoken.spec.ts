@@ -59,6 +59,11 @@ test("Fünf Sprachbefehle trennen Gedächtnis, unklaren Termin, Dateiprüfung un
   await composer(p).fill("");
   await start(p);
   async function say() {
+    if ((await details(p)).active === 0) {
+      await expect(status(p)).toHaveText("Mikrofon aus");
+      expect((await details(p)).tracks.every((x) => x === "ended")).toBe(true);
+      await button(p, "Weiter zuhören").click();
+    }
     await expect(status(p)).toHaveText("Höre zu");
     const stt = p.waitForResponse("**/api/voice/stt");
     await burst(p);

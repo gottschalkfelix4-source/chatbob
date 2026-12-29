@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from fastapi import HTTPException
 
 from .db import check
+from .model_evidence import require_output_field
+from .model_info import OUTPUT_FIELDS
 from .network import bounded, contains_secret, get_json, request, route
 
-LIMIT_REASONS = ("length", "max_tokens", "MAX_TOKENS", "max_output_tokens")
+LIMIT_REASONS = ("length", "max_tokens", "MAX_TOKENS", "max_output_tokens", "max_completion_tokens")
 
 
 @dataclass
@@ -20,7 +22,7 @@ class Chunk:
 
 
 async def models(cfg, key, guard=None):
-    from .model_info import model_info
+    from .model_info import merge_model_info, model_info
 
     data = await get_json(cfg, key, route(cfg, "models"), "GET", guard=guard)
     check(isinstance(data, dict), "Ungültige Modellliste", 502)
@@ -31,19 +33,23 @@ async def models(cfg, key, guard=None):
     for row in choices:
         if item := model_info(row):
             prior = result.setdefault(item["id"], item)
-            if prior["kind"] in ("embedding", "rerank", "stt", "tts") and item["kind"] != prior["kind"]:
-                # Conflicting service classifications cannot be assigned automatically.
-                prior["kind"] = "unknown"
+            if prior is not item:
+                merge_model_info(prior, item)
     check(not choices or result, "Modellliste enthält keine gültigen Anbieter-IDs", 502)
     return list(result.values())
 
 
-def payload(protocol, mid, messages, settings, stream=True):
+def payload(protocol, mid, messages, settings, stream=True, *, output_field="max_tokens"):
     params = dict(settings)
     max_tokens = params.pop("max_tokens")
     data = {"model": mid, "stream": stream}
     if protocol == "chat":
-        return {**data, "messages": messages, "max_tokens": max_tokens, **params}
+        check(
+            output_field in OUTPUT_FIELDS and not set(params).intersection(OUTPUT_FIELDS),
+            "Ausgabefeld prüfen",
+            422,
+        )
+        return {**data, "messages": messages, output_field: max_tokens, **params}
     if protocol == "responses":
         if "reasoning_effort" in params:
             params["reasoning"] = {"effort": params.pop("reasoning_effort")}
@@ -198,7 +204,8 @@ def chat_endpoint(cfg, mid, stream=True):
 async def _wire(cfg, key, mid, messages, settings, guard=None, stream=True):
     protocol = cfg["protocol"]
     url = chat_endpoint(cfg, mid, stream)
-    body = payload(protocol, mid, messages, settings, stream)
+    field = require_output_field(cfg["_outputField"]) if cfg.get("_outputField") else "max_tokens"
+    body = payload(protocol, mid, messages, settings, stream, output_field=field)
     complete = False
     size = 0
     # SSE transports a JSON envelope per token, often much larger than the text.

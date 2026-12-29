@@ -160,6 +160,17 @@ const english: Record<string, string> = {
   "Modell doppelt gewählt": "The same model was selected twice",
   "Modellauswahl prüfen": "Check the model selection",
   "Modellparameter prüfen": "Check model parameters",
+  "Manuelle Fähigkeit begründen": "Explain the manual capability setting",
+  "Parameter im Modellprofil nicht freigegeben":
+    "A parameter is not enabled for this model",
+  "Ausgabefeld vom Anbieter nicht unterstützt · Modellprofil prüfen":
+    "Output field not supported by the provider · check the model profile",
+  "Ausgabefeld nur für Chat Completions":
+    "This output field requires Chat Completions",
+  "Textausgabe nicht unterstützt · Modellprofil prüfen":
+    "Text output not supported · check the model profile",
+  "Ausgabelimit bei Modelltest erreicht · Antwort unvollständig":
+    "Output limit reached during the model test · incomplete response",
   "Denkaufwand vom Anbieter nicht unterstützt · Modellprofil oder Einstellung prüfen":
     "The provider does not support reasoning effort · check the model profile or setting",
   "Bildfähiges Chat-Modell erforderlich":

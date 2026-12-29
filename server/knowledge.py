@@ -15,15 +15,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import User
 from .db import check, cipher, db, decode, digest, encode, ident, now, valid
+from .document_sources import selected_text
 from .knowledge_index import (
     build_index,
     collection_refs,
     compressed,
     content,
+    excerpt,
     fingerprint,
     load_cache,
     local_index,
     members,
+    passage_stamp,
     passages,
     ranked,
     store_cache,
@@ -719,6 +722,94 @@ def reference(body: Reference, p: User):
             "local": spec["local"],
             "anchor": data["anchor"],
         }
+
+
+def _answer_source(c, user, mid, fid):
+    from .chat import accessible
+
+    check(user.scope is None, "Nur in der angemeldeten Sitzung verfügbar")
+    msg = c.one(
+        "SELECT * FROM messages WHERE id=? AND owner=? AND role='assistant' AND state='done'",
+        mid,
+        user.id,
+    )
+    check(msg, "Antwort nicht verfügbar", 404)
+    chat = require(c, user, msg["chat"], "chat")
+    meta = accessible(c, user, msg)["meta"]
+    context = meta.get("context", [])
+    ref = next((r for r in context if r.get("kind") == "file" and r["id"] == fid), None)
+    check(ref and ref.get("passages"), "Ausschnitte nicht verfügbar", 404)
+    f = require(c, user, fid, "file", "use")
+    require(c, user, fid, "file", "view")
+    if chat["project"]:
+        require(c, user, chat["project"], "project")
+        check(f["project"] == chat["project"], "Projektzuordnung geändert", 409)
+    if ref.get("projectSearch"):
+        user.need("knowledge")
+        check(chat["project"], "Projektzuordnung geändert", 409)
+    if cid := ref["passages"].get("collection"):
+        col = require(c, user, cid, "collection", "use")
+        check(
+            any(obj["id"] == fid for obj, _ in members(c, user, col))
+            and (not chat["project"] or col["project"] == chat["project"]),
+            "Quelle nicht mehr in der Sammlung",
+            404,
+        )
+    row = c.one("SELECT anchors FROM versions WHERE object=? AND rev=?", fid, ref["rev"])
+    check(row, "Dateiversion nicht verfügbar", 404)
+    return ref, f, row
+
+
+@router.get("/knowledge/answers/{mid}/{fid}")
+def used_passages(mid: str, fid: str, p: User):
+    """Read only the exact, bounded parts used in this answer. No remote lookup or new index."""
+    changed = "Texterkennung oder Ausschnitt geändert · Quelle erneut abfragen"
+    with db() as c:
+        user = current(c, p.session)
+        ref, f, row = _answer_source(c, user, mid, fid)
+        receipt = ref["passages"]
+        chosen = []
+        if positions := receipt.get("positions"):
+            check(len(positions) <= 8, changed, 409)
+            index = local_index(c, user, f, ref["rev"], decode(row["anchors"]), fingerprint(row))
+            for i, offset, size in positions:
+                check(0 <= i < len(index["parts"]), changed, 409)
+                part = index["parts"][i]
+                check(0 <= offset < offset + size <= len(part["text"]), changed, 409)
+                chosen.append(excerpt(part, offset, size))
+        else:
+            segment = selected_text(ref["anchor"], f["meta"].get("type"), decode(row["anchors"]))
+            check(segment, changed, 409)
+            _, original, start, stop = segment
+            check(stop - start <= 16000, changed, 409)
+            text = original[start:stop]
+            chosen.append({"anchor": ref["anchor"], "text": text, "raw": text})
+    # A large source may require rebuilding its local representation in memory.
+    # Recheck the session, grants, extraction and exact transmitted cuts before returning.
+    with db() as c:
+        latest, f, row = _answer_source(c, current(c, p.session), mid, fid)
+        check(latest == ref and receipt["stamp"] == passage_stamp(row, chosen), changed, 409)
+    return {
+        "id": fid,
+        "name": f["name"],
+        "rev": ref["rev"],
+        "current": f["rev"],
+        "historical": f["rev"] != ref["rev"],
+        "via": "collection"
+        if receipt.get("collection")
+        else "project"
+        if ref.get("projectSearch")
+        else "file",
+        "items": [
+            {
+                "anchor": part.get("location") or part["anchor"],
+                "text": part["text"],
+                "section": part.get("section", ""),
+                "ocr": bool(part.get("ocr")),
+            }
+            for part in chosen
+        ],
+    }
 
 
 @router.post("/knowledge/query")

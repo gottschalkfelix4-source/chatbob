@@ -15,10 +15,11 @@
   border-left: 3px solid var(--accent);
   padding-left: 12px;
 }
-.researchCitation p {
+.researchCitation p,
+.researchCitation blockquote {
   white-space: pre-wrap;
-  max-height: 230px;
-  overflow: auto;
+  margin: 0;
+  line-height: 1.55;
 }
 .researchCitation a {
   display: inline-flex;
@@ -28,6 +29,134 @@
 }
 .researchCitation a > svg {
   margin-top: 3px;
+  flex: none;
+}
+.researchCitation a > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dialog:has(.researchReader) > .dialogHead {
+  position: sticky;
+  top: -22px;
+  z-index: 1;
+  background: var(--paper);
+  margin-top: -14px;
+  padding-block: 14px;
+  margin-bottom: 4px;
+}
+.researchReader,
+.researchReader > *,
+.researchReader .row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.researchReader small {
+  color: var(--muted);
+}
+.researchReader .sourceIssue,
+.researchStage .sourceIssue {
+  color: var(--accent);
+}
+.researchReader .sourceIssue {
+  display: block;
+  margin-top: 4px;
+}
+.researchReader .publishedDate {
+  display: inline-block;
+  max-width: 100%;
+}
+.researchReader .researchCitation,
+.researchReader .proofMap {
+  scroll-margin-top: 90px;
+}
+.researchCitation mark {
+  color: var(--ink);
+  background: var(--tint);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--accent);
+}
+.proofMap {
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 0 12px;
+}
+.proofMap summary {
+  padding: 11px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+.proofContent,
+.claimFocus {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.readOriginal > small {
+  display: block;
+  margin-block: 8px;
+}
+.readOriginal > button {
+  margin-bottom: 12px;
+  white-space: normal;
+}
+.claimFocus {
+  margin-block: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--soft);
+}
+.claimFocus > .row {
+  justify-content: space-between;
+}
+.proofFilters button,
+.citationLinks button,
+.backToClaims {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+.backToClaims {
+  align-self: flex-start;
+}
+.proofFilters button[aria-pressed="true"],
+.citationLinks button[aria-current="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--ink);
+}
+.claimRows {
+  margin: 0;
+  padding: 0 0 0 24px;
+}
+.claimRows li {
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+.claimRows li::marker {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.claimRows .citationLinks {
+  margin-top: 6px;
+}
+@media (max-width: 520px) {
+  .researchReader button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  .researchReader .claimFocus {
+    gap: 6px;
+  }
+  .researchReader .claimRows {
+    padding-left: 18px;
+  }
+  .dialog:has(.researchReader) > .dialogHead {
+    top: -14px;
+  }
 }
 .researchList .searchText {
   min-height: 56px;

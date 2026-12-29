@@ -4,14 +4,17 @@ import { type Obj, type Ref, t, region as locale } from "./api";
 import { useHub } from "./state";
 import { KindIcon } from "./ui";
 import { pageNumber, sourceLocations } from "./sourceLocations";
+import AnswerPassages from "./AnswerPassages";
 import "./document-sources.css";
 
 export default function DocumentSources({
   file,
   text,
+  message,
 }: {
   file: Obj;
   text: string;
+  message?: string;
 }) {
   const h = useHub();
   const { first, other } = useMemo(
@@ -28,6 +31,16 @@ export default function DocumentSources({
     source: true,
   } as Ref;
   const calc = file.calculation as Obj | undefined;
+  const delta = file.difference as Obj | undefined;
+  function value(input: string, money: boolean, sign = false) {
+    const n = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: money && delta?.unit ? 2 : 0,
+      maximumFractionDigits: 16,
+      signDisplay: sign ? "exceptZero" : "auto",
+    });
+    const formatted = (n.format as (v: string | number) => string)(input);
+    return formatted + (money && delta?.unit ? " " + delta.unit : "");
+  }
   function amount(calc: Obj) {
     const title: Record<string, string> = {
       sum: t("Summe", "Sum"),
@@ -78,6 +91,30 @@ export default function DocumentSources({
   }
   return (
     <div className="documentSources">
+      {delta && (
+        <button
+          type="button"
+          className="sourceCalculation sourceDifference"
+          onClick={() => h.show({ ...ref, anchor: delta.total })}
+        >
+          <Calculator aria-hidden="true" />
+          <span>
+            <strong>{value(delta.difference, true, true)}</strong>
+            <span>
+              {value(delta.constant, delta.unitOnFactor)} × (
+              {value(delta.new, !delta.unitOnFactor)} −{" "}
+              {value(delta.old, !delta.unitOnFactor)})
+            </span>
+            <small>
+              {value(delta.before, true)} → {value(delta.after, true)}
+            </small>
+            <small>
+              {file.name} · v{file.comparedTo} → v{file.rev} · {delta.total}
+            </small>
+          </span>
+          <ArrowUpRight aria-hidden="true" />
+        </button>
+      )}
       {calc && (
         <button
           type="button"
@@ -92,7 +129,10 @@ export default function DocumentSources({
               {calc.count.toLocaleString(locale)}{" "}
               {calc.count === 1 ? t("Wert", "value") : t("Werte", "values")}
               {calc.empty
-                ? " · " + calc.empty.toLocaleString(locale) + " " + t("leer", "empty")
+                ? " · " +
+                  calc.empty.toLocaleString(locale) +
+                  " " +
+                  t("leer", "empty")
                 : ""}{" "}
             </small>
             <small>
@@ -103,6 +143,9 @@ export default function DocumentSources({
         </button>
       )}
       {!calc && (first.length ? first.map((a) => button(a)) : button())}
+      {!calc && message && file.passages && (
+        <AnswerPassages message={message} file={file} />
+      )}
       {!calc && !!other.length && (
         <details onToggle={(e) => setExpanded(e.currentTarget.open)}>
           <summary>

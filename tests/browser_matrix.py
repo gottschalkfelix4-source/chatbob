@@ -31,6 +31,7 @@ SUITES = {
     "events": ("tests/events/playwright.config.ts", ""),
     "tasks": ("tests/taskflows/playwright.config.ts", "tasks-ui"),
     "research": ("tests/test_research_ui.config.ts", "research-ui"),
+    "evidence": ("tests/evidence/config.ts", "evidence-ui"),
     "web": ("tests/websearch/playwright.config.ts", "websearch"),
     "workspace": ("tests/workspace_checks/playwright.config.ts", "workspace-checks"),
     "assistants": ("tests/assistants/playwright.config.ts", "assistant-tests"),
@@ -50,14 +51,15 @@ SUITES = {
     "workday": ("tests/workday/config.ts", ""),
     "voice-checks": ("tests/voice/checks.config.ts", ""),
     "voice": ("tests/voice/playwright.config.ts", ""),
+    "voice-tasks": ("tests/voice_tasks/config.ts", ""),
     "realtime": ("tests/voice/realtime.config.ts", ""),
     "av": ("tests/av_checks/config.ts", ""),
     "load": ("tests/load/config.ts", "load-ui"),
 }
 GROUPS = {
     "core": "ui simple motion search reader documents liveoffice library office memory intent canvas",
-    "services": "settings admin providers operations events tasks research web workspace assistants extensions csv pdf media",
-    "devices": "accessibility conversations reminders search-checks team voice-shots output language panels workday voice-checks voice realtime av",
+    "services": "settings admin providers operations events tasks research evidence web workspace assistants extensions csv pdf media",
+    "devices": "accessibility conversations reminders search-checks team voice-shots output language panels workday voice-checks voice voice-tasks realtime av",
     "all": " ".join(SUITES),
 }
 

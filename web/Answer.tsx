@@ -99,7 +99,8 @@ export function simpleParagraph(text: string) {
 }
 export const Rich = memo(function Rich(props: {
   text: string;
-  cite?: (i: number) => void;
+  cite?: (i: number, occurrence: number) => void;
+  evidenceOnly?: boolean;
   streaming?: boolean;
   outline?: boolean;
 }) {
@@ -640,11 +641,17 @@ export function Answer({
           text={text}
           streaming={revealing}
           outline
+          evidenceOnly={
+            !!(
+              meta.sources?.length ||
+              meta.events?.at(-1)?.packet?.sources?.length
+            )
+          }
           cite={
-            meta.sources?.length
-              ? (index) => {
+            meta.sources?.length && Array.isArray(meta.citations)
+              ? (index, occurrence) => {
                   if (index >= 0 && meta.sources[index])
-                    h.open("sources", { m, index });
+                    h.open("sources", { m, index, occurrence, researchAgain });
                 }
               : undefined
           }
@@ -663,6 +670,7 @@ export function Answer({
           {files.map((x: Obj, i: number) => (
             <DocumentSources
               key={x.id + "-" + x.rev + "-" + i}
+              message={m.state === "done" && own ? m.id : undefined}
               file={x}
               text={m.text}
             />
@@ -672,7 +680,10 @@ export function Answer({
       {meta.sources?.length > 0 && (
         <div className="sources">
           {meta.sources.map((s: Obj, i: number) => (
-            <button key={i} onClick={() => h.open("sources", { m, index: i })}>
+            <button
+              key={i}
+              onClick={() => h.open("sources", { m, index: i, researchAgain })}
+            >
               [{i + 1}] {s.title?.slice(0, 42)}
               <ExternalLink />
             </button>

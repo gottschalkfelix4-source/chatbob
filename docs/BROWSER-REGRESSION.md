@@ -1,8 +1,8 @@
-# Browserprüfungen in Chatbob 0.7.0
+# Browserprüfungen in Chatbob 0.8.0
 
 ## Gemeinsamer Teststarter
 
-Die [Browsermatrix](../tests/browser_matrix.py) startet 41 Konfigurationen einzeln oder in Gruppen. Einige benutzen denselben Port oder dieselben Verzeichnisse. Gruppen deshalb auf derselben Maschine nacheinander ausführen. Im Testverzeichnis entstehen neue Screenshots. Die Tests benutzen keine Zugangsdaten der installierten Anwendung. Die Sprachtests verwenden synthetische Eingänge.
+Die [Browsermatrix](../tests/browser_matrix.py) startet 43 Konfigurationen einzeln oder in Gruppen. Einige benutzen denselben Port oder dieselben Verzeichnisse. Gruppen deshalb auf derselben Maschine nacheinander ausführen. Im Testverzeichnis entstehen neue Screenshots. Die Tests benutzen keine Zugangsdaten der installierten Anwendung. Die Sprachtests verwenden synthetische Eingänge.
 
 Vorausgesetzt sind Node.js 24, Python 3.12, uv und für die vollständige Prüfung Docker mit Linux-Containern, FFmpeg und die im Projekt beschriebenen Test-Images für [Office](DOCUMENT-CHECKS.md) und [Sprache](VOICE.md). Die ersten fünf Befehle zum Installieren der Pakete, Browser und Images sind nur bei Bedarf auszuführen. Die Tests verwenden die lokal vorhandenen Werkzeuge.
 
@@ -10,7 +10,8 @@ Vorausgesetzt sind Node.js 24, Python 3.12, uv und für die vollständige Prüfu
 uv sync --frozen
 npm ci
 npx playwright install chromium firefox webkit
-docker compose build office
+docker build -t chatbob-office:check -f deploy/office.Dockerfile .
+export TEST_CHATBOB_OFFICE_IMAGE=chatbob-office:check
 docker build -t chatbob-voice:check deploy/voice
 uv run --frozen python -m tests.browser_matrix core
 uv run --frozen python -m tests.browser_matrix services
@@ -19,6 +20,8 @@ uv run --frozen python -m tests.browser_matrix load
 ```
 
 Alternativ startet `uv run --frozen python -m tests.browser_matrix all` alle Gruppen. Der Starter prüft TypeScript, erzeugt die benötigten statischen Builds und schreibt je Konfiguration ein Protokoll nach `.local/browser-matrix`. Nach einem Fehler laufen die unabhängigen Konfigurationen weiter. Am Ende meldet der Prozess den Fehler mit einem eigenen Rückgabewert. `--help` listet die einzelnen Namen. Für den Bereich Eingabe und Antwort genügen `motion output`, für Anhänge und Entwürfe `documents liveoffice panels`. Die [Sprachmessung mit 20 Wiederholungen](VOICE-CHECKS.md) und Tests mit externen Diensten sind getrennte Läufe.
+
+In PowerShell gilt `$env:TEST_CHATBOB_OFFICE_IMAGE = "chatbob-office:check"`. Damit verwenden die Tests das separat gebaute Office-Image. Ohne diese Variable verwenden die Browserprüfungen `chatbob-office:local` und der unabhängige LibreOffice-Test `chatbob-office:dev`. Beide lassen sich so gezielt gegen denselben Stand prüfen. Die Tests für Belege und Sprachaufträge starten einzeln mit `uv run --frozen python -m tests.browser_matrix evidence voice-tasks`.
 
 ## Bedienung als Video
 

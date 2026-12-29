@@ -76,11 +76,38 @@ def store(c, p, f, raw, parsed, note, base=None, origin=None, *, values_only=Fal
     if parsed["type"] == "sheet":
         meta["sheetNames"] = [s["name"] for s in parsed["sheets"]]
         meta["numbersSince"] = f["meta"].get("numbersSince", rev)
-    if meta.get("origin") == "chat" and meta.get("ext") == "xlsx":
-        from .chat_files import entry_table
+    if meta.get("ext") == "xlsx":
+        from .chat_files import entry_table, managed_table
 
-        meta["entryTable"] = entry_table(parsed)
-        meta["tableProfile"] = 3
+        # A re-upload receives its own identity and history. Only reuse the
+        # calculated layout for identical bytes from a private chat workbook
+        # belonging to this user. Never attach the other resource or its ACL.
+        reimport = (
+            origin == "upload"
+            and not base
+            and p.scope is None
+            and not f["project"]
+            and not f["expires"]
+            and p.id == f["owner"]
+            and c.one(
+                """SELECT 1 FROM versions v JOIN resources r ON r.id=v.object
+                WHERE v.hash=? AND r.owner=? AND r.kind='file' AND r.project IS NULL
+                AND r.local=? AND r.expires IS NULL AND r.deleted IS NULL
+                AND json_extract(r.meta,'$.origin')='chat' AND json_extract(r.meta,'$.ext')='xlsx'
+                LIMIT 1""",
+                sha,
+                p.id,
+                f["local"],
+            )
+        )
+        if managed_table(meta) or reimport:
+            table = entry_table(parsed)
+            if meta["origin"] == "chat" or (table and table.get("calculation")):
+                meta["entryTable"] = table
+                meta["tableProfile"] = 4
+            else:
+                meta.pop("entryTable", None)
+                meta.pop("tableProfile", None)
     if parsed["type"] == "pdf":
         meta["ocrPending"] = pending(parsed)
     changed = c.run(
@@ -675,7 +702,7 @@ def diff(original, after, ops):
             if before.get(k) != value:
                 output.append({"target": k, "before": before.get(k), "value": value, "direct": True})
     for op in ops:
-        if op.get("op", "set") != "set":
+        if op.get("op", "set") not in ("set", "appendRow"):
             output.append(
                 {"target": op["target"], "before": op.get("op"), "value": op.get("value"), "direct": True}
             )
@@ -715,11 +742,35 @@ def prepare(
     if ai and (segment := selected_text(anchor, original["type"], original["anchors"])):
         anchor, ops = text_operation(anchor, segment, ops)
     starts = {a["anchor"]: a.get("raw", a["text"]) for a in original["anchors"]}
+    # A quoted or pasted "=..." is text. Only a real formula cell may
+    # receive an expression from a model.
+    formulas = (
+        {
+            f"{sheet['name']}!{address}"
+            for sheet in original["sheets"]
+            for address, cell in sheet["cells"].items()
+            if cell["type"] == "f"
+        }
+        if ai and f["meta"]["ext"] == "xlsx"
+        else None
+    )
     table = None
-    if f["meta"].get("origin") == "chat" and f["meta"]["ext"] == "xlsx":
-        from .chat_files import entry_table
+    from .chat_files import entry_table, managed_table
 
+    if managed_table(f["meta"]):
         table = entry_table(original)
+        if f["meta"]["origin"] != "chat" and not (table and table.get("calculation")):
+            table = None
+    appending = any(isinstance(op, dict) and op.get("op") == "appendRow" for op in ops)
+    if appending:
+        from .calculated_growth import validate_rows
+
+        check(not ai or bool(fill), "Keine Tabellenposition angefordert", 422)
+        validate_rows(table, ops)
+        # A reviewed insertion starts before the signed footer. There was no
+        # value in the new record, even when its address held a summary label.
+        if table["calculation"]["summary"]:
+            starts.pop(f"{table['sheet']}!A{table['start']}", None)
     if column:
         from openpyxl.utils import get_column_letter
 
@@ -804,7 +855,8 @@ def prepare(
         target = op["target"]
         if ai:
             check(
-                set(op) == {"target", "before", "value"}
+                set(op)
+                == ({"target", "before", "value", "op"} if appending else {"target", "before", "value"})
                 and target in starts
                 and (target not in charts or target == anchor)
                 and (not anchor or target in choices)
@@ -821,7 +873,7 @@ def prepare(
             check(
                 not isinstance(op["value"], str)
                 or not op["value"].startswith("=")
-                or str(starts[target]).startswith("="),
+                or (target in formulas if formulas is not None else str(starts[target]).startswith("=")),
                 "Neue Formeln manuell eintragen",
                 422,
             )
@@ -848,12 +900,13 @@ def prepare(
                 entry["image"] = picture(r["data"], thumb=2400)
         validated.append(entry)
     try:
-        if table and all(op.get("op", "set") == "set" for op in validated):
+        if table and all(op.get("op", "set") in ("set", "appendRow") for op in validated):
             from .chat_files import table_position
             from .sheets import edit_book
 
             last = max((table_position(table, op["target"]) or 0) for op in validated)
-            extension = (table["sheet"], last) if table["start"] <= last <= table["end"] else None
+            grow = appending or not table.get("calculation")
+            extension = (table["sheet"], last) if grow and table["start"] <= last <= table["end"] else None
             raw = edit_book(row["data"], validated, extend=extension, table=table)
         else:
             raw = change(row["data"], f["meta"]["ext"], opts, validated)

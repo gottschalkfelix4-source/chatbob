@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader
 
 from server.formats import bridge
+from server.office_generation import build
+from server.sheets import edit_book
 
 
 def verify():
@@ -20,6 +22,17 @@ def verify():
     doc.save(output)
     pdf = PdfReader(BytesIO(bridge(output.getvalue(), "docx")))
     assert len(pdf.pages) == 1 and "4711" in pdf.pages[0].extract_text()
+
+    raw = build(
+        "xlsx",
+        "# IT\n## Planung\n| Posten | Menge | Einzelpreis |\n|---|---|---|\n| Server | 2 | 1200 |\n| Speicher | 4 | 150 |\n| Netzwerk | 1 | 300 |",
+        "Erstelle eine Excel-Datei mit Menge mal Einzelpreis, Summenzeile, Blatt Bericht und Säulendiagramm in Euro.",
+    )[1]
+    changed = edit_book(raw, [{"target": "Planung!C3", "before": 150, "value": 165}])
+    pdf = PdfReader(BytesIO(bridge(changed, "xlsx")))
+    pages = ["".join(page.extract_text().split()).replace(",", "").replace(".", "") for page in pdf.pages]
+    assert len(pages) >= 2 and "336000" in pages[0] and "336000" in pages[-1]
+    print("LibreOffice verified calculated XLSX, modified cost and report via local socket.")
 
     output = BytesIO()
     page = Image.new("RGB", (720, 360), "white")

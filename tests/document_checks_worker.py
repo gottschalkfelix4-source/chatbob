@@ -1,8 +1,18 @@
 """Isolated OCR hook for local acceptance tests with synthetic PNGs only."""
 
+import os
+import re
 import subprocess
 
 from fastapi import HTTPException
+
+
+def office_image(default: str = "chatbob-office:local") -> str:
+    """Use only a local, explicitly tagged Chatbob test image, never a remote registry."""
+    image = os.environ.get("TEST_CHATBOB_OFFICE_IMAGE", default)
+    if not re.fullmatch(r"chatbob-office:[A-Za-z0-9][A-Za-z0-9_.-]{0,80}", image):
+        raise ValueError("Invalid local Chatbob Office test image")
+    return image
 
 
 def _isolated(data: bytes, script: str) -> bytes:
@@ -27,7 +37,7 @@ def _isolated(data: bytes, script: str) -> bytes:
                 "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=128m",
                 "--no-healthcheck",
                 "--entrypoint=python",
-                "chatbob-office:local",
+                office_image(),
                 "-I",
                 "-c",
                 script,

@@ -1,5 +1,5 @@
 {
-  "utc": "2026-12-29T15:17:13Z",
+  "utc": "2026-12-29T17:21:53Z",
   "host": "Windows 11",
   "python": "3.12.14",
   "logicalCpus": 12,
@@ -13,67 +13,67 @@
   "upstreamPeak": 1,
   "errorCount": 0,
   "errors": [],
-  "serverBaselineMiB": 129.0,
-  "wallSeconds": 10.84,
-  "serverCpuSeconds": 6.45,
-  "serverAverageLogicalCores": 0.595,
-  "dbBaselineMiB": 2.67,
-  "dbPeakMiB": 2.9,
-  "serverPeakMiB": 138.1,
+  "serverBaselineMiB": 129.6,
+  "wallSeconds": 11.67,
+  "serverCpuSeconds": 7.48,
+  "serverAverageLogicalCores": 0.642,
+  "dbBaselineMiB": 2.65,
+  "dbPeakMiB": 2.86,
+  "serverPeakMiB": 137.8,
   "latencyMs": {
     "ack": {
       "n": 24,
-      "p50": 312.1,
-      "p95": 356.5,
-      "max": 357.6
+      "p50": 337.9,
+      "p95": 385.2,
+      "max": 410.2
     },
     "queue": {
       "n": 24,
-      "p50": 767.0,
-      "p95": 1724,
-      "max": 1764
+      "p50": 869.5,
+      "p95": 1680,
+      "max": 1694
     },
     "providerFirst": {
       "n": 24,
-      "p50": 33.0,
-      "p95": 175,
-      "max": 239
+      "p50": 40.0,
+      "p95": 78,
+      "max": 111
     },
     "sseFirst": {
       "n": 24,
-      "p50": 1172.4,
-      "p95": 2091.6,
-      "max": 2124.7
+      "p50": 1267.5,
+      "p95": 2077.0,
+      "max": 2094.4
     },
     "complete": {
       "n": 24,
-      "p50": 1309.8,
-      "p95": 2277.6,
-      "max": 2339.1
+      "p50": 1403.9,
+      "p95": 2220.6,
+      "max": 2277.1
     },
     "historyPage": {
       "n": 30,
-      "p50": 92.2,
-      "p95": 411.0,
-      "max": 547.7
+      "p50": 118.0,
+      "p95": 404.1,
+      "max": 477.6
     },
     "officePreview": {
       "n": 24,
-      "p50": 153.8,
-      "p95": 415.4,
-      "max": 569.0
+      "p50": 187.5,
+      "p95": 439.0,
+      "max": 538.4
     },
     "stopAck": {
       "n": 20,
-      "p50": 39.1,
-      "p95": 62.4,
-      "max": 66.7
+      "p50": 52.2,
+      "p95": 69.1,
+      "max": 80.6
     },
     "stopVisible": {
       "n": 20,
-      "p50": 82.8,
-      "p95": 89.3,
-      "max": 89.8
+      "p50": 74.4,
+      "p95": 92.0,
+      "max": 94.3
     }
   }
 }

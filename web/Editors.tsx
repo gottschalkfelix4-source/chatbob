@@ -701,11 +701,32 @@ export function TextEditor({
   const number = Number(line?.[1]);
   const lines = !editable && line ? content.split("\n") : [];
   useEffect(() => {
-    if (!editable && !preview) {
-      source.current
-        ?.querySelector("mark")
-        ?.scrollIntoView({ block: "center", inline: "nearest" });
-    }
+    const text = source.current;
+    const container = text?.parentElement;
+    const mark = text?.querySelector("mark");
+    if (editable || preview || !text || !container || !mark) return;
+    // The mono font and the width of a newly opened pane can settle after
+    // the first paint. Never pull the reader back after they start navigating.
+    const controller = new AbortController();
+    const reveal = () => {
+      if (!controller.signal.aborted && container.clientHeight)
+        mark.scrollIntoView({ block: "center", inline: "nearest" });
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(text);
+    observer.observe(container);
+    const stop = () => {
+      controller.abort();
+      observer.disconnect();
+    };
+    for (const event of ["pointerdown", "touchstart", "wheel", "keydown"])
+      container.addEventListener(event, stop, {
+        passive: true,
+        signal: controller.signal,
+      });
+    reveal();
+    void document.fonts.ready.then(reveal);
+    return stop;
   }, [anchor, range?.start, range?.end, editable, preview, v.text]);
   return (
     <>

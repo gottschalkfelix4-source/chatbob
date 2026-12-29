@@ -4,7 +4,7 @@ import { vi, it, expect } from "vitest";
 import type { Msg } from "./api";
 import LiveOffice from "./LiveOffice";
 vi.mock("./ui", () => ({ KindIcon: () => null }));
-vi.mock("./api", () => ({ t: (de: string) => de }));
+vi.mock("./api", () => ({ t: (de: string) => de, region: "de-DE" }));
 const preview = {
   mode: "create",
   title: "Monatsbericht",
@@ -109,4 +109,47 @@ it("never guesses missing work from a foreign edit", () => {
       liveOffice: preview,
     }),
   ).toBe("");
+});
+
+it("renders only the server-validated total, linked cell and chart", () => {
+  const calc = {
+    price: 3,
+    result: 4,
+    footer: 4,
+    total: 3300,
+    link: "Bericht",
+    unit: "€",
+    formula: "=SUM(D2:D3)",
+    pending: true,
+    chart: [
+      { label: "<b>Server</b>", value: 2400 },
+      { label: "Posten", value: 900 },
+      { label: "XSS", value: "<img>" },
+    ],
+  };
+  const text = render({
+    generate: "xlsx",
+    liveOffice: {
+      ...preview,
+      headers: ["Posten", "Menge", "Preis", "Betrag"],
+      headerRow: 1,
+      rowStart: 2,
+      rows: [
+        ["Server", "2", "1200", "2400"],
+        ["Posten", "3", "300", "900"],
+      ],
+      calculation: calc,
+    },
+  });
+  expect(text).toContain("3.300,00 €");
+  expect(text).toContain("=SUM(D2:D3)");
+  expect(text).toContain("Zwischensumme");
+  expect(text).toContain(
+    'data-cell="D4" data-changed="false" data-live-latest="true"',
+  );
+  expect(text.match(/data-live-latest="true"/g)).toHaveLength(1);
+  expect(text).toContain("Bericht!B1");
+  expect(text).toContain("&lt;b&gt;Server");
+  expect(text).not.toContain("XSS");
+  expect(text).not.toContain("<img");
 });

@@ -8,11 +8,21 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { call, invalidate, t, url, type Obj, type Ref } from "./api";
+import {
+  call,
+  invalidate,
+  notify as flash,
+  t,
+  url,
+  type Obj,
+  type Ref,
+} from "./api";
 import { useHub, type Hub } from "./state";
 import { Issue, Icon } from "./ui";
 import { VoiceActivity } from "./audioGate";
 import VoiceOrb from "./VoiceOrb";
+import { MicrophoneLimit } from "./voiceSafety";
+import { VoiceTimeout, stoppedNotice } from "./VoiceTimeout";
 import { Recording, RealtimeOutput } from "./realtimeAudio";
 import {
   captureContext,
@@ -54,6 +64,7 @@ type Session = {
   speech?: Recording;
   pending?: Recording;
   interval?: number;
+  limit?: MicrophoneLimit;
 };
 type Phase = "idle" | "connect" | "listen" | "capture" | "reply" | "play";
 const states: Record<Phase, () => string> = {
@@ -138,7 +149,8 @@ function explain(error: unknown) {
   );
 }
 function enableInput(s: Session) {
-  const available = !s.paused && !s.limited && (!s.manual || s.held);
+  const available =
+    !!s.limit?.active && !s.paused && !s.limited && (!s.manual || s.held);
   s.stream?.getAudioTracks().forEach((track) => {
     track.enabled = available;
   });
@@ -168,15 +180,20 @@ export default function Realtime(props: Props) {
   const [note, notify] = useState(""),
     [retry, reload] = useState(0),
     [fallback, offerDefault] = useState(false);
+  const [seconds, warn] = useState(0);
   const once = useRef(false);
   const service = JSON.stringify(h.catalog.services.realtime);
   latest.current = { h, props };
   const live = (s: Session) =>
-    session.current === s && !s.controller.signal.aborted && !document.hidden;
+    session.current === s &&
+    !s.controller.signal.aborted &&
+    !document.hidden &&
+    !!s.limit?.active;
   function release() {
     const s = session.current;
     if (!s) return;
     session.current = undefined;
+    s.limit?.stop();
     s.controller.abort();
     clearInterval(s.interval);
     if (s.node) {
@@ -395,7 +412,10 @@ export default function Realtime(props: Props) {
       turn.enabled = true;
       flush(s);
     }
-    if (event.type === "question") ask(event);
+    if (event.type === "question") {
+      if (event.final && event.text?.trim()) s.limit?.activity();
+      ask(event);
+    }
     if (event.type === "answer") respond(event);
     if (event.type === "playback") {
       turn.playback = true;
@@ -498,6 +518,7 @@ export default function Realtime(props: Props) {
       return;
     }
     if (event.started) {
+      s.limit?.onset();
       interrupt(s);
       ask(undefined);
       respond(undefined);
@@ -543,6 +564,15 @@ export default function Realtime(props: Props) {
       plan,
     };
     session.current = s;
+    s.limit = new MicrophoneLimit(
+      warn,
+      () => {
+        if (session.current !== s) return;
+        close();
+        flash(stoppedNotice());
+      },
+      () => !!s.turn?.output.playing,
+    );
     fail("");
     ask(undefined);
     respond(undefined);
@@ -563,6 +593,7 @@ export default function Realtime(props: Props) {
         return;
       }
       s.stream = stream;
+      s.limit.activity();
       const track = stream.getAudioTracks()[0];
       if (!s.manual && !track.getSettings?.().echoCancellation) {
         s.manual = true;
@@ -606,7 +637,10 @@ export default function Realtime(props: Props) {
   function press(held: boolean) {
     const s = session.current;
     if (!s || !s.manual || s.paused || s.limited || s.held === held) return;
-    if (held) interrupt(s);
+    if (held) {
+      if (!s.limit?.activity()) return;
+      interrupt(s);
+    }
     s.held = held;
     enableInput(s);
   }
@@ -616,7 +650,7 @@ export default function Realtime(props: Props) {
   }
   function mute() {
     const s = session.current;
-    if (!s) return;
+    if (!s || !s.limit?.activity()) return;
     s.paused = !s.paused;
     pause(s.paused);
     s.held = false;
@@ -750,6 +784,7 @@ export default function Realtime(props: Props) {
               </small>
             ))}
           </div>
+          <VoiceTimeout seconds={seconds} limit={session.current?.limit} />
           <div className="directActions">
             {push && (
               <button

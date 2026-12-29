@@ -174,7 +174,46 @@ def run(root):
             yield Chunk(json.dumps({"changes": ops}), finish="stop")
             current.events.append("done")
             return
-        if '{"rows":' in messages[0]["content"]:
+        if "speicherpreis" in prompt:
+            (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
+            assert source["rev"] == 1 and not source["historical"]
+            values = {v["anchor"]: v["raw"] for v in source["parts"]}
+            assert values["Planung!C3"] == 150
+            if '{"changes":' in messages[0]["content"]:
+                current.events.append("revise")
+                op = {"target": "Planung!C3", "before": 150, "value": 165}
+                yield Chunk(json.dumps({"changes": [op]}), finish="stop")
+            else:
+                current.events.append("inspect")
+                yield Chunk("Der Speicherpreis beträgt 150 Euro.", finish="stop")
+            current.events.append("done")
+            return
+        if "kosten.xlsx" in prompt:
+            kind, chunks = (
+                "xlsx",
+                [
+                    (
+                        "# IT-Kosten\n## Anschaffung\n| Posten | Menge | Einzelpreis (€) |\n"
+                        "| --- | --- | --- |\n| Server | 2 | 1200 |\n| Speicher | 4 | 150 |\n"
+                    ),
+                    "| Netzwerk | 1 | 300 |\n",
+                    "\n",
+                ],
+            )
+        elif "weitere positionen" in prompt:
+            (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
+            assert source["rev"] == 1 and not source["historical"]
+            assert '{"rows":' in messages[0]["content"]
+            kind, chunks = "fill", ['{"rows":[["Kabel",3,12,null],', '["Maus",5,20,null]', "]}"]
+        elif "136 euro" in prompt:
+            (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
+            assert source["rev"] == 2 and not source["historical"]
+            assert '{"changes":' not in messages[0]["content"] and '{"rows":' not in messages[0]["content"]
+            current.events.append("read")
+            yield Chunk("Die beiden neuen Positionen kosten zusammen 136 Euro.", finish="stop")
+            current.events.append("done")
+            return
+        elif '{"rows":' in messages[0]["content"]:
             kind, chunks = "fill", customers()
         elif "papier" in prompt:
             if '{"changes":' in messages[0]["content"]:

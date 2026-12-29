@@ -126,6 +126,62 @@ def test_revalidation_of_target_and_budget_before_inference():
     assert not usage()
 
 
+def test_probe_binds_preview_to_profile_identity_across_recreation(monkeypatch):
+    a = start()
+    co, original = provider(a, URL, manual={"output": 20, "priceIn": 0, "priceOut": 10})
+    path = "/api/connections/" + co + "/probe"
+    binding = {"connectionRev": 1, "modelRev": 1, "modelId": original}
+    old = {**CHECK, **binding}
+    preview = ok(a.post(path + "/preview", json=old))
+    assert preview["output"] == 20 and preview["cost"] == pytest.approx(0.0002)
+    assert {k: preview[k] for k in binding} == binding
+
+    def reject(payload):
+        assert a.post(path + "/preview", json=payload).status_code == 409
+        assert a.post(path, json=payload).status_code == 409
+
+    # A previous-tab confirmation can contain only the two revision numbers.
+    # Never silently reinterpret a partial binding as an unversioned API call.
+    for key in binding:
+        reject({k: v for k, v in old.items() if k != key})
+        reject({**old, key: None})
+    reject({**old, "modelRev": True})
+    reject({**old, "connectionRev": True})
+    ok(a.delete("/api/models/" + original + "?revision=1"))
+    reject(old)
+    other = ok(
+        a.put(
+            "/api/models/new",
+            json={
+                "name": "Ersatz",
+                "connection": co,
+                "exact": EXACT,
+                "output": 256,
+                "priceIn": 0,
+                "priceOut": 10,
+            },
+        )
+    )["id"]
+    assert other != original
+    for action in ("chat", "stream", "cancel"):
+        reject({**old, "action": action})
+    assert not usage() and not listed(a)["meta"].get("tests")
+
+    fresh = {**old, "modelId": other}
+    preview = ok(a.post(path + "/preview", json=fresh))
+    assert preview["output"] == 256 and preview["cost"] == pytest.approx(0.00256)
+    calls = []
+
+    async def reply(cfg, key, mid, messages, settings, guard, stream):
+        guard()
+        calls.append((mid, settings))
+        yield protocols.Chunk("5")
+
+    monkeypatch.setattr(protocols, "stream_response", reply)
+    assert ok(a.post(path, json=fresh))["ok"]
+    assert calls == [(EXACT, {"max_tokens": 256})] and len(usage()) == 1
+
+
 def test_revoke_queued_call_without_dns_or_billing(monkeypatch):
     a = start()
     co, m = provider(a, URL)

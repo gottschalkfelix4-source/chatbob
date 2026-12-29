@@ -2,10 +2,10 @@
 
 ## Erstinstallation mit einer Zeile
 
-Im lokalen Unraid-Terminal als `root` ausführen. Die Zeile lädt die [Version 0.7.1 des Installers](https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.1/deploy/unraid/install.sh) und startet sie erst nach erfolgreichem Download. Wer das Skript vorher prüfen möchte, findet es [hier im Projekt](../deploy/unraid/install.sh). Der Befehl setzt einen veröffentlichten Tag und die unten beschriebenen Images oder Release-Dateien voraus.
+Im lokalen Unraid-Terminal als `root` ausführen. Die Zeile lädt die [Version 0.8.0 des Installers](https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.0/deploy/unraid/install.sh) und startet sie erst nach erfolgreichem Download. Wer das Skript vorher prüfen möchte, findet es [hier im Projekt](../deploy/unraid/install.sh). Der Befehl setzt einen veröffentlichten Tag und die unten beschriebenen Images oder Release-Dateien voraus.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
 1. **Voraussetzungen prüfen.** Linux auf x86-64, gestartetes Array, lokaler Docker-Dienst, privates Appdata-Verzeichnis und freier TCP-Port 8177. Auf dem Datenträger müssen Images, Nutzdaten und Sicherungen Platz finden. Die Verzeichnisse `/mnt/user/appdata` und `/boot/config/plugins/dockerMan` müssen vorhanden sein. Für die Ersteinrichtung darf `/mnt/user/appdata/chatbob` noch nicht existieren.
@@ -19,15 +19,15 @@ Bei der Standardeinstellung kann ein berechtigter SSH-Benutzer beispielsweise au
 
 ## Installation und Aktualisierung verstehen
 
-**Update von einer älteren Installation auf 0.7.1**
-Die Installationszeile ist für leere Systeme gedacht. Vor dem Update laufende Aufträge beenden und Web- und Office-Container stoppen. Den gesamten bisherigen Datenstand einschließlich Tresorschlüssel in einem getrennten, geschützten Verzeichnis sichern und die Wiederherstellung prüfen. Die beiden bisherigen Vorlagen aufbewahren. Anschließend die Repository-Felder von Office und Web auf die oben verlinkten Tags `0.7.1` setzen. Pfade, Socket-Volume, Adresse, Ports und Kennwörter beibehalten. Erst Office und anschließend Web starten. Von 0.1.x aus aktualisiert die Web-App die Datenbank beim ersten Start auf Schema 3. Ab 0.2.0 bleibt das Schema unverändert. Die integrierte Suche benötigt keinen weiteren Container und keinen eigenen Port.
+**Update von einer älteren Installation auf 0.8.0**
+Die Installationszeile ist für leere Systeme gedacht. Vor dem Update laufende Aufträge beenden und Web- und Office-Container stoppen. Den gesamten bisherigen Datenstand einschließlich Tresorschlüssel in einem getrennten, geschützten Verzeichnis sichern und die Wiederherstellung prüfen. Die beiden bisherigen Vorlagen aufbewahren. Anschließend die Repository-Felder von Office und Web auf die oben verlinkten Tags `0.8.0` setzen. Pfade, Socket-Volume, Adresse, Ports und Kennwörter beibehalten. Erst Office und anschließend Web starten. Von 0.1.x aus aktualisiert die Web-App die Datenbank beim ersten Start auf Schema 3. Ab 0.2.0 bleibt das Schema unverändert. Die integrierte Suche benötigt keinen weiteren Container und keinen eigenen Port.
 
 Für den Rückweg beide Container stoppen und die alten Image-Tags mit dem **getrennt gesicherten alten Datenstand** verwenden. Das alte Programm darf das neue Schema nicht öffnen. Spätere Änderungen, Löschungen und Rechteentzüge fehlen im alten Stand. Vor einer erneuten Freigabe prüfen. [Geprüfte Rückkehr und Wiederherstellung](UPGRADE-CHECKS.md).
 
 | Element | Vorgabe |
 |---|---|
-| Web-App | `ghcr.io/gottschalkfelix4-source/chatbob:0.7.1`, Netzwerk `bridge`, 2 GiB RAM und 3 CPUs als Obergrenze |
-| Office | `ghcr.io/gottschalkfelix4-source/chatbob-office:0.7.1`, Netzwerk `none`, kein Host-Port, 1,5 GiB RAM und 2 CPUs |
+| Web-App | `ghcr.io/gottschalkfelix4-source/chatbob:0.8.0`, Netzwerk `bridge`, 2 GiB RAM und 3 CPUs als Obergrenze |
+| Office | `ghcr.io/gottschalkfelix4-source/chatbob-office:0.8.0`, Netzwerk `none`, kein Host-Port, 1,5 GiB RAM und 2 CPUs |
 | Daten | `/mnt/user/appdata/chatbob/data` wird in der App zu `/data`. Die aktive Instanz liegt standardmäßig im Unterordner `main`. |
 | Sicherungen | `/mnt/user/appdata/chatbob/backups` ist für das Wartungswerkzeug reserviert. Kein Zugriff aus der Web-App. |
 | Interne Kommunikation | Docker-Volume `chatbob-office-socket`, schreibbar für Office und schreibgeschützt für die Web-App. Es enthält nur den Unix-Socket. |
@@ -40,7 +40,7 @@ Die Installation unterstützt `CHATBOB_BIND` für `127.0.0.1` oder eine private 
 
 **HTTPS-Proxy.** Die öffentliche URL in DockerMan auf etwa `https://chat.example.net` setzen, `CHATBOB_HTTPS` auf `1` und bei Bedarf `CHATBOB_PREFIX` auf `/chatbob`. Den WebUI-Link entsprechend anpassen. Ein auf dem Host laufender Proxy erreicht das Loopback-Ziel. Bei getrennten Containern eignet sich ein gemeinsames privates Docker-Netz nur für Proxy und App. Das Proxy-Ziel lautet dann `http://chatbob:8177`. Office bleibt auf `none`. URI und Host unverändert durchreichen, SSE-Pufferung deaktivieren, WebSockets für die Sprachroute unterstützen und Upload- und Zeitgrenzen beachten. Siehe [Proxy-Beispiel und Fehlersuche](OPERATIONS.md) sowie [Nginx-Konfiguration](../deploy/nginx.conf).
 
-**Download und Herkunft.** Das Skript vergleicht beide unveränderten Vorlagen mit eingebetteten SHA-256-Prüfsummen. Es versucht, die exakt versionierten Images aus GHCR zu laden. Scheitert ein Abruf, lädt es die betreffende Datei `chatbob-amd64.tar.gz` oder `chatbob-office-amd64.tar.gz` und `SHA256SUMS` vom [GitHub-Release v0.7.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.7.1). Erst nach einem eindeutigen Prüfsummentreffer lädt [Docker das komprimierte Archiv](https://docs.docker.com/reference/cli/docker/image/load/). Danach müssen der richtige Tag und `linux/amd64` lokal vorhanden sein. Die Prüfsummen erkennen Übertragungsfehler. Wer den Release verändern kann, kann auch die zugehörigen Prüfsummen ersetzen. Für den Download sind HTTPS-Verbindungen zu GitHub, dessen Asset-Servern und GHCR erforderlich. Automatische Neuinstallationen oder Updates über `latest` werden nicht eingerichtet.
+**Download und Herkunft.** Das Skript vergleicht beide unveränderten Vorlagen mit eingebetteten SHA-256-Prüfsummen. Es versucht, die exakt versionierten Images aus GHCR zu laden. Scheitert ein Abruf, lädt es die betreffende Datei `chatbob-amd64.tar.gz` oder `chatbob-office-amd64.tar.gz` und `SHA256SUMS` vom [GitHub-Release v0.8.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.8.0). Erst nach einem eindeutigen Prüfsummentreffer lädt [Docker das komprimierte Archiv](https://docs.docker.com/reference/cli/docker/image/load/). Danach müssen der richtige Tag und `linux/amd64` lokal vorhanden sein. Die Prüfsummen erkennen Übertragungsfehler. Wer den Release verändern kann, kann auch die zugehörigen Prüfsummen ersetzen. Für den Download sind HTTPS-Verbindungen zu GitHub, dessen Asset-Servern und GHCR erforderlich. Automatische Neuinstallationen oder Updates über `latest` werden nicht eingerichtet.
 
 **Manuelle Vorlagen.** Die [Web-Vorlage](../deploy/unraid/chatbob.xml) und [Office-Vorlage](../deploy/unraid/chatbob-office.xml) können auch als die obigen `my-*.xml`-Dateien abgelegt werden. Dafür die Datenverzeichnisse zuvor mit den genannten Rechten anlegen, das benannte Volume erzeugen und im Docker-Bereich über **Container hinzufügen** erst Office, dann die App auswählen. Die Standardvorlagen verwenden Loopback. Vorhandene Vorlagen vorher separat sichern. Hinweise zum [Docker-Bereich von Unraid](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/overview/) und den [Verzeichnissen von DockerMan](https://github.com/unraid/webgui/blob/master/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php).
 
@@ -56,7 +56,7 @@ chatbob_ops() {
     -v /mnt/user/appdata/chatbob/data:/data \
     -v /mnt/user/appdata/chatbob/backups:/backups \
     -e CHATBOB_DATA=/data/main -e CHATBOB_TEMP=/data \
-    --entrypoint python ghcr.io/gottschalkfelix4-source/chatbob:0.7.1 \
+    --entrypoint python ghcr.io/gottschalkfelix4-source/chatbob:0.8.0 \
     -m server.maintenance "$@"
 }
 chatbob_ops doctor

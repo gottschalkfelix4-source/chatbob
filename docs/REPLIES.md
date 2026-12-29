@@ -1,5 +1,13 @@
 # Antwort, Aktivität und Wiederanbindung
 
+## Unterbrechungen in 0.8.0
+
+Bei rasch eintreffenden Textstücken bündelt der Server Schreibzugriffe. Bleibt die nächste Ausgabe aus, übernimmt die laufende Auftragsprüfung noch ausstehende Zeichen. Der Server prüft den Zugriff erneut, bevor er sie speichert. Bereits sichtbarer Text bleibt beim Stoppen erhalten. Der [Regressionstest](../tests/test_chat.py) hält die Modellantwort nach drei direkt aufeinanderfolgenden Textteilen an und prüft das Ergebnis vor und nach dem Stoppen.
+
+Nach einer Netzpause lädt der Browser den Verlauf und verbindet sich wieder mit derselben Antwort. Die Daten können in umgekehrter Reihenfolge eintreffen. Der Browser vergleicht deshalb zusätzlich die laufende Nummer derselben Nachricht. Neue Zweige, entfernte Nachrichten und Zugriffssperren aus dem Verlauf gelten weiterhin. Eine inzwischen gesperrte Nachricht bleibt auch dann verborgen, wenn eine ältere Abfrage unmittelbar danach noch Text liefert.
+
+Die [Browserprüfung](../tests/output/reply.spec.ts) hält eine ältere Abfrage zum Wochenplan zurück. Sie gibt den Stand von Montag erst frei, wenn Dienstag bereits sichtbar ist. Dienstag muss sichtbar bleiben und der Stream anschließend Mittwoch ergänzen. Ein zweiter Test liefert die letzten beiden von 45 Abschnitten direkt hintereinander und wartet vor dem Schlusssatz, bis Abschnitt 45 beim Leser angekommen ist.
+
 ## Im Chat
 
 „Denke nach“ erscheint nach der bestätigten Annahme der Nachricht an der Stelle der Antwort. Vorher prüft die Anwendung die Anfrage. Ein externer Modellwechsel erfordert weiterhin die vorgesehene Freigabe. Die Darstellung für die kurze Zeit zwischen Empfangsbestätigung und dem Laden des Chats bleibt auf das aktuelle Konto, Gespräch und Antwortziel beschränkt. Sie fügt dem Verlauf und dem Modellkontext keine Nachrichten hinzu.

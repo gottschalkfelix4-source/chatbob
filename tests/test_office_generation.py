@@ -18,6 +18,25 @@ from server.office_generation import build, instruction
 CUSTOMER_REQUEST = "mach mal eine kleine excel mit kunden vorlage"
 
 
+def test_plain_export_preserves_unclear_numbers_and_parses_grouped_currency():
+    raw = build(
+        "xlsx",
+        """| Teil | Preis (€) | Preis ($) | Sonstiges |
+|---|---|---|---|
+| Server | 1.200 EUR | $1,200 | 1.200 |
+| Monitor | 1.200 | 1,200 | 0.125 |
+| Dock | 1,200 € | 1.200 USD | 1.200.000 |
+| Kabel | 1.200 Euro | 1,200.50 | 01234 |""",
+    )[1]
+    sheet = load_workbook(BytesIO(raw)).active
+    assert list(sheet.values)[1:] == [
+        ("Server", 1200, 1200, "1.200"),
+        ("Monitor", 1200, 1200, 0.125),
+        ("Dock", "1,200 €", "1.200 USD", 1200000),
+        ("Kabel", 1200, 1200.5, "01234"),
+    ]
+
+
 def test_customer_template_layout_and_empty_form_roundtrip():
     assert "30 leere Eingabezeilen" in instruction("xlsx", CUSTOMER_REQUEST)
     name, raw = build("xlsx", "Die Kundenvorlage ist fertig.", CUSTOMER_REQUEST)

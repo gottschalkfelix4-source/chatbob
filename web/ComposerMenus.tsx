@@ -32,6 +32,7 @@ import {
   Compass,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { modelBlock, modelStatus } from "./modelReadiness";
 import { useHub } from "./state";
 import { type Obj, type Model, t, region, patch, invalidate, run } from "./api";
 import { Icon } from "./ui";
@@ -548,7 +549,7 @@ export function ModelMenu({
     if (!node || !open || previous.current === null) return;
     const height = previous.current;
     previous.current = null;
-    const first = node.querySelector<HTMLButtonElement>(".pickerLine");
+    const first = node.querySelector<HTMLButtonElement>(".pickerLine:enabled");
     first?.focus({ preventScroll: true });
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const motion = node.animate(
@@ -563,9 +564,11 @@ export function ModelMenu({
   const defaults = [
     h.user.prefs.model,
     h.user.defaults?.model,
-    available[0]?.id,
+    available.find((m) => !modelBlock(m))?.id,
   ];
-  const preferred = defaults.find((id) => available.some((m) => m.id === id));
+  const preferred = defaults.find((id) =>
+    available.some((m) => m.id === id && !modelBlock(m)),
+  );
   return (
     <Popover.Root open={open} onOpenChange={shift}>
       <Popover.Trigger asChild>
@@ -682,6 +685,7 @@ export function ModelMenu({
                   key={m.id}
                   className="pickerLine"
                   title={m.target}
+                  disabled={!!modelBlock(m)}
                   onClick={() => choose(m.id)}
                 >
                   <span>
@@ -697,6 +701,7 @@ export function ModelMenu({
                           : t("Lokal", "Local")}
                       </small>
                     )}
+                    {modelStatus(m) && <small>{modelStatus(m)}</small>}
                   </span>
                   {h.models.includes(m.id) && <Check className="tick" />}
                 </button>

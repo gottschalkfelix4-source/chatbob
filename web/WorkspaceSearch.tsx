@@ -18,7 +18,7 @@ import {
   EyeOff,
   RefreshCw,
 } from "lucide-react";
-import { cache, call, date, invalidate, t, type Chat, type Item } from "./api";
+import { cache, call, date, invalidate, t, readChat, type Item } from "./api";
 import { useHub, descend, lineage } from "./state";
 import { Modal, Issue, Busy, Tabs, Empty, Icon } from "./ui";
 import SearchFilters, {
@@ -230,7 +230,7 @@ export default function SearchDialog() {
         h.go("tasks");
       } else if (row.kind === "chat" || row.kind === "snapshot") {
         const path = "chats/" + row.id;
-        const chat = await call<Chat>(path, "GET", undefined, signal);
+        const chat = await readChat(path, signal);
         if (signal.aborted) return;
         const messages = chat.messages;
         if (

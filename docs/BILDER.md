@@ -12,6 +12,9 @@ Diese Aufnahmen stammen aus isolierten Testarbeitsbereichen. Die schmale Ansicht
 | Dateien vor dem Öffnen | [XLSX und DOCX im Chat](screens/desktop/attachments.png) | [Anhänge](screens/mobile/attachments.png) |
 | Aktivität | [Denkphase](screens/output/desktop/thinking.png) · [Code](screens/output/desktop/code.png) | [Recherche](screens/output/mobile/research.png) · [Quellen](screens/output/mobile/evidence.png) |
 | Dokumentvergleich | [Excel](screens/desktop/office.png) | [Excel](screens/mobile/office.png) |
+| Live-Aufbau mit Summenzeile und Diagramm | [Kostenplan](screens/desktop/cost-sheet.png) | [Kostenplan](screens/mobile/cost-sheet.png) |
+| Abhängigkeiten über zwei Blätter | [Zellbezüge](screens/desktop/cell-links.png) | [Zellbezüge](screens/mobile/cell-links.png) |
+| Beleg zum ausgewählten Satz | [Textstelle](screens/desktop/source-passage.png) | [Textstelle](screens/mobile/source-passage.png) |
 | Sprachchat | [Mikrofon](screens/voice/desktop/listening.png) · [Unterbrechung](screens/voice/desktop/interruption.png) | [Mikrofon](screens/voice/mobile/listening.png) · [Unterbrechung](screens/voice/mobile/interruption.png) |
 | Gedächtnis | [Erinnerungen](screens/desktop/memory.png) | [Erinnerungen](screens/mobile/memory.png) |
 | Aufgaben | [Zeitplan](screens/desktop/tasks.png) | [Zeitplan](screens/mobile/tasks.png) |

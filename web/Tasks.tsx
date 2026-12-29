@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import TaskEvents from "./TaskEvents";
+import TaskMove from "./TaskMove";
+import { taskChange, taskSource, watchIntent } from "./taskIntent";
+import { channelName, occurrenceLabel } from "./taskLabels";
 import {
   Clock,
   CalendarClock,
@@ -22,13 +25,12 @@ import {
 import { useHub } from "./state";
 import {
   type Obj,
-  type List,
   type Ref,
+  ApiError,
   call,
   post,
   del,
   put,
-  region,
   t,
   date,
   run,
@@ -246,12 +248,6 @@ const frequencies = (): Obj => ({
   minutes: t("Minuten", "Minutes"),
   event: t("Bei neuer Dateiversion", "On a new file version"),
 });
-const channelName = (name: string) =>
-  name === "push"
-    ? t("Browser-Push", "Browser push")
-    : name === "email"
-      ? t("E-Mail", "Email")
-      : "Chatbob";
 function status(s: string) {
   return (
     (
@@ -304,39 +300,48 @@ function scheduleText(s: Obj, startOfWeek?: string) {
   return interval + on + month + " · " + s.zone;
 }
 
-function occurrenceLabel(instant: number, tz: string) {
-  const parts = new Intl.DateTimeFormat(region, {
-    weekday: "short",
-    timeZone: tz,
-    timeZoneName: "shortOffset",
-  }).formatToParts(instant);
-  return [
-    parts.find((x) => x.type === "weekday")?.value,
-    date(instant, tz),
-    parts.find((x) => x.type === "timeZoneName")?.value,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 export function TaskModal({ d }: { d: Obj }) {
+  const intent = d.move
+    ? { action: "move" as const, title: "", when: "" }
+    : !d.o && d.text
+      ? taskChange(d.text)
+      : undefined;
+  return intent ? (
+    <TaskMove
+      d={d}
+      intent={intent}
+      edit={(o) => <TaskEditor d={{ o, onSaved: d.onSaved }} />}
+    />
+  ) : (
+    <TaskEditor d={d} />
+  );
+}
+
+type TaskFile = Ref & { local: boolean; project?: string; updated: number };
+function editable(o: Obj) {
+  const { id, title, rev, source, schedule } = o;
+  return { id, title, rev, source, schedule };
+}
+function TaskEditor({ d }: { d: Obj }) {
   const h = useHub(),
-    names = days(),
-    o = d.o;
+    names = days();
+  const [o, replace] = useState<Obj | undefined>(d.o);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const [parsed] = useState(() =>
     parseTask(d.text || "", h.user.prefs.zone || zone()),
   );
-  const [task, set] = useState<Obj>(() =>
+  const [fields, set] = useState<Obj>(() =>
     o
-      ? {
-          id: o.id,
-          title: o.title,
-          rev: o.rev,
-          source: o.source,
-          schedule: o.schedule,
-        }
+      ? editable(o)
       : {
           title: parsed.title,
-          source: d.relatedFile || null,
+          source: d.relatedFiles ? undefined : d.relatedFile || null,
           origin: d.source || null,
           schedule: {
             ...parsed.schedule,
@@ -348,7 +353,7 @@ export function TaskModal({ d }: { d: Obj }) {
   const [work, chooseWork] = useState(
     parsed.nextWorkday && !parsed.invalid ? "5" : "",
   );
-  const projectId = task.schedule.project;
+  const projectId = fields.schedule.project;
   const targets = h.projects.filter(
     (item) =>
       !item.expires &&
@@ -359,12 +364,53 @@ export function TaskModal({ d }: { d: Obj }) {
   );
   const project =
     targets.find((item) => item.id === projectId) || d.project || o?.project;
+  const filePath =
+    "tasks/sources?owner=" +
+    h.user.id +
+    (projectId ? "&project=" + encodeURIComponent(projectId) : "");
   const [plan, preview] = useState<Obj>(),
-    fs = useData<List>(
-      "items?kind=file" +
-        (projectId ? "&project=" + encodeURIComponent(projectId) : ""),
-    ),
+    fs = useInfiniteQuery({
+      queryKey: [filePath],
+      staleTime: 0,
+      gcTime: 0,
+      refetchInterval: 15000,
+      initialPageParam: 0,
+      queryFn: ({ pageParam, signal }) =>
+        call<{ items: TaskFile[]; offset: number | null }>(
+          filePath + "&offset=" + pageParam,
+          "GET",
+          undefined,
+          signal,
+        ),
+      getNextPageParam: (last) => last.offset ?? undefined,
+    }),
     channels = useData<Obj>("task-channels?owner=" + h.user.id);
+  const available = fs.error
+    ? []
+    : [
+        ...new Map(
+          fs.data?.pages
+            .flatMap((page) => page.items)
+            .map((file) => [file.id, file]),
+        ).values(),
+      ];
+  const occurrences = new Map<string, number>();
+  for (const file of available)
+    occurrences.set(file.name, (occurrences.get(file.name) || 0) + 1);
+  const watch = watchIntent(d.text || "");
+  const related: Ref[] = d.relatedFiles?.length
+    ? d.relatedFiles
+    : watch.request && h.doc
+      ? [h.doc]
+      : [];
+  const suggested =
+    fields.source === undefined
+      ? taskSource(d.text || "", related, available, !fs.hasNextPage)
+      : undefined;
+  const task: Obj = {
+    ...fields,
+    source: fields.source === undefined ? suggested || null : fields.source,
+  };
   const [busy, disable] = useState(false),
     [error, issue] = useState<unknown>();
   const bottom = useRef<HTMLDivElement>(null);
@@ -379,8 +425,26 @@ export function TaskModal({ d }: { d: Obj }) {
     event = s.repeat === "event",
     onceWorkday = parsed.nextWorkday && s.repeat === "once",
     needChoice = parsed.workdays && s.repeat === "weekly" && !work;
-  const selectedFile =
-    fs.data?.items.find((f) => f.id === task.source) || o?.file;
+  const selectedFile = available.find((f) => f.id === task.source);
+  const restricted = watch.request && watch.external && !task.source;
+  const unavailable =
+    !!task.source && fs.isFetched && !fs.hasNextPage && !selectedFile;
+  useEffect(() => {
+    if (
+      plan?.source &&
+      (fs.error ||
+        unavailable ||
+        (selectedFile && selectedFile.rev > plan.source.rev))
+    ) {
+      preview(undefined);
+      issue(
+        t(
+          "Dateistand oder Zugriff geändert. Prüfe die Bezugsdatei erneut.",
+          "File or access changed. Check the source file again.",
+        ),
+      );
+    }
+  }, [plan, unavailable, fs.error, selectedFile?.rev]);
   const local = s.local || project?.local || selectedFile?.local;
   const options =
     channels.data?.items.filter((x: Obj) => x.verified && x.usable) || [];
@@ -388,7 +452,7 @@ export function TaskModal({ d }: { d: Obj }) {
     s.channel !== "internal" &&
     (!options.some((x: Obj) => x.id === s.destination) || local);
   function update(changes: Obj) {
-    set({ ...task, ...changes });
+    set({ ...fields, ...changes });
     preview(undefined);
     issue(undefined);
   }
@@ -416,12 +480,36 @@ export function TaskModal({ d }: { d: Obj }) {
     }
     update({ schedule: next });
   }
+  async function reload() {
+    if (busy || !o) return;
+    disable(true);
+    try {
+      const current = (await call<Obj[]>("tasks?owner=" + h.user.id)).find(
+        (task) => task.id === o.id,
+      );
+      if (!current)
+        throw Error(
+          t("Aufgabe nicht mehr verfügbar.", "Task no longer available."),
+        );
+      if (!active.current) return;
+      replace(current);
+      set(editable(current));
+      preview(undefined);
+      issue(undefined);
+      void fs.refetch();
+    } catch (e) {
+      if (active.current) issue(e);
+    } finally {
+      if (active.current) disable(false);
+    }
+  }
   async function submit() {
-    if (busy) return;
+    if (busy || restricted || unavailable) return;
     issue(undefined);
     disable(true);
     try {
       if (!plan) {
+        set(task);
         preview(await post("tasks/preview", { ...task, owner: h.user.id }));
         return;
       }
@@ -430,8 +518,10 @@ export function TaskModal({ d }: { d: Obj }) {
         owner: h.user.id,
         preview: plan.preview,
       });
+      if (!active.current) return;
       cache.setQueryData(["task-saved", h.user.id], saved.id);
       await invalidate("tasks");
+      if (!active.current) return;
       d.onSaved?.();
       if (d.keepProject) {
         h.close();
@@ -439,10 +529,17 @@ export function TaskModal({ d }: { d: Obj }) {
       }
       h.go("tasks");
     } catch (e) {
+      if (!active.current) return;
       issue(e);
       preview(undefined);
+      if (
+        task.source &&
+        e instanceof ApiError &&
+        [403, 404, 428].includes(e.status)
+      )
+        void fs.refetch();
     } finally {
-      disable(false);
+      if (active.current) disable(false);
     }
   }
   return (
@@ -590,8 +687,7 @@ export function TaskModal({ d }: { d: Obj }) {
                     monthDay: repeat === "monthly" ? s.monthDay : null,
                     interval:
                       repeat === "once" || repeat === "event" ? 1 : s.interval,
-                    changesOnly:
-                      repeat !== "once" && repeat !== "event" && s.changesOnly,
+                    changesOnly: repeat !== "event" && s.changesOnly,
                   });
                   chooseWork("");
                 }}
@@ -715,16 +811,14 @@ export function TaskModal({ d }: { d: Obj }) {
               </select>
             </Field>
           )}
-          {onceWorkday &&
-            parsed.suggestedTime &&
-            s.start.endsWith("T09:00") && (
-              <small>
-                {t(
-                  "09:00 Uhr ist ein Vorschlag. Prüfe die Uhrzeit vor dem Speichern.",
-                  "09:00 is a suggestion. Check the time before saving.",
-                )}
-              </small>
-            )}
+          {parsed.suggestedTime && s.start.endsWith("T09:00") && (
+            <small>
+              {t(
+                "09:00 Uhr ist ein Vorschlag. Prüfe die Uhrzeit vor dem Speichern.",
+                "09:00 is a suggestion. Check the time before saving.",
+              )}
+            </small>
+          )}
           {s.repeat === "weekly" && !needChoice && (
             <div className="row wrap">
               {displayWeekdays(h.user.prefs.startOfWeek).map((i) => (
@@ -743,11 +837,29 @@ export function TaskModal({ d }: { d: Obj }) {
               ))}
             </div>
           )}
+          {watch.request && watch.external && (
+            <p className="taskTimeChange">
+              {t(
+                "Webseiten werden nicht automatisch abgerufen. Wähle zum Beobachten eine in Chatbob gespeicherte Datei.",
+                "Websites are not fetched automatically. Choose a file saved in Chatbob to monitor instead.",
+              )}
+            </p>
+          )}
+          {related.length > 1 && !task.source && (
+            <p role="status">
+              {t(
+                "Mehrere Dateien im Chat. Wähle die gemeinte Datei aus.",
+                "Multiple files in this chat. Select the intended file.",
+              )}
+            </p>
+          )}
           <Field
             label={
               event
                 ? t("Beobachtete Datei", "Watched file")
-                : t("Bezugsdatei (optional)", "Related file (optional)")
+                : s.changesOnly
+                  ? t("Bezugsdatei", "Related file")
+                  : t("Bezugsdatei (optional)", "Related file (optional)")
             }
             hint={
               event
@@ -762,12 +874,11 @@ export function TaskModal({ d }: { d: Obj }) {
               value={task.source || ""}
               required={event || s.changesOnly}
               onChange={(e) => {
-                const f = fs.data?.items.find((x) => x.id === e.target.value);
+                const f = available.find((x) => x.id === e.target.value);
                 update({
                   source: e.target.value || null,
                   schedule: {
                     ...s,
-                    changesOnly: !!e.target.value && s.changesOnly,
                     ...(f?.local
                       ? { channel: "internal", destination: null }
                       : {}),
@@ -776,41 +887,68 @@ export function TaskModal({ d }: { d: Obj }) {
               }}
             >
               <option value="">{t("Keine Datei", "No file")}</option>
-              {task.source &&
-                !fs.data?.items.some((x) => x.id === task.source) && (
-                  <option value={task.source}>
-                    {selectedFile?.name ||
-                      t("Zugeordnete Datei", "Attached file")}
-                  </option>
-                )}
-              {fs.data?.items
-                .filter(
-                  (f) =>
-                    !projectId ||
-                    (f.project === projectId &&
-                      !f.expires &&
-                      f.actions?.includes("use")),
-                )
-                .map((f) => (
-                  <option value={f.id} key={f.id}>
-                    {f.name}
-                  </option>
-                ))}
+              {task.source && !selectedFile && (
+                <option value={task.source}>
+                  {t("Zugeordnete Datei", "Attached file")}
+                </option>
+              )}
+              {available.map((f) => (
+                <option value={f.id} key={f.id}>
+                  {f.name}
+                  {occurrences.get(f.name)! > 1
+                    ? " · v" + f.rev + " · " + date(f.updated)
+                    : ""}
+                </option>
+              ))}
             </select>
           </Field>
-          {o?.unavailable && !task.source && (
+          {fs.error && (
+            <>
+              <Issue error={fs.error} />
+              <button type="button" onClick={() => void fs.refetch()}>
+                {t("Dateien neu laden", "Reload files")}
+              </button>
+            </>
+          )}
+          {fs.hasNextPage && (
+            <button
+              type="button"
+              className="quiet"
+              disabled={fs.isFetching}
+              onClick={() => void fs.fetchNextPage()}
+            >
+              {t("Weitere Dateien laden", "Load more files")}
+            </button>
+          )}
+          {selectedFile &&
+            related.some(
+              (f) => f.id === selectedFile.id && f.rev !== selectedFile.rev,
+            ) && (
+              <small>
+                {t(
+                  "Die Datei hat inzwischen eine andere Version. Die Prüfung verwendet immer den aktuellen Stand.",
+                  "The file has a different version now. Each check uses the latest version.",
+                )}
+              </small>
+            )}
+          {(unavailable || (o?.unavailable && !task.source)) && (
             <p role="alert">
-              {t(
-                "Bisherige Datei nicht mehr verfügbar. Wähle eine neue Datei oder speichere ohne Bezug.",
-                "Previous file unavailable. Choose a new file or save without it.",
-              )}
+              {event || s.changesOnly
+                ? t(
+                    "Die Datei ist nicht verfügbar. Wähle eine dauerhaft gespeicherte Datei mit Nutzungsrecht.",
+                    "File unavailable. Choose a permanent file you can use.",
+                  )
+                : t(
+                    "Bisherige Datei nicht mehr verfügbar. Wähle eine neue Datei oder speichere ohne Bezug.",
+                    "Previous file unavailable. Choose a new file or save without it.",
+                  )}
             </p>
           )}
-          {!event && s.repeat !== "once" && (
+          {!event && (s.repeat !== "once" || task.source || s.changesOnly) && (
             <CheckBox
               label={t(
-                "Nur bei Dateiänderungen benachrichtigen. Der erste Lauf merkt den Stand.",
-                "Notify only when file content changes. The first run records a baseline.",
+                "Nur bei Dateiänderungen benachrichtigen. Der Vergleich beginnt beim Speichern.",
+                "Notify only when file content changes. Monitoring starts when you save.",
               )}
               value={s.changesOnly}
               onChange={(changesOnly) => schedule({ changesOnly })}
@@ -930,6 +1068,22 @@ export function TaskModal({ d }: { d: Obj }) {
         {plan && (
           <div className="callout taskPreview" role="status">
             <strong>{plan.title}</strong>
+            {plan.state === "paused" && (
+              <p>
+                {t(
+                  "Die Aufgabe bleibt pausiert, bis du sie fortsetzt.",
+                  "This task stays paused until you resume it.",
+                )}
+              </p>
+            )}
+            {plan.move && (
+              <p>
+                {t(
+                  "Der verschobene Termin bleibt erhalten.",
+                  "The moved occurrence is preserved.",
+                )}
+              </p>
+            )}
             <p>{scheduleText(plan.schedule, h.user.prefs.startOfWeek)}</p>
             <p>
               {t("Ab ", "From ")}
@@ -964,8 +1118,8 @@ export function TaskModal({ d }: { d: Obj }) {
             {plan.schedule.changesOnly && (
               <p>
                 {t(
-                  "Nur bei Dateiänderungen. Der erste Lauf merkt den Stand.",
-                  "Changes only. The first run records the baseline.",
+                  "Nur bei geändertem Dateiinhalt. Bei derselben Bezugsdatei bleibt der bisherige Vergleichsstand erhalten.",
+                  "Only notify on content changes. The previous baseline is kept when watching the same file.",
                 )}
               </p>
             )}
@@ -1011,13 +1165,27 @@ export function TaskModal({ d }: { d: Obj }) {
           </div>
         )}
         {error != null && <Issue error={error} />}
+        {o && error instanceof ApiError && error.status === 409 && (
+          <button type="button" disabled={busy} onClick={() => void reload()}>
+            {t(
+              "Änderungen verwerfen und aktuellen Stand laden",
+              "Discard edits and load the latest version",
+            )}
+          </button>
+        )}
         <div ref={bottom} className="formbuttons">
           <button type="button" onClick={h.close} disabled={busy}>
             {t("Abbrechen", "Cancel")}
           </button>
           <button
             disabled={
-              busy || needChoice || missingDestination || !s.zone || !s.start
+              busy ||
+              restricted ||
+              unavailable ||
+              needChoice ||
+              missingDestination ||
+              !s.zone ||
+              !s.start
             }
             className="primary"
           >
@@ -1032,6 +1200,22 @@ export function TaskModal({ d }: { d: Obj }) {
   );
 }
 
+function SourceLabel({ a }: { a: Obj }) {
+  if (a.unavailable)
+    return (
+      <small>
+        {t("Datei nicht mehr verfügbar", "File no longer available")}
+      </small>
+    );
+  if (!a.file) return null;
+  return (
+    <small>
+      {a.file.name} · v{a.file.rev}
+      {a.schedule.changesOnly &&
+        t(" · Nur bei Änderungen", " · Only on changes")}
+    </small>
+  );
+}
 function Next({ a }: { a: Obj }) {
   return (
     <>
@@ -1056,7 +1240,8 @@ function TaskHistory({
     edit: t("Bearbeitet", "Edited"),
     pause: t("Pausiert", "Paused"),
     resume: t("Fortgesetzt", "Resumed"),
-    snooze: t("Verschoben", "Postponed"),
+    snooze: t("Schlummern", "Snoozed"),
+    move: t("Termin verschoben", "Appointment moved"),
     done: t("Erledigt", "Completed"),
     prior: t("Bisherige Fassung", "Previous version"),
   };
@@ -1138,6 +1323,13 @@ function TaskHistory({
                 {v.schedule.start.replace("T", " ")} ·{" "}
                 {channelName(v.schedule.channel)} · {status(v.state)}
               </p>
+              {v.move && ["move", "snooze"].includes(v.action) && (
+                <p>
+                  {v.move.from &&
+                    occurrenceLabel(v.move.from, v.schedule.zone) + " → "}
+                  {occurrenceLabel(v.move.at, v.schedule.zone)}
+                </p>
+              )}
             </section>
           ))}
         </details>
@@ -1204,6 +1396,7 @@ export function Tasks() {
   const selected = data?.find((a) => a.id === focus?.id),
     latest = data?.find((a) => a.id === saved);
   const edit = (a: Obj) => h.open("task", { o: a });
+  const move = (a: Obj) => h.open("task", { move: { id: a.id } });
   async function send(a: Obj, k: string, minutes?: number) {
     const external = k === "now" && a.schedule.channel !== "internal";
     if (
@@ -1281,11 +1474,20 @@ export function Tasks() {
             {status(latest.state)} · <Next a={latest} /> ·{" "}
             {latest.schedule.zone} · {channelName(latest.schedule.channel)}
           </p>
+          <SourceLabel a={latest} />
           <div className="row wrap">
             <button onClick={() => edit(latest)}>
               <Pencil />
               {t("Bearbeiten", "Edit")}
             </button>
+            {latest.state === "active" &&
+              latest.next &&
+              !latest.unavailable && (
+                <button onClick={() => move(latest)}>
+                  <Clock />
+                  {t("Verschieben", "Postpone")}
+                </button>
+              )}
             {latest.state === "active" && (
               <Action onRun={() => send(latest, "pause")}>
                 <Pause />
@@ -1332,6 +1534,7 @@ export function Tasks() {
                   <small>
                     <Next a={a} /> · {a.schedule.zone} · {status(a.state)}
                   </small>
+                  <SourceLabel a={a} />
                   {a.state === "paused" && a.runs[0]?.detail?.timeChoice && (
                     <small>{a.runs[0].detail.timeChoice}</small>
                   )}
@@ -1377,16 +1580,13 @@ export function Tasks() {
                     label: t("10 Minuten schlummern", "Snooze 10 min"),
                     click: () => send(a, "snooze", 10),
                   },
-                  a.schedule.repeat !== "event" && {
-                    icon: Clock,
-                    label: t("Verschieben", "Postpone"),
-                    click: () => {
-                      const n = Number(
-                        prompt(t("Minuten ab jetzt", "Minutes from now"), "60"),
-                      );
-                      if (n > 0) return send(a, "snooze", n);
+                  a.next &&
+                    a.state === "active" &&
+                    !a.unavailable && {
+                      icon: Clock,
+                      label: t("Verschieben", "Postpone"),
+                      click: () => move(a),
                     },
-                  },
                   {
                     icon: History,
                     label: t("Verlauf", "History"),

@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .auth import User
 from .db import check, cipher, db, decode, digest, encode, ident, now, valid
-from .policy import policy_local, principal, require
+from .item_pages import window
+from .policy import allowed, policy_local, principal, require
 from .task_delivery import actor, task_project, within_window
 from .task_delivery import router as delivery_router
 
@@ -255,16 +256,54 @@ def target(c, p, rule, source, preview=False):
     return describe_target(c, p, rule.channel, rule.destination, preview)
 
 
+def reservation(c, row):
+    """Keep the next occurrence when a task is paused or just renamed.
+
+    Once an early replacement has actually run, tasks.next is the next
+    regular slot. Recomputing from "now" would resurrect the old slot.
+    """
+    if row["state"] not in ("active", "paused"):
+        return None, None
+    version = c.one("SELECT snapshot FROM task_versions WHERE task=? AND rev=?", row["id"], row["rev"])
+    snapshot = decode(version["snapshot"]) if version else {}
+    start = snapshot.get("resumeAt") if row["state"] == "paused" else row["next"]
+    override = snapshot.get("move")
+    return start, override if override and start == override["at"] else None
+
+
+def remaining_dates(rule, stamp, reserved, moved, count=5, decisions=None):
+    if moved:
+        # A moved and subsequently missed occurrence still replaces its
+        # original slot. Resuming must never revive the original date.
+        if moved["at"] > stamp:
+            ahead = (
+                next_dates(rule, max(moved["at"], moved["slot"]), count - 1, decisions=decisions)
+                if count > 1
+                else []
+            )
+            return [moved["at"], *ahead], moved
+        stamp = max(stamp, moved["slot"])
+    elif reserved:
+        stamp = max(stamp, reserved - 1)
+    return next_dates(rule, stamp, count, decisions=decisions), None
+
+
+def cadence(rule):
+    """Changing the title, delivery or source does not discard an agreed time."""
+    return rule.model_dump(exclude={"changesOnly", "channel", "destination", "project", "local", "missed"})
+
+
 def task_plan(c, p, task):
     p.need("tasks")
     valid(task.title, 350)
     f = source_info(c, p, task.source)
     cfg = task.schedule
     project = task_project(c, p, cfg.project, task.source)
+    old = None
+    reserved = None
+    moved = None
     if task.id:
-        old = c.one(
-            "SELECT schedule,source FROM tasks WHERE id=? AND rev=? AND owner=?", task.id, task.rev, p.id
-        )
+        old = c.one("SELECT * FROM tasks WHERE id=? AND rev=? AND owner=?", task.id, task.rev, p.id)
         check(old, "Aufgabe zwischenzeitlich geändert", 409)
         check(
             decode(old["schedule"]).get("project") == cfg.project,
@@ -273,6 +312,8 @@ def task_plan(c, p, task):
         )
         task_project(c, p, cfg.project, old["source"])
         cfg.local = bool(cfg.local or decode(old["schedule"]).get("local"))
+        if cadence(cfg) == cadence(Rule(**decode(old["schedule"]))):
+            reserved, moved = reservation(c, old)
     else:
         check(task.rev is None, "Aufgabenkennung fehlt", 422)
     if task.origin:
@@ -285,14 +326,9 @@ def task_plan(c, p, task):
     cfg.local = bool(cfg.local or f and f["local"] or project and project["local"])
     event = cfg.repeat == "event"
     check(not (event or cfg.changesOnly) or f, "Für eine Änderungsprüfung eine Datei wählen", 422)
-    check(
-        not (cfg.changesOnly and cfg.repeat == "once"),
-        "Änderungsprüfung benötigt Wiederholung oder Dateiereignis",
-        422,
-    )
     decisions = []
     stamp = now() - 1000
-    dates = next_dates(cfg, stamp, decisions=decisions)
+    dates, moved = remaining_dates(cfg, stamp, reserved, moved, decisions=decisions)
     check_upcoming_clock(cfg, stamp)
     check(dates or event, "Keine zukünftige Ausführung · Uhrzeit prüfen", 422)
     dest = target(c, p, cfg, f, True)
@@ -300,6 +336,8 @@ def task_plan(c, p, task):
         "next": dates,
         "clock": decisions,
         "event": event,
+        "state": "paused" if old and old["state"] == "paused" else "active",
+        "move": moved,
         "owner": p.account["name"],
         "source": f,
         "local": cfg.local,
@@ -309,14 +347,20 @@ def task_plan(c, p, task):
     }
     if project:
         result["project"] = project
-    signature = digest(encode([p.id, p.session, task.model_dump(exclude={"preview"}), result]))
+    # A worker may run between preview and save without changing the editable revision.
+    cursor = [old["state"], old["next"], old["last"]] if old else None
+    signature = digest(encode([p.id, p.session, task.model_dump(exclude={"preview"}), result, cursor]))
     return result, signature
 
 
-def save_version(c, oid, action):
+def save_version(c, oid, action, move=None, resume_at=None):
     row = c.one("SELECT * FROM tasks WHERE id=?", oid)
     snapshot = {k: row[k] for k in ("title", "next", "state", "source")}
     snapshot["schedule"] = decode(row["schedule"])
+    if move:
+        snapshot["move"] = move
+    if resume_at and row["state"] == "paused":
+        snapshot["resumeAt"] = resume_at
     c.run(
         "INSERT OR IGNORE INTO task_versions VALUES(?,?,?,?,?)",
         oid,
@@ -338,23 +382,115 @@ def event_marker(source):
     return "file:" + source["id"] + ":" + str(source["rev"])
 
 
+class Move(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: str = Field(min_length=1, max_length=64)
+    rev: int = Field(strict=True, ge=1)
+    start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
+    fold: Literal["first", "second", "ask"] = "ask"
+    preview: str | None = Field(default=None, max_length=1024)
+
+
+def check_move_window(rule, wall):
+    check(wall.date().isoformat() not in rule.exceptDates, "Der Zieltag ist als Ausnahme gesperrt", 422)
+    check(
+        not rule.until or wall <= datetime.fromisoformat(rule.until),
+        "Dieser Termin liegt nach dem Ende",
+        422,
+    )
+
+
+def check_preview(token, signature):
+    try:
+        check(
+            token and cipher().decrypt(token.encode(), ttl=300).decode() == signature,
+            "Termin, Ziel oder Quelle geändert · neue Vorschau erforderlich",
+            428,
+        )
+    except InvalidToken:
+        raise HTTPException(428, "Vorschau abgelaufen") from None
+
+
+@router.post("/tasks/{oid}/move/{step}")
+def move_task(oid: str, step: Literal["preview", "confirm"], body: Move, p: User):
+    """Replace one occurrence without silently skipping or duplicating the next slot."""
+    with db(step == "confirm") as c:
+        user = actor(c, p, body.owner)
+        row = c.one("SELECT * FROM tasks WHERE id=? AND owner=? AND rev=?", oid, user.id, body.rev)
+        check(row, "Aufgabe nicht verfügbar oder geändert", 409)
+        check(row["state"] == "active" and row["next"], "Kein aktiver Termin zum Verschieben", 422)
+        rule = Rule(**decode(row["schedule"]))
+        source = source_info(c, user, row["source"])
+        project = task_project(c, user, rule.project, row["source"])
+        delivery = target(c, user, rule, source, True)
+        try:
+            wall = datetime.fromisoformat(body.start)
+            check(2000 <= wall.year <= 2200, "Datum prüfen", 422)
+            instant = localized(wall, ZoneInfo(rule.zone), body.fold, "skip")
+            check(instant, "Diese Uhrzeit existiert nicht · andere Uhrzeit wählen", 422)
+        except (ValueError, ZoneInfoNotFoundError, OverflowError, OSError):
+            raise HTTPException(422, "Datum oder Zeitzone prüfen") from None
+        at = int(instant.timestamp() * 1000)
+        check(at > now(), "Ein zukünftiges Datum mit Uhrzeit wählen", 422)
+        check(at != row["next"], "Der Termin ist bereits so geplant", 422)
+        check_move_window(rule, wall)
+        _, previous = reservation(c, row)
+        slot = previous["slot"] if previous else row["next"]
+        # A previous move rewrites the start of a one-off. That replacement
+        # is the current appointment, never a second slot limiting a new move.
+        subsequent = [] if rule.repeat == "once" else next_dates(rule, slot, 1)
+        check(
+            not subsequent or at < subsequent[0],
+            "Der nächste reguläre Termin wäre bereits erreicht. Für die ganze Serie „Bearbeiten“ wählen.",
+            422,
+        )
+        move = {"from": row["next"], "slot": slot, "at": at}
+        result = {
+            "title": row["title"],
+            "owner": user.account["name"],
+            "zone": rule.zone,
+            "source": source,
+            "project": project,
+            "move": move,
+            "following": subsequent[0] if subsequent else None,
+            **delivery,
+        }
+        signature = digest(
+            encode(["move", oid, user.id, user.session, body.model_dump(exclude={"preview"}), result])
+        )
+        if step == "preview":
+            return {**result, "preview": cipher().encrypt(signature.encode()).decode()}
+        check_preview(body.preview, signature)
+        if rule.repeat == "once":
+            rule.start = body.start
+            rule.fold = body.fold
+        save_version(c, oid, "prior")
+        c.run(
+            "UPDATE tasks SET next=?,schedule=?,rev=rev+1 WHERE id=? AND owner=? AND rev=?",
+            at,
+            encode(rule.model_dump(exclude={"project"} if not rule.project else set())),
+            oid,
+            user.id,
+            body.rev,
+        )
+        save_version(c, oid, "move", move)
+        c.audit(user.id, "task.move", oid)
+        return {"id": oid, "next": at, "rev": body.rev + 1}
+
+
 @router.put("/tasks/{oid}")
 def save(oid: str, task: Task, p: User):
     with db(True) as c:
         p = actor(c, p, task.owner)
         check((task.id or "new") == oid, "Andere Aufgabe gewählt · neue Vorschau erforderlich", 428)
         data, signature = task_plan(c, p, task)
-        try:
-            check(
-                task.preview and cipher().decrypt(task.preview.encode(), ttl=300).decode() == signature,
-                "Termin, Ziel oder Quelle geändert · neue Vorschau erforderlich",
-                428,
-            )
-        except InvalidToken:
-            raise HTTPException(428, "Vorschau abgelaufen") from None
+        check_preview(task.preview, signature)
         schedule = encode(data["schedule"])
-        next_at = data["next"][0] if data["next"] else None
+        next_at = data["next"][0] if data["next"] and data["state"] == "active" else None
         detail = event_marker(data["source"]) if data["event"] else None
+        if not data["event"] and task.schedule.changesOnly:
+            # Compare the first scheduled check to the version the owner approved.
+            detail = "initial:" + data["source"]["hash"]
         if oid == "new":
             oid = digest("task:" + p.id + ":" + task.preview)[:32]
             check(
@@ -377,25 +513,39 @@ def save(oid: str, task: Task, p: User):
         else:
             before = c.one("SELECT * FROM tasks WHERE id=? AND owner=? AND rev=?", oid, p.id, task.rev)
             check(before, "Aufgabe zwischenzeitlich geändert", 409)
+            previous = Rule(**decode(before["schedule"]))
+            if (
+                before["source"] == task.source
+                and before["detail"]
+                and (
+                    previous.repeat == task.schedule.repeat == "event"
+                    or previous.changesOnly
+                    and task.schedule.changesOnly
+                    and previous.repeat != "event"
+                    and not data["event"]
+                )
+            ):
+                detail = before["detail"]
             save_version(c, oid, "prior")
             c.run(
-                """UPDATE tasks SET title=?,schedule=?,source=?,next=?,state='active',detail=?,rev=rev+1
+                """UPDATE tasks SET title=?,schedule=?,source=?,next=?,state=?,detail=?,rev=rev+1
                  WHERE id=? AND owner=? AND rev=?""",
                 valid(task.title, 350),
                 schedule,
                 task.source,
                 next_at,
+                data["state"],
                 detail,
                 oid,
                 p.id,
                 task.rev,
             )
-            save_version(c, oid, "edit")
+            save_version(c, oid, "edit", data["move"], data["next"][0] if data["next"] else None)
         c.audit(p.id, "task.save", oid)
         return {
             "id": oid,
             "next": next_at,
-            "state": "active",
+            "state": data["state"],
             "rev": c.one("SELECT rev FROM tasks WHERE id=?", oid)["rev"],
         }
 
@@ -466,6 +616,30 @@ def task_file(oid: str, rev: int, p: User, owner: str | None = None):
         file = visible_source(c, p, row["source"])
         check(file, "Bezugsdatei nicht verfügbar", 404)
         return file
+
+
+@router.get("/tasks/sources")
+def task_sources(p: User, owner: str, project: str | None = None, offset: int = 0):
+    """Return only the current owner's usable files and display metadata for the picker."""
+    with db() as c:
+        p = actor(c, p, owner)
+        task_project(c, p, project)
+        check(offset >= 0, "Ungültige Seite", 422)
+        rows, total = window(c, p, "file", project, False, 250, offset)
+        entries = [
+            {
+                "id": f["id"],
+                "name": f["name"],
+                "rev": f["rev"],
+                "updated": f["updated"],
+                "local": policy_local(c, f),
+                "project": f["project"],
+            }
+            for f in rows
+            if not f["expires"] and (not project or f["project"] == project) and allowed(c, p, f, "use")
+        ]
+        more = offset + len(rows)
+        return {"items": entries, "offset": more if more < total else None}
 
 
 @router.get("/tasks")
@@ -560,11 +734,18 @@ def execute(c, r, due, stamp, manual=False):
                     return
             else:
                 detail = f["hash"]
-                if cfg.changesOnly and (not r["detail"] or detail == r["detail"]):
-                    state = "baseline" if not r["detail"] else "unchanged"
+                if cfg.changesOnly:
+                    if not r["detail"]:
+                        state = "baseline"
+                    elif r["detail"] == "initial:" + detail:
+                        state = "unchanged" if cfg.repeat == "once" else "baseline"
+                    elif detail == r["detail"]:
+                        state = "unchanged"
         if not manual and not event:
             try:
-                upcoming = next_dates(cfg, max(due, stamp), 1)
+                _, moved = reservation(c, r)
+                after = max(due, stamp, moved["slot"] if moved else 0)
+                upcoming = [] if cfg.repeat == "once" else next_dates(cfg, after, 1)
                 next_time = upcoming[0] if upcoming else None
             except ClockChoice as exc:
                 # The current, already confirmed occurrence remains valid.
@@ -715,6 +896,7 @@ def task_action(
             execute(c, row, -stamp, stamp, True)
         else:
             save_version(c, oid, "prior")
+            reserved, moved = reservation(c, row)
             if action in ("pause", "done"):
                 c.run(
                     "UPDATE tasks SET state=?,rev=rev+1,next=NULL WHERE id=?",
@@ -725,7 +907,7 @@ def task_action(
                 f = source_info(c, p, row["source"])
                 target(c, p, rule, f, True)
                 if action == "resume":
-                    dates = next_dates(rule, stamp, 1)
+                    dates, moved = remaining_dates(rule, stamp, reserved, moved, count=1)
                     check_upcoming_clock(rule, stamp)
                     check(dates or rule.repeat == "event", "Neuen Termin festlegen", 422)
                     next_at = dates[0] if dates else None
@@ -737,18 +919,14 @@ def task_action(
                     check(type(minutes) is int and 1 <= minutes <= 525600, "Minuten prüfen", 422)
                     next_at = stamp + minutes * 60000
                     wall = datetime.fromtimestamp(next_at / 1000, ZoneInfo(rule.zone)).replace(tzinfo=None)
-                    check(
-                        wall.date().isoformat() not in rule.exceptDates,
-                        "Der Zieltag ist als Ausnahme gesperrt",
-                        422,
-                    )
-                    check(
-                        not rule.until or wall <= datetime.fromisoformat(rule.until),
-                        "Dieser Termin liegt nach dem Ende",
-                        422,
-                    )
+                    check_move_window(rule, wall)
+                    moved = {
+                        "from": row["next"],
+                        "slot": moved["slot"] if moved else row["next"] or next_at,
+                        "at": next_at,
+                    }
                 c.run("UPDATE tasks SET state='active',rev=rev+1,next=? WHERE id=?", next_at, oid)
-            save_version(c, oid, action)
+            save_version(c, oid, action, moved if action != "done" else None, reserved)
         c.audit(p.id, "task." + action, oid)
     return {"ok": True}
 

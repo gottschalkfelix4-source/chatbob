@@ -16,6 +16,7 @@ TEXT = "Am Fluss stehen sieben Parkbänke, im Rosengarten fünf und auf der Wies
 
 class Session:
     def __init__(self):
+        self.closed = False
         self.events = []
         self.gates = {}
         self.calls = []
@@ -24,8 +25,17 @@ class Session:
         self.peak = 0
 
     async def hold(self, stage):
+        if self.closed:
+            return
         self.events.append(stage)
         await asyncio.wait_for(self.gates.setdefault(stage, asyncio.Event()).wait(), 50)
+
+    def close(self):
+        # Release an unfinished mock stream if the preceding browser closed
+        # before its last assertion. One failed test must not block the rest.
+        self.closed = True
+        for gate in self.gates.values():
+            gate.set()
 
 
 def run(home):
@@ -68,6 +78,7 @@ def run(home):
         nonlocal state
         check(actor(request).id == uid)
         if action == "reset":
+            state.close()
             state = Session()
         elif action != "state":
             state.gates.setdefault(action, asyncio.Event()).set()
@@ -202,7 +213,10 @@ def run(home):
                         )
                         + "\n\n"
                     )
-                    await asyncio.sleep(0.075)
+                    # The last two sections arrive in one burst. Section 45
+                    # must reach the reader even if no further token arrives.
+                    if i < 43:
+                        await asyncio.sleep(0.075)
                 await s.hold("tail")
                 yield Chunk("## Schluss\n\nAlle Abschnitte vollständig.")
             elif "Stadtpark" in text:

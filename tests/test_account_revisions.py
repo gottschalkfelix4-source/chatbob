@@ -171,6 +171,10 @@ def test_t02_group_delete_must_not_implicitly_open_a_restricted_connection():
     assert not ok(outsider.get("/api/catalog"))["models"]
     body = {"name": "Ziel", "url": TARGET, "internal": True, "approved": True}
     ok(a.put("/api/connections/" + co, json={**body, "allowedUsers": [uid]}))
+    # Adding a user leaves the existing group intact until it is explicitly removed.
+    assert a.delete(url).status_code == 409
+    assert not ok(outsider.get("/api/catalog"))["models"]
+    ok(a.put("/api/connections/" + co, json={**body, "allowedUsers": [uid], "allowedGroups": []}))
     ok(a.delete(url))
     assert a.put("/api/connections/" + co, json={**body, "allowedGroups": [gid]}).status_code == 409
     assert not ok(outsider.get("/api/catalog"))["models"]

@@ -21,7 +21,16 @@ from .network import bounded, parts, permitted, request, route
 from .policy import current, policy_local, require
 from .providers import builtin_search_enabled, service_for
 from .quotas import ceilings
-from .research_flow import Flow, Intervention, evidence, quality, retained, timestamp
+from .research_flow import (
+    Flow,
+    Intervention,
+    OriginalCheck,
+    evidence,
+    original_check,
+    quality,
+    retained,
+    timestamp,
+)
 
 router = APIRouter(prefix="/api")
 _active: dict[str, Flow] = {}
@@ -79,6 +88,7 @@ class Search(BaseModel):
     previous: str = Field(default="", max_length=64)
     keep: list[int] = Field(default=[], max_length=12)
     connector: str = Field(default="", max_length=64)
+    recheck: OriginalCheck | None = None
     allow: list[str] = Field(default=[], max_length=20)
     deny: list[str] = Field(default=[], max_length=20)
     urls: list[str] = Field(default=[], max_length=12)
@@ -393,6 +403,21 @@ def verify_search(c, p, refs):
             )
 
 
+def direct_links(text):
+    """Keep balanced parentheses inside article URLs, dropping enclosing prose punctuation."""
+    links = []
+    for match in URL.finditer(text):
+        url = match[0].rstrip(".,;!?»”’")
+        excess = min(len(url) - len(url.rstrip(")")), url.count(")") - url.count("("))
+        if excess > 0:
+            url = url[:-excess]
+        if url not in links:
+            links.append(url)
+        if len(links) == 6:
+            break
+    return links
+
+
 def prepare_search(c, p, ctx, body):
     p.need("web")
     check(not ctx["local"], "Nur lokal · Websuche gesperrt")
@@ -401,7 +426,7 @@ def prepare_search(c, p, ctx, body):
         p.need("research")
         ctx["refs"].append({"feature": "research"})
     ctx["refs"].append({"feature": "web", "external": True})
-    direct = [v.rstrip(").,;") for v in URL.findall(body.text)][:6] if not body.search else []
+    direct = direct_links(body.text) if not body.search else []
     native = builtin_search_enabled(c)
     opts = options(
         {
@@ -414,6 +439,15 @@ def prepare_search(c, p, ctx, body):
         }
     )
     check(not opts.checkpoints or deep, "Haltepunkte sind nur für Recherchen verfügbar", 422)
+    if opts.recheck:
+        original_check(c, p, ctx, body, opts)
+    elif opts.urls:
+        # Rank a direct page against the question locally even without a search service.
+        # The URL is the only outbound input to the original page.
+        try:
+            ctx["pageTerms"] = [_preview(body.text, True)["query"]]
+        except HTTPException:
+            ctx["pageTerms"] = []
     saved = retained(c, p, body, opts)
     check(opts.web or opts.social or opts.urls or saved, "Mindestens eine öffentliche Quelle wählen", 422)
     remaining = opts.limit - len(saved) - int(bool(opts.connector))
@@ -437,6 +471,10 @@ def prepare_search(c, p, ctx, body):
         query = document_terms(body.text) if ctx.get("formats") else body.text
         queries = list(dict.fromkeys(terms(q) for q in body.questions)) or [terms(query, True)]
     labels = [s["target"] for s in services.values()] + opts.urls
+    if opts.recheck:
+        labels.append(
+            "Eine zitierte Aussage an das Modell · robots.txt und Originalseite abrufen · keine Suchanfrage"
+        )
     if saved:
         labels.append(f"{len(saved)} gespeicherte Belege an das Modell · ohne erneuten Abruf")
     builtin = services.get("search", {}).get("profile") == "builtin"
@@ -542,6 +580,8 @@ def normalize_results(data, opts, social=False):
             or hit.get("date"),
             48,
         )
+        if timestamp(published) is None:
+            published = ""
         if (
             url.rstrip("/") in seen
             or not recent(published, opts.period)
@@ -558,6 +598,7 @@ def normalize_results(data, opts, social=False):
                 "text": text,
                 "author": author,
                 "published": published,
+                **({"dateOrigin": "post" if social else "search"} if published else {}),
                 "fetched": now(),
             }
         )
@@ -732,12 +773,16 @@ async def test_query(body: TestQuery, p: User):
 
 
 def extract_page(data, mime, encoding, queries):
+    from .web_crawler import article_details, blocks_for, html_text, passages
+
     try:
         text = data.decode(encoding or "utf-8", "replace")
     except (ValueError, LookupError, TypeError):
         text = data.decode("utf-8", "replace")
     title = ""
     published = ""
+    author = ""
+    formatted = False
     if mime != "text/plain":
         dom = BeautifulSoup(text, "html.parser")
         if dom.title:
@@ -761,21 +806,27 @@ def extract_page(data, mime, encoding, queries):
             if stamp and timestamp(stamp.get("content")) is not None:
                 published = clean_text(stamp.get("content"), 48)
                 break
+        metadata, byline = article_details(dom)
+        if stamp := dom.select_one("meta[name='author'][content]"):
+            name = clean_text(stamp.get("content"), 120)
+            if name and "@" not in name and "://" not in name:
+                byline = name
         for tag in dom.select(
             "script,style,noscript,svg,template,object,form,nav,iframe,footer,body > header,[hidden],[aria-hidden=true]"
         ):
             tag.decompose()
         root = dom.find("main") or dom.body or dom
         articles = root.find_all("article", limit=2)
+        if len(articles) < 2:
+            author = byline
+            published = published or metadata
         if len(articles) == 1 and root.name != "main":
             root = articles[0]
         if len(articles) < 2 and not published:
             stamp = root.select_one("time[itemprop=datePublished][datetime], time[pubdate][datetime]")
             if stamp and timestamp(stamp.get("datetime")) is not None:
                 published = clean_text(stamp.get("datetime"), 48)
-        text = root.get_text("\n", strip=True)
-    from .web_crawler import blocks_for, passages
-
+        text, formatted = html_text(root)
     blocks = blocks_for(text)
     words = set(re.findall(r"\w{3,}", " ".join(queries).lower())[:64])
 
@@ -792,11 +843,20 @@ def extract_page(data, mime, encoding, queries):
         selected = " ".join(blocks[first : first + 12])
     excerpt = clean_text(selected, 1200)
     check(excerpt, "Kein lesbarer Seitentext", 502)
-    return {"kind": "fulltext", "text": excerpt, "published": published, "title": title, "fetched": now()}
+    return {
+        "kind": "fulltext",
+        "text": excerpt,
+        "published": published,
+        **({"dateOrigin": "page"} if published else {}),
+        **({"tableRows": True} if formatted else {}),
+        **({"author": author} if author else {}),
+        "title": title,
+        "fetched": now(),
+    }
 
 
 async def fetch_page(url, opts, queries, guard):
-    if opts._builtin:
+    if opts._builtin or opts.recheck:
         from .web_crawler import crawl
 
         return await crawl(url, opts, queries, guard)
@@ -961,12 +1021,19 @@ async def investigate(p, ctx, body, guard, progress):
             try:
                 # Leave time to retain the search excerpt before the outer deadline.
                 async with asyncio.timeout_at(deadline - 0.25):
-                    page = await fetch_page(hit["url"], opts, plan["queries"], guard)
+                    topics = ctx.get("pageTerms") if original else None
+                    page = await fetch_page(hit["url"], opts, topics or plan["queries"], guard)
                 if page["published"] and not recent(page["published"], opts.period):
                     unavailable(hit["origin"], "Außerhalb des Zeitraums")
                     return
-                if timestamp(page.get("published")) is None:
+                date = timestamp(page.get("published"))
+                other = timestamp(hit.get("published"))
+                if date is None:
                     page.pop("published", None)
+                elif other is not None and abs(date - other) >= 86400:
+                    # Preserve a material discrepancy rather than silently replacing
+                    # the search index date. A time zone alone is not a conflict.
+                    page["searchDate"] = hit["published"]
                 hit = {**hit, **{k: v for k, v in page.items() if v}}
             except TimeoutError:
                 unavailable(hit["origin"], "Zeitlimit für Seitenabruf erreicht")
@@ -1151,57 +1218,52 @@ async def complete(jid: str, p: User):
 
 
 def check_citations(text, extra):
-    sources = extra["sources"]
-    urls = {x["url"]: i for i, x in enumerate(sources, 1) if x.get("url")}
-    found = set()
-    bad = False
+    from .research_evidence import check_citations as bind
 
-    def cited(n):
-        nonlocal bad
-        if not 1 <= n <= len(sources):
-            bad = True
-            return "(Beleg fehlt)"
-        found.add(n)
-        return f"[{n}](#source-{n})"
+    return bind(text, extra)
 
-    def link(m):
-        nonlocal bad
-        url = m.group(0).rstrip(".,;:)")
-        if url in urls:
-            return "[" + str(urls[url]) + "]"
-        bad = True
-        return "(unbestätigter Link entfernt)"
 
-    text = re.sub(
-        r"!?\[([^\]\n]*)\]\(([^)\n]+)\)",
-        lambda m: m.group(2) if m.group(2).lower().startswith(("http:", "https:")) else m.group(1),
-        text,
-    )
-    text = URL.sub(link, text)
-    text = re.sub(r"\[(\d{1,8})\]", lambda m: cited(int(m.group(1))), text)
-    extra["uncited"] = bad or not found
-    extra["citations"] = sorted(found)
-    return text
+def _read_evidence(p, mid, *, exporting=False):
+    """Apply the same access checks on each read and after rendering a report."""
+    from .chat import accessible
+
+    with db() as c:
+        user = current(c, p.session)
+        if exporting:
+            user.need("export")
+        msg = c.one("SELECT * FROM messages WHERE id=? AND role='assistant'", mid)
+        check(msg, "Antwort fehlt", 404)
+        require(c, user, msg["chat"], "chat")
+        clean = accessible(c, user, msg)
+        meta = clean["meta"]
+        packet = evidence(meta)
+        check(packet.get("sources"), "Keine verfügbaren Belege", 404)
+        # Never pass live context, tools, private settings or a hidden Office draft to the reader.
+        data = {
+            k: packet[k]
+            for k in ("sources", "citations", "uncited", "failed", "conflicts", "quality", "research")
+            if k in packet
+        }
+        if meta.get("generate") or meta.get("edit"):
+            data["artifact"] = True
+        return clean["text"], data, clean["state"]
+
+
+@router.get("/research/{mid}/evidence")
+def source_details(mid: str, p: User):
+    from .research_evidence import review
+
+    text, packet, state = _read_evidence(p, mid)
+    if state == "done" and text and not packet.get("artifact"):
+        packet["review"] = review(text, packet["sources"])
+        _read_evidence(p, mid)
+    return packet
 
 
 @router.get("/research/{mid}/report")
 def report(mid: str, p: User, format: Literal["docx", "pdf"] = "docx"):
-    from .chat import accessible
     from .research_report import render
 
-    def load():
-        with db() as c:
-            user = current(c, p.session)
-            user.need("export")
-            msg = c.one("SELECT * FROM messages WHERE id=? AND role='assistant'", mid)
-            check(msg, "Antwort fehlt", 404)
-            require(c, user, msg["chat"], "chat")
-            clean = accessible(c, user, msg)
-            meta = clean["meta"]
-            packet = evidence(meta)
-            check(packet.get("sources"), "Keine verfügbaren Belege", 404)
-            return clean["text"], packet, clean["state"]
-
-    response = render(format, *load())
-    load()
+    response = render(format, *_read_evidence(p, mid, exporting=True))
+    _read_evidence(p, mid, exporting=True)
     return response
