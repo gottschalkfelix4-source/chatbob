@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from itertools import islice
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -11,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .auth import User
 from .db import check, cipher, db, decode, digest, encode, ident, now, valid
-from .policy import current, policy_local, principal, require
+from .policy import policy_local, principal, require
+from .task_delivery import actor, task_project, within_window
 from .task_delivery import router as delivery_router
 
 router = APIRouter(prefix="")
@@ -35,7 +37,12 @@ class Rule(BaseModel):
     changesOnly: bool = False
     channel: Literal["internal", "email", "push"] = "internal"
     destination: str | None = Field(default=None, max_length=64)
+    project: str | None = Field(default=None, min_length=1, max_length=64, strict=True)
     local: bool = False
+
+
+class ClockChoice(HTTPException):
+    """The wall time requires an explicit daylight-saving policy."""
 
 
 def localized(value, zone, fold, gap):
@@ -48,14 +55,18 @@ def localized(value, zone, fold, gap):
         ):
             fits.append(option)
     if not fits:
-        check(
-            gap != "ask", "Zeit existiert nicht · für Sommerzeit Überspringen oder Verschieben wählen", 422
-        )
+        if gap == "ask":
+            raise ClockChoice(
+                422,
+                f"{value:%Y-%m-%d %H:%M} · Zeit existiert nicht · für Sommerzeit Überspringen oder Verschieben wählen",
+            )
         if gap == "skip":
             return None
         return datetime.fromtimestamp(value.replace(tzinfo=zone, fold=0).timestamp(), zone)
-    if len(fits) > 1:
-        check(fold != "ask", "Zeit ist doppeldeutig · erste oder zweite Uhrzeit wählen", 422)
+    if len(fits) > 1 and fold == "ask":
+        raise ClockChoice(
+            422, f"{value:%Y-%m-%d %H:%M} · Zeit ist doppeldeutig · erste oder zweite Uhrzeit wählen"
+        )
     return fits[-1] if fold == "second" else fits[0]
 
 
@@ -72,7 +83,7 @@ def interval_dates(start, step, end, exceptions):
         dt += step
 
 
-def next_dates(rule, after, count=5):
+def next_dates(rule, after, count=5, *, decisions=None):
     try:
         zone = ZoneInfo(rule.zone)
         start = datetime.fromisoformat(rule.start)
@@ -142,28 +153,71 @@ def next_dates(rule, after, count=5):
                 wkst=rrule.MO,
                 until=end or datetime(2200, 12, 31, 23, 59, 59),
             )
-    result = []
+    result = set()
+    # A shifted wall time can jump over a normal slot later that morning.
+    # Resolve all candidates up to that local time before sorting and deduplicating.
+    shifted_until = None
     for dt in it:
+        if len(result) >= count and (not shifted_until or dt > shifted_until):
+            break
         if dt.date().isoformat() in exceptions or all(
             dt.replace(tzinfo=zone, fold=fold).timestamp() * 1000 <= after for fold in (0, 1)
         ):
             continue
         aware = localized(dt, zone, rule.fold, rule.gap)
         if aware is not None:
-            # A gap can move the actual execution beyond the end or even
-            # into an excluded day when a zone skips an entire local date.
+            # A gap may cross the end or move into an excluded day. In both
+            # cases the preview must also label the occurrence as skipped.
             if (end and aware.replace(tzinfo=None) > end) or aware.date().isoformat() in exceptions:
+                aware = None
+            elif int(aware.timestamp() * 1000) <= after:
                 continue
+        if (
+            decisions is not None
+            and len(decisions) < 6
+            and dt.replace(tzinfo=zone, fold=0).utcoffset() != dt.replace(tzinfo=zone, fold=1).utcoffset()
+        ):
+            shifted = aware is not None and aware.replace(tzinfo=None) != dt
+            decisions.append(
+                {
+                    "wall": dt.isoformat(timespec="minutes"),
+                    "policy": "skip" if aware is None else "next" if shifted else rule.fold,
+                    "at": int(aware.timestamp() * 1000) if aware else None,
+                }
+            )
+        if aware is not None:
             value = int(aware.timestamp() * 1000)
-            if value > after and (not result or result[-1] < value):
-                result.append(value)
-                if len(result) == count:
-                    break
-    return result
+            result.add(value)
+            wall = aware.replace(tzinfo=None)
+            if wall > dt:
+                shifted_until = max(shifted_until or wall, wall)
+    return sorted(result)[:count]
+
+
+def check_upcoming_clock(rule, stamp):
+    """Check a year of clock transitions, not a year of every minute."""
+    if rule.repeat in ("once", "event") or (rule.gap != "ask" and rule.fold != "ask"):
+        return
+    zone = ZoneInfo(rule.zone)
+    start = datetime.fromisoformat(rule.start)
+    local = max(datetime.fromtimestamp(stamp / 1000, zone).replace(tzinfo=None), start)
+    end = datetime.fromisoformat(rule.until) if rule.until else datetime(2200, 12, 31, 23, 59, 59)
+    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    for _ in range(370):
+        if day > end:
+            break
+        tomorrow = day + timedelta(days=1)
+        if day.replace(tzinfo=zone).utcoffset() != tomorrow.replace(tzinfo=zone).utcoffset():
+            boundary = min(end, tomorrow - timedelta(microseconds=1))
+            window = rule.model_copy(update={"until": boundary.isoformat()})
+            before = max(stamp, int(day.replace(tzinfo=zone).timestamp() * 1000) - 1)
+            next_dates(window, before, 1501)
+        day = tomorrow
 
 
 class Task(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    owner: str | None = Field(default=None, max_length=64)
     id: str | None = Field(default=None, max_length=64)
     title: str = Field(max_length=350, min_length=1)
     schedule: Rule
@@ -188,12 +242,16 @@ def source_info(c, p, source):
 
 
 def target(c, p, rule, source, preview=False):
+    project = task_project(c, p, rule.project, source["id"] if source else None)
     if rule.channel == "internal":
         check(not rule.destination, "Zustellziel prüfen", 422)
         return {"channel": "Chatbob", "target": p.account["name"], "cost": 0}
     from .task_delivery import describe_target
 
-    check(not rule.local and not (source and source["local"]), "Nur lokal · externe Zustellung gesperrt")
+    check(
+        not rule.local and not (source and source["local"]) and not (project and project["local"]),
+        "Nur lokal · externe Zustellung gesperrt",
+    )
     return describe_target(c, p, rule.channel, rule.destination, preview)
 
 
@@ -202,20 +260,29 @@ def task_plan(c, p, task):
     valid(task.title, 350)
     f = source_info(c, p, task.source)
     cfg = task.schedule
+    project = task_project(c, p, cfg.project, task.source)
     if task.id:
-        old = c.one("SELECT schedule FROM tasks WHERE id=? AND rev=? AND owner=?", task.id, task.rev, p.id)
+        old = c.one(
+            "SELECT schedule,source FROM tasks WHERE id=? AND rev=? AND owner=?", task.id, task.rev, p.id
+        )
         check(old, "Aufgabe zwischenzeitlich geändert", 409)
+        check(
+            decode(old["schedule"]).get("project") == cfg.project,
+            "Die Projektzuordnung ist fest. Eine neue Aufgabe anlegen.",
+            409,
+        )
+        task_project(c, p, cfg.project, old["source"])
         cfg.local = bool(cfg.local or decode(old["schedule"]).get("local"))
     else:
         check(task.rev is None, "Aufgabenkennung fehlt", 422)
     if task.origin:
         chat = require(c, p, task.origin, "chat")
         check(
-            chat["owner"] == p.id and not chat["expires"] and not chat["project"],
+            chat["owner"] == p.id and not chat["expires"] and not chat["project"] and not cfg.project,
             "Nur aus einem privaten, dauerhaften Gespräch",
         )
         cfg.local = cfg.local or policy_local(c, chat)
-    cfg.local = bool(cfg.local or f and f["local"])
+    cfg.local = bool(cfg.local or f and f["local"] or project and project["local"])
     event = cfg.repeat == "event"
     check(not (event or cfg.changesOnly) or f, "Für eine Änderungsprüfung eine Datei wählen", 422)
     check(
@@ -223,19 +290,25 @@ def task_plan(c, p, task):
         "Änderungsprüfung benötigt Wiederholung oder Dateiereignis",
         422,
     )
-    dates = next_dates(cfg, now() - 1000)
+    decisions = []
+    stamp = now() - 1000
+    dates = next_dates(cfg, stamp, decisions=decisions)
+    check_upcoming_clock(cfg, stamp)
     check(dates or event, "Keine zukünftige Ausführung · Uhrzeit prüfen", 422)
     dest = target(c, p, cfg, f, True)
     result = {
         "next": dates,
+        "clock": decisions,
         "event": event,
         "owner": p.account["name"],
         "source": f,
         "local": cfg.local,
-        "schedule": cfg.model_dump(),
+        "schedule": cfg.model_dump(exclude={"project"} if not cfg.project else set()),
         "title": task.title,
         **dest,
     }
+    if project:
+        result["project"] = project
     signature = digest(encode([p.id, p.session, task.model_dump(exclude={"preview"}), result]))
     return result, signature
 
@@ -257,7 +330,7 @@ def save_version(c, oid, action):
 @router.post("/tasks/preview")
 def preview(task: Task, p: User):
     with db() as c:
-        data, signature = task_plan(c, current(c, p.session), task)
+        data, signature = task_plan(c, actor(c, p, task.owner), task)
     return {**data, "preview": cipher().encrypt(signature.encode()).decode()}
 
 
@@ -268,7 +341,7 @@ def event_marker(source):
 @router.put("/tasks/{oid}")
 def save(oid: str, task: Task, p: User):
     with db(True) as c:
-        p = current(c, p.session)
+        p = actor(c, p, task.owner)
         check((task.id or "new") == oid, "Andere Aufgabe gewählt · neue Vorschau erforderlich", 428)
         data, signature = task_plan(c, p, task)
         try:
@@ -279,7 +352,7 @@ def save(oid: str, task: Task, p: User):
             )
         except InvalidToken:
             raise HTTPException(428, "Vorschau abgelaufen") from None
-        schedule = encode(task.schedule.model_dump())
+        schedule = encode(data["schedule"])
         next_at = data["next"][0] if data["next"] else None
         detail = event_marker(data["source"]) if data["event"] else None
         if oid == "new":
@@ -327,16 +400,37 @@ def save(oid: str, task: Task, p: User):
         }
 
 
-def visible_source(c, p, source):
+def task_visible(c, p, row):
+    """Rows are owner-filtered by the caller. Old private schedules remain private."""
+    if row.get("owner", p.id) != p.id:
+        return False
     try:
+        task_project(c, p, decode(row["schedule"]).get("project"), row["source"])
+        return True
+    except HTTPException:
+        return False
+
+
+def visible_source(c, p, source, project=None):
+    try:
+        task_project(c, p, project, source)
         f = source_info(c, p, source)
         return {k: f[k] for k in ("id", "name", "rev")} if f else None
     except HTTPException:
         return None
 
 
-def run_info(c, row):
+def run_info(c, p, row, project=None):
     detail = decode(row["detail"])
+    if detail.get("sourceRev"):
+        note = c.one(
+            "SELECT source FROM notifications WHERE id=? AND owner=? AND task=?",
+            detail.get("notification"),
+            p.id,
+            row["task"],
+        )
+        if not note or not visible_source(c, p, note["source"], project):
+            detail.pop("sourceRev", None)
     delivery = c.one(
         "SELECT state,reason,updated FROM task_outbox WHERE task=? AND due=?", row["task"], row["due"]
     )
@@ -345,12 +439,54 @@ def run_info(c, row):
     return {**row, "detail": detail, "delivery": delivery}
 
 
-@router.get("/tasks")
-def tasks(p: User):
-    p.need("tasks")
+@router.get("/tasks/{oid}/runs/{due}")
+def historical_run(oid: str, due: int, p: User, owner: str | None = None):
     with db() as c:
+        p = actor(c, p, owner)
+        check(-(2**53) <= due <= 2**53, "Termin prüfen", 422)
+        row = c.one(
+            """SELECT r.*,t.schedule,t.source FROM runs r JOIN tasks t ON t.id=r.task
+                     WHERE t.owner=? AND r.task=? AND r.due=?""",
+            p.id,
+            oid,
+            due,
+        )
+        check(row and task_visible(c, p, row), "Lauf nicht verfügbar", 404)
+        project = decode(row.pop("schedule")).get("project")
+        row.pop("source")
+        return run_info(c, p, row, project)
+
+
+@router.get("/tasks/{oid}/file")
+def task_file(oid: str, rev: int, p: User, owner: str | None = None):
+    with db() as c:
+        p = actor(c, p, owner)
+        row = c.one("SELECT schedule,source FROM tasks WHERE owner=? AND id=? AND rev=?", p.id, oid, rev)
+        check(row and row["source"] and task_visible(c, p, row), "Bezugsdatei nicht verfügbar", 404)
+        file = visible_source(c, p, row["source"])
+        check(file, "Bezugsdatei nicht verfügbar", 404)
+        return file
+
+
+@router.get("/tasks")
+def tasks(p: User, owner: str | None = None, project: str | None = None):
+    with db() as c:
+        p = actor(c, p, owner)
+        task_project(c, p, project)
         out = []
-        for r in c.all("SELECT * FROM tasks WHERE owner=? ORDER BY next IS NULL,next ASC", p.id):
+        for r in c.all(
+            """SELECT * FROM tasks WHERE owner=?
+                         AND (? IS NULL OR json_extract(schedule,'$.project')=?)
+                         ORDER BY next IS NULL,next ASC""",
+            p.id,
+            project,
+            project,
+        ):
+            cfg = decode(r["schedule"])
+            try:
+                scope = task_project(c, p, cfg.get("project"), r["source"])
+            except HTTPException:
+                continue
             info = visible_source(c, p, r["source"])
             rows = c.all("SELECT * FROM runs WHERE task=? ORDER BY executed DESC LIMIT 50", r["id"])
             versions = c.all("SELECT * FROM task_versions WHERE task=? ORDER BY rev DESC LIMIT 25", r["id"])
@@ -361,8 +497,9 @@ def tasks(p: User):
                     "file": info,
                     "source": info["id"] if info else None,
                     "unavailable": bool(r["source"] and not info),
-                    "schedule": decode(r["schedule"]),
-                    "runs": [run_info(c, x) for x in rows],
+                    "schedule": cfg,
+                    **({"project": scope} if scope else {}),
+                    "runs": [run_info(c, p, x, cfg.get("project")) for x in rows],
                     "versions": [
                         {
                             "action": v["action"],
@@ -404,8 +541,17 @@ def execute(c, r, due, stamp, manual=False):
     try:
         user = principal(c, r["owner"])
         user.need("tasks")
-        f = source_info(c, user, r["source"])
-        target(c, user, cfg, f)
+        task_project(c, user, cfg.project, r["source"])
+        if not manual and (
+            (cfg.missed == "skip" and stamp - due > 60_000)
+            or not within_window(cfg.model_dump(), due, stamp)
+        ):
+            # A skipped run must not consume a change-only baseline.
+            state = "skipped"
+            f = None
+        else:
+            f = source_info(c, user, r["source"])
+            target(c, user, cfg, f)
         if f:
             evidence["sourceRev"] = f["rev"]
             if event:
@@ -417,15 +563,22 @@ def execute(c, r, due, stamp, manual=False):
                 if cfg.changesOnly and (not r["detail"] or detail == r["detail"]):
                     state = "baseline" if not r["detail"] else "unchanged"
         if not manual and not event:
-            upcoming = next_dates(cfg, max(due, stamp), 1)
-            next_time = upcoming[0] if upcoming else None
-        if not manual and cfg.missed == "skip" and stamp - due > 60000:
-            state = "skipped"
+            try:
+                upcoming = next_dates(cfg, max(due, stamp), 1)
+                next_time = upcoming[0] if upcoming else None
+            except ClockChoice as exc:
+                # The current, already confirmed occurrence remains valid.
+                evidence["timeChoice"] = exc.detail
+        if event and state == "skipped":
+            # The version is the replay key even when dispatch was skipped.
+            detail = event_marker(source_info(c, user, r["source"]))
     except HTTPException:
         state = "failed"
         evidence["reason"] = "Berechtigung, Bezugsdatei, Ziel, Kontingent oder Zeitplan prüfen."
         detail = None
-    if state in ("done", "failed"):
+    if (state in ("done", "failed") or "timeChoice" in evidence) and not (
+        cfg.project and state == "failed"
+    ):
         evidence["notification"] = ident()
     if not c.run(
         "INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?)",
@@ -437,9 +590,17 @@ def execute(c, r, due, stamp, manual=False):
         encode(evidence),
     ):
         return
-    if state in ("done", "failed"):
+    if "notification" in evidence:
         nid = evidence["notification"]
-        message = r["title"] if state == "done" else "Aufgabe gestoppt · " + evidence["reason"]
+        message = (
+            r["title"]
+            if state == "done"
+            else "Aufgabe gestoppt · " + evidence["reason"]
+            if state == "failed"
+            else ""
+        )
+        if "timeChoice" in evidence:
+            message += (" · " if message else "") + "Pausiert · " + evidence["timeChoice"]
         c.run(
             "INSERT INTO notifications VALUES(?,?,?,?,?,NULL,?)",
             nid,
@@ -463,7 +624,15 @@ def execute(c, r, due, stamp, manual=False):
                 stamp,
             )
     if not manual or state == "failed":
-        status = "failed" if state == "failed" else "active" if next_time or event else "done"
+        status = (
+            "failed"
+            if state == "failed"
+            else "paused"
+            if "timeChoice" in evidence
+            else "active"
+            if next_time or event
+            else "done"
+        )
         c.run(
             "UPDATE tasks SET state=?,next=?,last=?,detail=? WHERE id=? AND rev=?",
             status,
@@ -521,14 +690,20 @@ def tick(stamp=None):
 
 
 @router.post("/tasks/{oid}/{action}")
-def task_action(oid: str, action: Literal["now", "snooze", "pause", "resume", "done"], body: dict, p: User):
+def task_action(
+    oid: str,
+    action: Literal["now", "snooze", "pause", "resume", "done"],
+    body: dict,
+    p: User,
+    owner: str | None = None,
+):
     with db(True) as c:
-        p = current(c, p.session)
-        p.need("tasks")
+        p = actor(c, p, owner)
         row = c.one("SELECT * FROM tasks WHERE id=? AND owner=?", oid, p.id)
         check(row and row["rev"] == body.get("rev"), "Aufgabe nicht verfügbar oder geändert", 409)
         stamp = now()
         rule = Rule(**decode(row["schedule"]))
+        task_project(c, p, rule.project, row["source"])
         if action == "now":
             check(
                 rule.channel == "internal" or body.get("confirm") is True,
@@ -551,6 +726,7 @@ def task_action(oid: str, action: Literal["now", "snooze", "pause", "resume", "d
                 target(c, p, rule, f, True)
                 if action == "resume":
                     dates = next_dates(rule, stamp, 1)
+                    check_upcoming_clock(rule, stamp)
                     check(dates or rule.repeat == "event", "Neuen Termin festlegen", 422)
                     next_at = dates[0] if dates else None
                     if rule.repeat == "event":
@@ -560,6 +736,17 @@ def task_action(oid: str, action: Literal["now", "snooze", "pause", "resume", "d
                     minutes = body.get("minutes", 10)
                     check(type(minutes) is int and 1 <= minutes <= 525600, "Minuten prüfen", 422)
                     next_at = stamp + minutes * 60000
+                    wall = datetime.fromtimestamp(next_at / 1000, ZoneInfo(rule.zone)).replace(tzinfo=None)
+                    check(
+                        wall.date().isoformat() not in rule.exceptDates,
+                        "Der Zieltag ist als Ausnahme gesperrt",
+                        422,
+                    )
+                    check(
+                        not rule.until or wall <= datetime.fromisoformat(rule.until),
+                        "Dieser Termin liegt nach dem Ende",
+                        422,
+                    )
                 c.run("UPDATE tasks SET state='active',rev=rev+1,next=? WHERE id=?", next_at, oid)
             save_version(c, oid, action)
         c.audit(p.id, "task." + action, oid)
@@ -567,9 +754,9 @@ def task_action(oid: str, action: Literal["now", "snooze", "pause", "resume", "d
 
 
 @router.delete("/tasks/{oid}")
-def remove_task(oid: str, p: User, rev: int | None = None):
-    p.need("tasks")
+def remove_task(oid: str, p: User, rev: int | None = None, owner: str | None = None):
     with db(True) as c:
+        p = actor(c, p, owner)
         check(
             c.run("DELETE FROM tasks WHERE id=? AND owner=? AND (? IS NULL OR rev=?)", oid, p.id, rev, rev),
             "Aufgabe fehlt oder wurde geändert",
@@ -579,42 +766,120 @@ def remove_task(oid: str, p: User, rev: int | None = None):
     return {"ok": True}
 
 
-@router.get("/notifications")
-def notifications(p: User):
-    if "tasks" not in p.rights:
-        return []
-    with db() as c:
-        items = c.all("SELECT * FROM notifications WHERE owner=? ORDER BY created DESC LIMIT 100", p.id)
-        for item in items:
-            run = c.one(
-                """SELECT due,detail FROM runs WHERE task=? AND executed=?
-                         AND json_extract(detail,'$.notification')=?""",
-                item["task"],
-                item["created"],
-                item["id"],
-            )
+def notification_item(c, p, item):
+    run = c.one(
+        """SELECT due,detail FROM runs WHERE task=? AND executed=?
+      AND json_extract(detail,'$.notification')=?""",
+        item["task"],
+        item["created"],
+        item["id"],
+    )
+    if run:
+        item["due"] = run["due"]
+    if item["source"]:
+        info = visible_source(c, p, item["source"])
+        if info:
+            item["file"] = info
             if run:
-                item["due"] = run["due"]
-            if item["source"]:
-                info = visible_source(c, p, item["source"])
-                if info:
-                    item["file"] = info
-                    if run:
-                        item["sourceRev"] = decode(run["detail"]).get("sourceRev")
-                else:
-                    item.update(text="Datei nicht mehr verfügbar", source=None)
-        return items
+                item["sourceRev"] = decode(run["detail"]).get("sourceRev")
+        else:
+            item.update(text="Datei nicht mehr verfügbar", source=None)
+    return item
+
+
+def visible_notifications(c, p, *, before=None, unread=False, nid=None, ids_only=False):
+    """Recheck the original source at read time, including after a task edit."""
+    args = [p.id]
+    where = "n.owner=?"
+    if unread:
+        where += " AND n.read IS NULL"
+    if nid:
+        where += " AND n.id=?"
+        args.append(nid)
+    if before:
+        anchor = c.one("SELECT created FROM notifications WHERE id=? AND owner=?", before, p.id)
+        check(anchor, "Hinweis nicht mehr verfügbar. Liste neu öffnen.", 409)
+        where += " AND (n.created,n.id)<(?,?)"
+        args.extend([anchor["created"], before])
+    fields = "n.id,n.task,n.source" if ids_only else "n.*"
+    sql = f"""SELECT {fields}, t.id AS currentTask, json_extract(t.schedule,'$.project') AS scope
+              FROM notifications n LEFT JOIN tasks t ON n.task=t.id AND n.owner=t.owner WHERE {where}"""
+    if not ids_only:
+        sql += " ORDER BY n.created DESC,n.id DESC"
+    observed = {}
+    for row in c.execute(sql, args):
+        if not row.pop("currentTask") and row["task"]:
+            continue
+        project = row.pop("scope")
+        if project is not None:
+            key = (project, row["source"])
+            if key not in observed:
+                try:
+                    observed[key] = task_project(c, p, project, row["source"])
+                except HTTPException:
+                    observed[key] = None
+            if not observed[key]:
+                continue
+            row["project"] = observed[key]
+        yield row
+
+
+def notification_page(c, p, *, before=None, unread=False, limit=100):
+    rows = list(islice(visible_notifications(c, p, before=before, unread=unread), limit + 1))
+    return {
+        "items": [notification_item(c, p, item) for item in rows[:limit]],
+        "older": rows[limit - 1]["id"] if len(rows) > limit else None,
+    }
+
+
+@router.get("/notifications")
+def notifications(p: User, owner: str | None = None):
+    with db() as c:
+        p = actor(c, p, owner, tasks=False)
+        return notification_page(c, p)["items"] if "tasks" in p.rights else []
+
+
+@router.get("/notifications/count")
+def unread_count(p: User, owner: str | None = None):
+    with db() as c:
+        p = actor(c, p, owner, tasks=False)
+        n = (
+            sum(1 for _ in visible_notifications(c, p, unread=True, ids_only=True))
+            if "tasks" in p.rights
+            else 0
+        )
+        return {"unread": n}
+
+
+@router.get("/notifications/feed")
+def notification_feed(p: User, owner: str | None = None, before: str | None = None, unread: bool = False):
+    with db() as c:
+        p = actor(c, p, owner)
+        return notification_page(c, p, before=before, unread=unread, limit=25)
 
 
 @router.post("/notifications/read")
-def mark(body: dict, p: User):
-    p.need("tasks")
+def mark(body: dict, p: User, owner: str | None = None):
     with db(True) as c:
-        c.run(
-            "UPDATE notifications SET read=? WHERE owner=? AND (id=? OR ?='all')",
-            now(),
-            p.id,
-            body["id"],
-            body["id"],
+        p = actor(c, p, owner)
+        nid = valid(body.get("id"), 64)
+        read = body.get("read", True)
+        check(type(read) is bool and (read or nid != "all"), "Lesestatus prüfen", 422)
+        if nid == "all":
+            ids = [r["id"] for r in visible_notifications(c, p, unread=True, ids_only=True)]
+            c.run(
+                "UPDATE notifications SET read=? WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+                now(),
+                p.id,
+                encode(ids),
+            )
+            return {"ok": True}
+        item = next(visible_notifications(c, p, nid=nid), None)
+        check(item, "Hinweis nicht verfügbar", 404)
+        item["read"] = now() if read else None
+        check(
+            c.run("UPDATE notifications SET read=? WHERE owner=? AND id=?", item["read"], p.id, nid),
+            "Hinweis nicht verfügbar",
+            404,
         )
-    return {"ok": True}
+        return {"ok": True, "item": notification_item(c, p, item)}

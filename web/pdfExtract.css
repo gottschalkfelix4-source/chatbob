@@ -1,0 +1,152 @@
+.extractBox,
+.extractBox fieldset,
+.extractResult,
+.extractResult section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.extractBox fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.extractBox legend {
+  padding: 0 0 8px;
+}
+.extractBox label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.extractBox small,
+.extractBox .caption {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.extractSource,
+.extractModes,
+.extractShortcuts,
+.extractActions,
+.extractBox .extractArea {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.extractShortcuts,
+.extractActions {
+  flex-wrap: wrap;
+}
+.extractModes {
+  border-bottom: 1px solid var(--line);
+  gap: 0;
+}
+.extractModes button {
+  flex: 1;
+  border-radius: 0;
+  font-weight: 600;
+  background: transparent;
+}
+.extractModes button[aria-pressed="true"] {
+  color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.extractShortcuts button {
+  min-height: 32px;
+  font-size: 13px;
+  padding: 4px 8px;
+}
+.extractBox .extractArea input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.extractActions {
+  justify-content: flex-end;
+  position: sticky;
+  bottom: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+.extractResult {
+  font-size: 14px;
+  max-height: min(37vh, 430px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.extractResult pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.55;
+  margin: 0;
+}
+.extractResult[data-mode="pages"] {
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  align-items: start;
+}
+.extractResult img {
+  background: white;
+  width: 100%;
+  max-width: 256px;
+  height: auto;
+  border: 1px solid var(--line);
+}
+.extractTable {
+  overflow: auto;
+}
+.extractTable table {
+  min-width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.extractTable th,
+.extractTable td {
+  white-space: pre-wrap;
+  min-width: 80px;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.extractTable th {
+  background: var(--soft);
+}
+.pdfPage[data-area="true"] {
+  touch-action: none;
+}
+.recognition .pdfNotes {
+  font-size: 13px;
+  margin: 0;
+  padding: 8px 12px;
+  list-style-position: inside;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pdfSearchState {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.recognition mark {
+  background: #ffe485;
+  color: #292212;
+}
+.pdfReader .pdfPage[data-area="false"] {
+  cursor: auto;
+  touch-action: pan-x pan-y;
+}
+@media (max-width: 500px) {
+  .extractActions button {
+    font-size: 13px;
+    padding: 6px 9px;
+  }
+  .extractActions {
+    gap: 4px;
+  }
+}

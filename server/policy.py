@@ -46,12 +46,30 @@ class Principal:
         return otherwise
 
     def summary(self):
+        # The same priority order as default(). Expose the source of each
+        # effective setting, never other groups' overridden model choices.
+        origins = {
+            key: group["id"]
+            for group in reversed(self.groups)
+            for key in ("model", "params")
+            if key in group["defaults"]
+        }
+        sources = {}
+        for key, group_id in origins.items():
+            sources.setdefault(group_id, []).append(key)
         return {
             **{k: self.account[k] for k in ("id", "email", "name", "role", "state")},
             "prefs": self.prefs,
             "mfa": bool(self.account["totp"]),
             "rights": sorted(self.rights),
-            "groups": [{"id": g["id"], "name": g["name"]} for g in self.groups],
+            "groups": [
+                {
+                    "id": g["id"],
+                    "name": g["name"],
+                    **({"provides": sources[g["id"]]} if g["id"] in sources else {}),
+                }
+                for g in self.groups
+            ],
             "defaults": {k: v for g in reversed(self.groups) for k, v in g["defaults"].items()},
         }
 
@@ -286,6 +304,10 @@ def dependencies(c, p, refs, force_local=False):
     """Check links every time. Do not trust a cached list of groups."""
     local = force_local
     for ref in refs:
+        if ref.get("connectorResult"):
+            from .tools import verify_connector
+
+            verify_connector(c, p, ref)
         if ref.get("feature"):
             p.need(ref["feature"])
         if ref.get("memory") or ref.get("memorySource"):
@@ -307,8 +329,20 @@ def dependencies(c, p, refs, force_local=False):
             obj = require(c, p, ref["id"], ref.get("kind"), ref.get("action", "view"))
             if "editBase" in ref:
                 check(obj["rev"] == ref["editBase"], "Die Basisversion hat sich geändert", 409)
+            if "policyRev" in ref:
+                check(obj["rev"] == ref["policyRev"], "Projekteinstellungen geändert", 409)
+            if "inProject" in ref:
+                check(obj["project"] == ref["inProject"], "Quelle gehört nicht mehr zum Projekt", 409)
+            if obj["kind"] == "assistant" and "sharedIn" in ref:
+                from .project_knowledge import common_assistant
+
+                common_assistant(c, p, ref["sharedIn"], obj)
             if ref.get("rev") and obj["kind"] in ("connection", "model", "tool", "assistant", "collection"):
                 check(obj["rev"] == ref["rev"], "Konfiguration geändert", 409)
+            if obj["kind"] == "assistant" and "assistantAccess" in ref:
+                from .assistants import verify_access
+
+                verify_access(c, p, obj, ref)
             if obj["kind"] in ("project", "file", "chat", "collection", "assistant"):
                 local = local or policy_local(c, obj)
     check(

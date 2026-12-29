@@ -49,3 +49,24 @@
   max-width: 100%;
   height: auto;
 }
+.knowledgeSearch,
+.knowledgeFilter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.knowledgeFilter {
+  margin-top: 12px;
+}
+.knowledgeSearch > *,
+.knowledgeFilter > * {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 580px) {
+  .knowledgeSearch,
+  .knowledgeFilter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

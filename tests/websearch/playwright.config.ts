@@ -1,7 +1,10 @@
 import { defineConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const baseURL = "http://127.0.0.1:18449";
+const port = Number(process.env.PLAYWRIGHT_WEBSEARCH_PORT || "18449");
+if (!Number.isInteger(port) || port < 1024 || port > 65535)
+  throw new Error("Invalid local test port");
+const baseURL = "http://127.0.0.1:" + port;
 export default defineConfig({
   testDir: ".",
   outputDir: root + "/.local/websearch/test-results",

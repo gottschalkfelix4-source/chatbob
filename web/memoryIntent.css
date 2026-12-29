@@ -57,3 +57,12 @@
     min-height: 44px;
   }
 }
+.memoryPreview > .stack {
+  margin-block: 0.75rem;
+}
+.memoryResult {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--line);
+}

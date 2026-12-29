@@ -1,0 +1,78 @@
+.prose .code {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 14px;
+}
+.prose .code > .spread {
+  gap: 4px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--line);
+}
+.prose .code > .spread > span {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: inherit;
+  font-weight: 550;
+  color: var(--icon);
+}
+.prose .code > .spread .row {
+  flex: none;
+}
+.prose .code .icon[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.prose .code pre {
+  overscroll-behavior-inline: contain;
+}
+.prose .code pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: 0 0 11px 11px;
+}
+.prose .code[data-wrap="true"] pre,
+.prose .code[data-wrap="true"] pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.prose .formulaPreview {
+  padding: 0 14px;
+  background: var(--bg);
+}
+.prose .formulaPreview .katex-display {
+  margin: 0;
+  padding: 1.05em 0;
+  text-align: left;
+}
+.prose .formulaPreview .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+.prose .code .formulaSource {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.prose .code .formulaSource summary {
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--icon);
+  line-height: 1.6;
+}
+.prose .code .formulaSource summary:focus-visible {
+  outline-offset: -3px;
+}
+@media (max-width: 550px) {
+  .prose .code > .spread {
+    padding: 2px 3px 2px 10px;
+  }
+  .prose .code .icon {
+    width: 40px;
+    height: 40px;
+  }
+  .prose .code pre {
+    padding: 12px;
+  }
+}

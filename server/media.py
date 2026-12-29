@@ -23,10 +23,10 @@ from .db import check, cipher, db, decode, digest, encode, ident, now, valid
 from .documents import read, store
 from .fileguard import IMAGES, LIMIT, MIME
 from .formats import render
-from .network import bounded, request, route
+from .network import bounded, contains_secret, request, route
 from .policy import current, info, listing, make, policy_local, require
 from .providers import external, service_for
-from .quotas import record, reserve
+from .quotas import file_budget, record, reserve
 
 router = APIRouter(prefix="/api/media")
 workers: dict[str, asyncio.Task] = {}
@@ -145,6 +145,7 @@ def target(c, user, body):
         "external": external(co),
         "local": local,
         "project": project["name"] if project else None,
+        "projectRev": project["rev"] if project else None,
         "references": refs,
         "masks": len(body.masks),
         "price": price,
@@ -158,41 +159,79 @@ def target(c, user, body):
     return plan, co, key
 
 
-def prepare(c, user, body):
-    body.validate_options()
-    plan, co, _ = target(c, user, body)
+def budget(c, user, body, plan, co):
+    # Even the smallest valid result requires available file and storage capacity.
+    # The complete size is charged only when the validated file is actually saved.
+    file_budget(c, user, 1)
     values = {"cost": plan["cost"]}
     if body.kind == "image":
         values["images"] = 1
     elif body.kind == "audio":
         values["minutes"] = body.seconds / 60
-    reservation, warnings = reserve(c, user, values, conn=co)
-    signature = digest(encode(["media", user.session, body.fingerprint(), plan]))
+    return reserve(c, user, values, conn=co)
+
+
+def prepare(c, user, body):
+    body.validate_options()
+    plan, co, _ = target(c, user, body)
+    reservation, warnings = budget(c, user, body, plan, co)
+    signature = digest(encode(["media", user.session, body.fingerprint(), plan, warnings]))
     return plan, reservation, warnings, signature
 
 
 @router.post("/plan")
 def preview(body: Generation, p: User):
     with db() as c:
-        plan, _, warnings, signature = prepare(c, p, body)
+        plan, _, warnings, signature = prepare(c, current(c, p.session), body)
         return {**plan, "warnings": warnings, "approval": cipher().encrypt(signature.encode()).decode()}
 
 
-def public_job(row):
+def visible_file(c, user, oid):
+    if not oid:
+        return None
+    try:
+        item = require(c, user, oid, "file")
+    except HTTPException as error:
+        if error.status_code not in (403, 404):
+            raise
+        return None
+    return None if item["expires"] or item["meta"].get("archive") else item
+
+
+def public_job(c, user, row):
     params = decode(row["params"])
     params.pop("fingerprint", None)
-    return {k: row[k] for k in ("id", "kind", "state", "created", "updated", "result", "error")} | params
+    refs = params.get("references", [])
+    params["references"] = [ref for ref in refs if visible_file(c, user, ref["id"])]
+    result = row["result"]
+    if result and not visible_file(c, user, result):
+        result = None
+    recorded = c.one("SELECT 1 FROM usage WHERE id=?", row["id"])
+    accounting = "reserved" if row["state"] in ACTIVE else "estimated" if recorded else "released"
+    if params.get("cancellation") == "unconfirmed" and (task := workers.get(row["id"])) and not task.done():
+        params["cancellation"] = "pending"
+    return {
+        **{k: row[k] for k in ("id", "kind", "state", "created", "updated", "error")},
+        **params,
+        "result": result,
+        "accounting": accounting,
+    }
 
 
 @router.get("/jobs")
 def jobs(p: User):
-    p.need("media")
     with db() as c:
+        p = current(c, p.session)
+        p.need("media")
         return [
-            public_job(row)
+            public_job(c, p, row)
             for row in c.all(
-                """SELECT * FROM media_jobs WHERE owner=?
-               ORDER BY state IN ('queued','running') DESC, updated DESC LIMIT 50""",
+                """SELECT * FROM media_jobs WHERE owner=? AND (
+                    state IN ('queued','running') OR id IN (
+                        SELECT id FROM media_jobs WHERE owner=? AND state NOT IN ('queued','running')
+                        ORDER BY updated DESC,rowid DESC LIMIT 50))
+               ORDER BY state IN ('queued','running') DESC, updated DESC,rowid DESC""",
+                p.id,
                 p.id,
             )
         ]
@@ -208,17 +247,25 @@ def owned(c, user, jid):
 @router.get("/jobs/{jid}")
 def job(jid: str, p: User):
     with db() as c:
-        return public_job(owned(c, p, jid))
+        p = current(c, p.session)
+        return public_job(c, p, owned(c, p, jid))
 
 
 @router.get("/gallery")
-def gallery(p: User, offset: int = 0, limit: int = 100, kind: str = "", q: str = ""):
-    p.need("media")
-    check(kind in ("", "image", "audio", "video") and len(q) <= 180, "Medienfilter prüfen", 422)
+def gallery(p: User, offset: int = 0, limit: int = 100, kind: str = "", q: str = "", source: str = ""):
+    check(
+        kind in ("", "image", "audio", "video")
+        and source in ("", "generated", "edited", "upload")
+        and len(q) <= 180,
+        "Medienfilter prüfen",
+        422,
+    )
     start = max(0, offset)
     end = start + max(1, min(300, limit))
     search = q.strip().casefold()
     with db() as c:
+        p = current(c, p.session)
+        p.need("media")
         items = []
         count = 0
         for f in listing(c, p, "file"):
@@ -226,13 +273,87 @@ def gallery(p: User, offset: int = 0, limit: int = 100, kind: str = "", q: str =
                 continue
             if kind and f["meta"]["type"] != kind:
                 continue
-            tags = (f["name"], f["meta"].get("origin", ""), f["meta"].get("media", {}).get("provider", ""))
+            media = f["meta"].get("media", {})
+            if source == "generated" and not media.get("generated"):
+                continue
+            if source == "edited" and not media.get("edited"):
+                continue
+            if source == "upload" and (media.get("generated") or f["meta"].get("origin") != "upload"):
+                continue
+            tags = (
+                f["name"],
+                f["meta"].get("origin", ""),
+                media.get("provider", ""),
+                media.get("model", ""),
+            )
             if search and not any(search in str(part).casefold() for part in tags):
                 continue
             if start <= count < end:
                 items.append({**info(c, p, f), "local": policy_local(c, f)})
             count += 1
         return {"items": items, "count": count}
+
+
+def image_size(raw):
+    with Image.open(BytesIO(raw)) as im:
+        width, height = im.size
+        if im.getexif().get(274) in (5, 6, 7, 8):
+            width, height = height, width
+        return {"width": width, "height": height}
+
+
+@router.get("/files/{oid}")
+def details(oid: str, p: User, rev: int | None = None):
+    """Resolve the actual result and authorized input revisions, including older jobs."""
+    with db() as c:
+        p = current(c, p.session)
+        p.need("media")
+        file = visible_file(c, p, oid)
+        check(
+            file and file["meta"].get("type") in ("image", "audio", "video"), "Medium nicht verfügbar", 404
+        )
+        check(rev in (None, file["rev"]), "Dateistand geändert · Galerie aktualisieren", 409)
+        attributes = {}
+        if file["meta"]["type"] == "image":
+            _, version = read(c, p, oid, file["rev"])
+            try:
+                attributes = image_size(version["data"])
+            except (OSError, ValueError, Image.DecompressionBombError):
+                raise HTTPException(422, "Bild nicht lesbar") from None
+        row = c.one("SELECT * FROM media_jobs WHERE owner=? AND state='done' AND result=?", p.id, oid)
+        sources = []
+        job_info = None
+        if row:
+            job_info = public_job(c, p, row)
+            # Never silently replace the first (masked) reference with another image.
+            for index, ref in enumerate(decode(row["params"]).get("references", [])):
+                obj = visible_file(c, p, ref["id"])
+                if not obj or obj["project"] != file["project"] or obj["meta"]["type"] != "image":
+                    continue
+                version = c.one(
+                    "SELECT length(data) AS size FROM versions WHERE object=? AND rev=?",
+                    obj["id"],
+                    ref["rev"],
+                )
+                if version:
+                    sources.append(
+                        {
+                            "index": index,
+                            "id": obj["id"],
+                            "name": obj["name"],
+                            "rev": ref["rev"],
+                            "meta": {"type": "image", "ext": obj["meta"]["ext"], "size": version["size"]},
+                            "actions": info(c, p, obj)["actions"],
+                            "local": policy_local(c, obj),
+                            "project": obj["project"],
+                        }
+                    )
+        return {
+            "item": {**info(c, p, file), "local": policy_local(c, file)},
+            "attributes": attributes,
+            "job": job_info,
+            "sources": sources,
+        }
 
 
 def reference_payload(data, masks):
@@ -403,7 +524,7 @@ class MediaJob:
             check(row["state"] in ACTIVE, "Medienauftrag beendet", 409)
         fresh, co, key = target(c, user, self.body)
         check(fresh == self.plan, "Datenziel, Kosten oder Referenz geändert", 409)
-        return user, co["meta"], key
+        return user, co, key
 
     def guard(self):
         with db() as c:
@@ -414,7 +535,14 @@ class MediaJob:
             self.guard()
             return
         with db(True) as c:
-            self.authorize(c)
+            user, co, _ = self.authorize(c)
+            # A queued job may outlive a change of group, storage or cost limits.
+            # Replace its reservation in one write transaction, without counting it twice.
+            c.run("DELETE FROM usage WHERE id=?", self.jid)
+            counts, _ = budget(c, user, self.body, self.plan, co)
+            record(
+                c, self.jid, {"owner": user.id, "model": co["id"], "reservation": counts}, False, 0, None
+            )
             c.run("UPDATE media_jobs SET state='running',updated=? WHERE id=?", now(), self.jid)
         self.dispatched = True
 
@@ -423,15 +551,23 @@ class MediaJob:
             raw = await bounded(resp, 4 * ((LIMIT + 2) // 3) + 32768)
         self.guard()
         if not raw.lstrip().startswith(b"{"):
-            return raw
+            return self.checked_data(raw, key)
         try:
             result = json.loads(raw)
+            if key:
+                check(not contains_secret(result, key), "Anbieterantwort mit Zugangsdaten blockiert", 502)
         except (ValueError, RecursionError):
             raise HTTPException(502, "Ungültige Medienantwort") from None
         check(isinstance(result, dict), "Ungültige Medienantwort", 502)
+        if self.remote and url == self.remote and "id" in result:
+            check(
+                result["id"] == self.remote.rsplit("/", 1)[1],
+                "Status gehört zu einem anderen Medienauftrag",
+                502,
+            )
         rights = result.get("license")
         if isinstance(rights, str) and rights.strip():
-            self.rights = " ".join(rights.split())[:250]
+            self.rights = "".join(ch for ch in " ".join(rights.split()) if ch.isprintable())[:250]
         if "data" in result or "b64_json" in result:
             entries = result.get("data", [result])
             check(
@@ -446,14 +582,24 @@ class MediaJob:
                 502,
             )
             try:
-                return base64.b64decode(encoded, validate=True)
+                return self.checked_data(base64.b64decode(encoded, validate=True), key)
             except (ValueError, binascii.Error):
                 raise HTTPException(502, "Ungültige Mediendaten") from None
         return result
 
+    @staticmethod
+    def checked_data(data, key):
+        check(
+            not key or len(key) < 6 or key.encode() not in data,
+            "Anbieterantwort mit Zugangsdaten blockiert",
+            502,
+        )
+        return data
+
     async def generate(self):
         with db() as c:
-            user, cfg, key = self.authorize(c)
+            user, co, key = self.authorize(c)
+            cfg = co["meta"]
         options = await payload(user, self.body, self.plan["model"], self.guard)
         base = self.plan["target"].rstrip("/")
         result = await self.exchange(cfg, key, base, **options)
@@ -536,12 +682,19 @@ class MediaJob:
                 self.authorize(c, active=False)
 
         with db() as c:
-            _, cfg, key = self.authorize(c, active=False)
+            _, co, key = self.authorize(c, active=False)
+            cfg = co["meta"]
         # This is an explicit cancellation extension for participating services.
         # A failure here never resumes the job and never triggers a retry.
         async with asyncio.timeout(4):
             async with request(cfg, key, self.remote + "/cancel", guard=permitted) as resp:
-                await bounded(resp, 16384)
+                data = json.loads(await bounded(resp, 16384))
+                token = self.remote.rsplit("/", 1)[1]
+                return (
+                    isinstance(data, dict)
+                    and data.get("status") in ("cancelled", "canceled")
+                    and data.get("id", token) == token
+                )
 
     async def run(self):
         state, reason = "failed", "Medienauftrag fehlgeschlagen"
@@ -581,9 +734,21 @@ class MediaJob:
                 c.run("UPDATE usage SET duration=?-at WHERE id=?", now(), self.jid)
             else:
                 c.run("DELETE FROM usage WHERE id=?", self.jid)
+            if self.remote:
+                c.run(
+                    "UPDATE media_jobs SET params=json_set(params,'$.cancellation','unconfirmed') WHERE id=?",
+                    self.jid,
+                )
+            if state == "failed":
+                c.audit(None, "media.failed", self.jid)
         if self.remote:
             with suppress(Exception):
-                await self.cancel_remote()
+                if await self.cancel_remote():
+                    with db(True) as c:
+                        c.run(
+                            "UPDATE media_jobs SET params=json_set(params,'$.cancellation','confirmed') WHERE id=?",
+                            self.jid,
+                        )
 
 
 @router.post("/jobs")
@@ -598,13 +763,25 @@ async def submit(body: Generation, p: User):
                 "Kennung bereits für eine andere Anfrage verwendet",
                 409,
             )
-            return public_job(old)
+            return public_job(c, user, old)
         plan, reservation, _, signature = prepare(c, user, body)
         confirm(signature, body.approval)
         jid, started = ident(), now()
         params = {
             k: plan[k]
-            for k in ("cost", "currency", "provider", "model", "local", "size", "seconds", "format")
+            for k in (
+                "cost",
+                "currency",
+                "provider",
+                "model",
+                "local",
+                "size",
+                "seconds",
+                "format",
+                "external",
+                "price",
+                "masks",
+            )
         }
         params.update(fingerprint=body.fingerprint(), references=[r.model_dump() for r in body.references])
         c.run(
@@ -627,7 +804,7 @@ async def submit(body: Generation, p: User):
             None,
         )
         c.audit(user.id, "media.submit", jid)
-        response = public_job(owned(c, user, jid))
+        response = public_job(c, user, owned(c, user, jid))
     task = asyncio.create_task(MediaJob(jid, user.session, body, plan).run())
     workers[jid] = task
     task.add_done_callback(lambda _: workers.pop(jid, None))
@@ -637,14 +814,21 @@ async def submit(body: Generation, p: User):
 @router.post("/jobs/{jid}/stop")
 async def stop(jid: str, p: User):
     with db(True) as c:
+        p = current(c, p.session)
         row = owned(c, p, jid)
         if row["state"] not in ACTIVE:
-            return public_job(row)
+            return public_job(c, p, row)
         if row["state"] == "queued":
             c.run("DELETE FROM usage WHERE id=?", jid)
-        c.run("UPDATE media_jobs SET state='stopped',updated=? WHERE id=?", now(), jid)
+        c.run(
+            """UPDATE media_jobs SET state='stopped',updated=?,
+             params=json_set(params,'$.cancellation',?) WHERE id=?""",
+            now(),
+            "not_sent" if row["state"] == "queued" else "unconfirmed",
+            jid,
+        )
         c.audit(p.id, "media.stop", jid)
-        response = public_job(owned(c, p, jid))
+        response = public_job(c, p, owned(c, p, jid))
     task = workers.get(jid)
     if task:
         task.cancel()

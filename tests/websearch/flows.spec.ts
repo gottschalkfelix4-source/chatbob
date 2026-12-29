@@ -28,7 +28,12 @@ async function begin(page: Page, user = "Lena") {
   const blocked: string[] = [];
   await page.context().route("**/*", (route) => {
     const url = new URL(route.request().url());
-    if (url.origin === "http://127.0.0.1:18449") return route.continue();
+    if (
+      url.origin ===
+      "http://127.0.0.1:" +
+        Number(process.env.PLAYWRIGHT_WEBSEARCH_PORT || "18449")
+    )
+      return route.continue();
     blocked.push(url.hostname);
     return route.abort();
   });

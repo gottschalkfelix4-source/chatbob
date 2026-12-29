@@ -56,6 +56,8 @@ def bounds(value):
     parts = range_boundaries(value.replace("$", ""))
     if (
         not all(parts)
+        or parts[2] < parts[0]
+        or parts[3] < parts[1]
         or (parts[2] - parts[0] + 1) * (parts[3] - parts[1] + 1) > 50000
         or parts[2] > 16384
         or parts[3] > 1048576
@@ -67,7 +69,9 @@ def bounds(value):
 def split_ref(ref, default):
     if "!" in ref:
         sheet, coord = ref.rsplit("!", 1)
-        return sheet.strip("'").replace("''", "'"), coord.replace("$", "").upper()
+        if sheet.startswith("'") and sheet.endswith("'"):
+            sheet = sheet[1:-1].replace("''", "'")
+        return sheet, coord.replace("$", "").upper()
     return default, ref.replace("$", "").upper()
 
 

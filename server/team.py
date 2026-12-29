@@ -41,11 +41,22 @@ class Heartbeat(Strict):
     active: bool
 
 
+class Mention(Strict):
+    id: Reference
+    name: str = Field(min_length=1, max_length=240)
+
+
 class Post(Strict):
     request: Token
     base: Revision
     text: str = Field(min_length=1, max_length=16000)
     replyTo: Reference | None = None
+    member: Mention | None = None
+
+
+class Receipt(Strict):
+    request: Token
+    ai: bool
 
 
 class Note(Strict):
@@ -180,6 +191,7 @@ def state(cid: str, user: User):
             "project": pr["id"],
             "name": pr["name"],
             "local": policy_local(c, room),
+            "knowledge": bool(pr["meta"].get("knowledge") or pr["meta"].get("isolated")),
             "version": revision(room),
             "leaf": room["meta"].get("leaf"),
             "participants": roster(c, pr, cid),
@@ -236,6 +248,25 @@ def target(c, p, room, reply):
     return selected
 
 
+def receipt_id(cid, uid, request, ai):
+    return digest(encode(["team-ai" if ai else cid, uid, request]))
+
+
+@router.post("/team/{cid}/receipt")
+def received(cid: str, body: Receipt, user: User):
+    """Resolve a lost acknowledgement without resubmitting text or invoking a provider."""
+    with db() as c:
+        p, _, _ = access(c, user, cid)
+        match = c.one(
+            """SELECT 1 FROM team_receipts tr JOIN messages m ON m.id=tr.message
+               WHERE tr.id=? AND m.chat=? AND m.owner=? AND m.role='user'""",
+            receipt_id(cid, p.id, body.request, body.ai),
+            cid,
+            p.id,
+        )
+        return {"received": bool(match)}
+
+
 @router.post("/team/{cid}/messages")
 def contribute(cid: str, body: Post, user: User):
     from .chat import message
@@ -245,8 +276,11 @@ def contribute(cid: str, body: Post, user: User):
         check(role(c, p, pr) != "reader", "Nur Leserechte")
         text = valid(body.text, 16000)
         check(not MENTION.match(text), "Für eine KI-Erwähnung zuerst Modell und Ziel prüfen", 422)
-        receipt = digest(encode([cid, p.id, body.request]))
-        payload = digest(encode([text, body.replyTo, body.base]))
+        receipt = receipt_id(cid, p.id, body.request, False)
+        fields = [text, body.replyTo, body.base]
+        if body.member:
+            fields.append(body.member.model_dump())
+        payload = digest(encode(fields))
         existing = c.one("SELECT message,payload FROM team_receipts WHERE id=?", receipt)
         if existing:
             check(existing["payload"] == payload, "Anfrage bereits anderweitig verwendet", 409)
@@ -254,6 +288,17 @@ def contribute(cid: str, body: Post, user: User):
         check(revision(room) == body.base, CONFLICT, 409)
         target(c, p, room, body.replyTo)
         meta = {"team": True}
+        if body.member:
+            check(
+                body.member.id != p.id
+                and any(
+                    x["id"] == body.member.id and x["name"] == body.member.name for x in roster(c, pr, cid)
+                ),
+                "Erwähnung nicht mehr verfügbar · Mitglied erneut auswählen",
+                409,
+            )
+            # Keep only a reference. Resolve names against the current roster, never notify or share.
+            meta["teamMember"] = body.member.id
         if body.replyTo:
             meta["replyTo"] = body.replyTo
         mid = message(c, cid, room["meta"].get("leaf"), "user", p, text, meta=meta)
@@ -335,7 +380,7 @@ def bind(ctx, selection):
 
 def ai_receipt(p, body):
     return (
-        digest(encode(["team-ai", p.id, body.request])),
+        receipt_id(body.chat, p.id, body.request, True),
         digest(encode(body.model_dump(exclude={"approval", "continueFiles", "noPersonal"}))),
     )
 

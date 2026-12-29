@@ -70,7 +70,10 @@ def run():
             docs = []
             for name, text in (
                 ("Quartal.md", "# Logistik\n## Auslastung\nBericht zur Nordstrecke."),
-                ("Einsatz.txt", "Bericht zur Südstrecke."),
+                (
+                    "Einsatz.txt",
+                    "Bericht zur Südstrecke.\n" + "🍎 Material für Februar. " * 220 + "Prüfpunkt Süd 417.",
+                ),
             ):
                 f = ok(a.post("/api/files", files={"file": (name, text.encode())}))
                 docs.append({"id": f["id"], "rev": f["rev"]})

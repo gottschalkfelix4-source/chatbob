@@ -137,6 +137,39 @@
   font-size: 15px;
   overflow-wrap: anywhere;
 }
+.analysisDrill {
+  min-width: 0;
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+}
+.analysisDrill h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 24px;
+}
+.analysisDrill .inFocus {
+  background: var(--tint);
+  font-weight: 600;
+}
+.analysisDrill th button,
+.analysisDrill td button {
+  min-height: 30px;
+  padding: 3px 7px;
+  font-size: inherit;
+}
+.analysisDrill .analysisScroll th,
+.analysisDrill .analysisScroll td {
+  min-width: 95px;
+}
+.analysisDrill .analysisScroll th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--soft);
+}
+.analysisDrill .analysisScroll thead th:first-child {
+  z-index: 2;
+}
 .analysisResults ol {
   padding-left: 22px;
   font-size: 15px;

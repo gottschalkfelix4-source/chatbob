@@ -287,6 +287,44 @@ def test_external_identity_requires_explicit_password_link_and_valid_session(lab
         assert not c.one("SELECT * FROM vault WHERE id=?", config["ref"])
 
 
+def test_link_proof_cannot_outlive_a_password_rotation_during_exchange(lab, monkeypatch):
+    srv, admin, _ = lab
+    srv.activate(admin)
+    member = login()
+    exchange = oidc.exchange
+
+    async def rotating(flow, code):
+        response = await exchange(flow, code)
+        # A concurrent local change may keep this very browser signed in.
+        ok(member.post("/api/security/password", json={"password": "Replacement test password"}))
+        return response
+
+    monkeypatch.setattr(oidc, "exchange", rotating)
+    callback(member, srv.request(member, True), False)
+    assert not ok(member.get("/api/oidc/identity"))["linked"]
+    assert member.post("/api/oidc/finish", json={"confirm": True}).status_code == 403
+
+
+def test_block_and_reactivate_never_revives_pending_login_confirmation(lab):
+    srv, admin, uid = lab
+    srv.activate(admin)
+    member = login()
+    link(srv, member)
+    ok(member.post("/api/logout"))
+    callback(member, srv.request(member))
+    ok(member.get("/api/oidc/pending"))
+    with db() as c:
+        row = c.one("SELECT * FROM tickets WHERE kind='oidc.finish'")
+        assert MAIL not in encode(row) and "subject-01" not in encode(row)
+    for state in ("blocked", "active"):
+        ok(admin.patch("/api/admin/accounts/" + uid, json={"state": state}))
+    assert member.post("/api/oidc/finish", json={"confirm": True}).status_code == 403
+    assert ok(member.get("/api/boot"))["user"] is None
+    callback(member, srv.request(member))
+    ok(member.post("/api/oidc/finish", json={"confirm": True}))
+    assert ok(member.get("/api/boot"))["user"]["id"] == uid
+
+
 def test_second_factor_and_cancellation(lab):
     srv, admin, uid = lab
     srv.secret = ""

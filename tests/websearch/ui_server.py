@@ -2,15 +2,17 @@
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import uvicorn
 from fastapi import Request
 from fastapi.staticfiles import StaticFiles
 
 HOST = "127.0.0.1"
-PORT = 18449
+PORT = int(os.environ.get("PLAYWRIGHT_WEBSEARCH_PORT", "18449"))
 URL = "https://stadt.neustadt.example.org/stadtpark"
 TEXT = "Der Stadtpark Neustadt hat sieben blaue Bänke am Schwanenteich. Am Rosengarten stehen fünf, auf der Wiese drei."
 
@@ -34,7 +36,7 @@ def run(root):
         if name.startswith("CHATBOB_"):
             del os.environ[name]
     os.environ["CHATBOB_DATA"] = root
-    from server import builtin_search, chat, main, network, research
+    from server import builtin_search, chat, main, network, web_crawler
     from server.db import check, db, migrate
     from server.policy import actor
     from server.protocols import Chunk
@@ -73,30 +75,62 @@ def run(root):
         current.events.append({"stage": "unexpected-network"})
         raise AssertionError("This test never needs a network provider")
 
-    async def synthetic_search(query, opts, guard):
-        guard()
-        await current.hold("search", query=query)
-        guard()
-        return research.normalize_results(
-            {
-                "results": [
-                    {
-                        "url": URL,
-                        "title": "Stadtpark Neustadt",
-                        "content": "Suchauszug ohne Angaben zur Ausstattung.",
-                    }
-                ]
-            },
-            opts,
+    def reply(text, mime="text/html"):
+        async def chunks(size):
+            data = text.encode()
+            for offset in range(0, len(data), size):
+                yield data[offset : offset + size]
+
+        return SimpleNamespace(
+            content_type=mime,
+            charset="utf-8",
+            headers={},
+            status=200,
+            content=SimpleNamespace(iter_chunked=chunks),
         )
 
-    async def synthetic_page(url, opts, queries, guard):
+    @asynccontextmanager
+    async def synthetic_search(config, key, url, method, *, guard, params):
         guard()
-        assert url == URL
-        await current.hold("fetch", url=url)
+        assert not key and config["internal"] is False and method == "GET"
+        if url == builtin_search.DDG:
+            await current.hold("search", query=params["q"])
+            guard()
+            yield reply(
+                f'<div class="result"><a class="result__a" href="{URL}?utm_source=test">Stadtpark Neustadt</a>'
+                '<a class="result__snippet">Suchauszug ohne Angaben zur Ausstattung.</a></div>'
+            )
+            return
+        raw = {builtin_search.WIBY: "[]", builtin_search.NEWS: '{"searchResults":[]}'}
+        raw.update({site: '{"pages":[]}' for site in builtin_search.WIKI.values()})
+        yield reply(raw[url], "application/json")
+
+    @asynccontextmanager
+    async def synthetic_page(config, key, url, guard):
         guard()
-        page = "<html><title>Stadtpark am Schwanenteich</title><article>" + TEXT + "</article></html>"
-        return research.extract_page(page.encode(), "text/html", "utf-8", queries)
+        assert not key and config["internal"] is False and url == URL
+        robots = False
+
+        @asynccontextmanager
+        async def visit(method, address, allow_redirects):
+            nonlocal robots
+            assert method == "GET" and not allow_redirects
+            if address == URL.rsplit("/", 1)[0] + "/robots.txt":
+                robots = True
+                yield reply("User-agent: *\nDisallow: /privat\n", "text/plain")
+                return
+            assert robots and address == URL
+            await current.hold("fetch", url=url)
+            guard()
+            yield reply(
+                "<html><title>Stadtpark am Schwanenteich</title><main>"
+                "<article>Andere Veranstaltungen</article><article>"
+                + "Archivseite " * 400
+                + TEXT
+                + "</article></main></html>"
+            )
+
+        yield SimpleNamespace(request=visit)
 
     async def synthetic_model(cfg, key, mid, messages, settings, guard, stream):
         guard()
@@ -124,8 +158,8 @@ def run(root):
         attempt.events.append({"stage": "done"})
 
     network.resolve = no_external
-    builtin_search.search = synthetic_search
-    research.fetch_page = synthetic_page
+    network.request = synthetic_search
+    web_crawler.outbound_client = synthetic_page
     chat.stream_response = synthetic_model
     main.app.mount("/", StaticFiles(directory=assets), name="web")
     uvicorn.run(main.app, host=HOST, port=PORT, access_log=False, log_level="warning")

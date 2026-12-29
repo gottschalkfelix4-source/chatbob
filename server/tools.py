@@ -12,6 +12,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import tools_data
 from .auth import User
 from .db import FEATURES, check, db, decode, digest, encode, ident, now, seal, unseal, valid
 from .network import request, route
@@ -89,6 +90,7 @@ class Credential(BaseModel):
     key: str = Field(min_length=1, max_length=4096)
     rev: int
     connectionRev: int
+    existing: str | None = None
 
 
 class Discovery(BaseModel):
@@ -109,7 +111,7 @@ def connection(c, p, cid):
     return co
 
 
-def scope(c, p, body, co):
+def scope(c, p, body, co, oid=None):
     project = body.project
     local = body.local
     if body.chat:
@@ -120,6 +122,9 @@ def scope(c, p, body, co):
         local = local or policy_local(c, chat)
     if project:
         pr = require(c, p, project, "project", "edit")
+        check(not pr["meta"].get("isolated"), "Nur Projektwissen · Werkzeuge sind hier deaktiviert")
+        tools = pr["meta"].get("tools")
+        check(tools is None or oid in tools, "Werkzeug in diesem Projekt nicht freigegeben")
         local = local or policy_local(c, pr)
     check(not (local and external(co)), "Nur lokal · dieses Werkzeug kann Daten weiterleiten")
     return bool(local)
@@ -127,11 +132,13 @@ def scope(c, p, body, co):
 
 def credential_row(c, p, obj, co):
     return c.one(
-        """SELECT r.id,v.secret FROM resources r JOIN vault v ON r.id=v.id
+        """SELECT r.id,v.secret,r.created FROM resources r JOIN vault v ON r.id=v.id
         WHERE owner=? AND kind='toolkey' AND json_extract(meta,'$.tool')=?
+        AND r.deleted IS NULL AND (r.expires IS NULL OR r.expires>?)
         AND json_extract(meta,'$.rev')=? AND json_extract(meta,'$.connectionRev')=?""",
         p.id,
         obj["id"],
+        now(),
         obj["rev"],
         co["rev"],
     )
@@ -165,6 +172,7 @@ def identity(c, p, obj, co):
 def describe(c, p, obj, co):
     spec = obj["meta"]
     active = spec["active"] and spec["connectionRev"] == co["rev"] and can_connect(c, p, co)
+    personal = credential_row(c, p, obj, co) if spec["auth"] == "personal" else None
     return {
         **{k: v for k, v in spec.items() if p.admin or k not in ("groups", "users")},
         "id": obj["id"],
@@ -174,7 +182,9 @@ def describe(c, p, obj, co):
         "active": bool(active),
         "external": bool(external(co)),
         "connectionRev": co["rev"],
-        "connected": spec["auth"] == "service" or bool(credential_row(c, p, obj, co)),
+        "connected": spec["auth"] == "service" or bool(personal),
+        "credentialId": personal["id"] if personal else None,
+        "connectedAt": personal["created"] if personal else None,
         "needsReview": spec["connectionRev"] != co["rev"],
         "hasRule": bool(
             c.one(
@@ -191,6 +201,8 @@ def describe(c, p, obj, co):
 def tools(p: User):
     p.need("tools")
     with db() as c:
+        p = current(c, p.session)
+        p.need("tools")
         result = []
         for obj in listing(c, p, "tool", "use"):
             try:
@@ -312,6 +324,8 @@ def connect(oid: str, body: Credential, p: User):
         obj, co = get_tool(c, p, oid)
         check(obj["meta"]["auth"] == "personal", "Dienstkonto konfiguriert", 422)
         check((obj["rev"], co["rev"]) == (body.rev, body.connectionRev), STALE, 409)
+        if body.existing is not None:
+            match_credential(c, p, oid, body.existing)
         check(
             not c.one("SELECT 1 FROM approvals WHERE object=? AND owner=? AND state='running'", oid, p.id),
             "Aufruf noch aktiv",
@@ -326,16 +340,49 @@ def connect(oid: str, body: Credential, p: User):
     return {"ok": True}
 
 
+def match_credential(c, p, oid, expected):
+    row = c.one(
+        "SELECT id FROM resources WHERE owner=? AND kind='toolkey' AND json_extract(meta,'$.tool')=?",
+        p.id,
+        oid,
+    )
+    check((row["id"] if row else "") == expected, "Zugang wurde inzwischen geändert. Bitte neu laden.", 409)
+
+
+def interrupt(ids):
+    for aid in ids:
+        task = _running.get(aid)
+        if task and not task.done():
+            task.get_loop().call_soon_threadsafe(task.cancel)
+
+
 @router.delete("/tools/{oid}/credential")
-def disconnect(oid: str, p: User):
+def disconnect(oid: str, p: User, ifMatch: str | None = None):
     with db(True) as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        if ifMatch is not None:
+            match_credential(c, p, oid, ifMatch)
         check(
-            not c.one("SELECT 1 FROM approvals WHERE object=? AND owner=? AND state='running'", oid, p.id),
-            "Aktive Aufrufe zuerst abbrechen",
+            c.one(
+                "SELECT 1 FROM resources WHERE kind='toolkey' AND owner=? AND json_extract(meta,'$.tool')=?",
+                p.id,
+                oid,
+            ),
+            "Kein eigener Zugang",
+            404,
+        )
+        running = c.all(
+            "SELECT id,payload FROM approvals WHERE object=? AND owner=? AND state='running'", oid, p.id
+        )
+        check(
+            all(decode(unseal(r["payload"]))["risk"] == "read" for r in running),
+            "Aktive Schreibvorgänge zuerst abbrechen und Wirkung prüfen",
             409,
         )
         purge(c, oid, p.id)
         c.audit(p.id, "tool.disconnect", oid)
+    interrupt([r["id"] for r in running])
     return {"ok": True}
 
 
@@ -344,14 +391,16 @@ async def discover(body: Discovery, p: User):
     p.require_admin()
     if body.protocol == "openapi":
         return openapi(body.document)
+    credential_id = None
 
     def guard():
+        nonlocal credential_id
         with db() as c:
             user = current(c, p.session)
             user.require_admin()
             co = connection(c, user, body.connection)
             check(co["rev"] == body.rev, STALE, 409)
-            scope(c, user, body, co)
+            scope(c, user, body, co, body.tool)
             if body.auth == "service":
                 return co["meta"], secret(c, co)
             if not body.tool:
@@ -362,7 +411,10 @@ async def discover(body: Discovery, p: User):
                 and obj["meta"]["auth"] == "personal"
                 and obj["meta"]["protocol"] == "mcp"
             )
-            return co["meta"], identity(c, user, obj, co)[1]
+            credential, key = identity(c, user, obj, co)
+            check(credential_id is None or credential_id == credential, STALE, 409)
+            credential_id = credential
+            return co["meta"], key
 
     cfg, key = guard()
     try:
@@ -382,7 +434,7 @@ async def test_connection(oid: str, body: Scope, p: User):
             user = current(c, p.session)
             obj, co = get_tool(c, user, oid)
             check((obj["rev"], co["rev"]) == (body.rev, body.connectionRev), STALE, 409)
-            scope(c, user, body, co)
+            scope(c, user, body, co, oid)
             credential, key = identity(c, user, obj, co)
             check(bound is None or bound == credential, STALE, 409)
             bound = credential
@@ -391,15 +443,14 @@ async def test_connection(oid: str, body: Scope, p: User):
     start = now()
     spec, cfg, key = guard()
     target = destination(cfg, spec)[0]
+    matches = None
     try:
         async with asyncio.timeout(spec["timeout"]):
             if spec["protocol"] == "mcp":
                 operations = await mcp(cfg, key, target, guard, 256 * 1024)
-                check(
-                    any(o["operation"] == spec["operation"] for o in operations),
-                    "Funktion nicht gefunden",
-                    502,
-                )
+                found = next((o for o in operations if o["operation"] == spec["operation"]), None)
+                check(found, "Funktion nicht gefunden", 502)
+                matches = all(found[k] == spec[k] for k in ("input", "output"))
             else:
                 check(
                     not VARIABLE.search(target), "Dynamischen Pfad mit einer geprüften Eingabe testen", 422
@@ -412,34 +463,151 @@ async def test_connection(oid: str, body: Scope, p: User):
                         502,
                     )
         guard()
-        return {"ms": now() - start, "protocol": spec["protocol"]}
+        return {
+            "ms": now() - start,
+            "protocol": spec["protocol"],
+            "checked": now(),
+            "verification": "catalog" if spec["protocol"] == "mcp" else "options",
+            "schemaMatches": matches,
+            "method": spec["method"],
+            "auth": spec["auth"],
+            "rights": ["tools", *spec["rights"]],
+        }
     except TimeoutError:
         raise HTTPException(504, "Ziel antwortet zu langsam") from None
 
 
 def rule(c, p, oid, fingerprint):
-    return bool(
-        c.one(
-            """SELECT id FROM resources WHERE kind='toolrule' AND owner=? AND expires>?
-             AND json_extract(meta,'$.tool')=? AND json_extract(meta,'$.fingerprint')=?""",
-            p.id,
-            now(),
-            oid,
-            fingerprint,
-        )
+    return c.one(
+        """SELECT id,expires FROM resources WHERE kind='toolrule' AND owner=? AND expires>?
+           AND deleted IS NULL AND json_extract(meta,'$.tool')=? AND json_extract(meta,'$.fingerprint')=?
+           ORDER BY created DESC LIMIT 1""",
+        p.id,
+        now(),
+        oid,
+        fingerprint,
     )
 
 
+def revoke_rules(c, p, oid, rid):
+    params = (p.id, oid, rid, rid)
+    rows = c.all(
+        """SELECT id FROM resources WHERE owner=? AND kind='toolrule'
+           AND json_extract(meta,'$.tool')=? AND (? IS NULL OR id=?)""",
+        *params,
+    )
+    ids = {row["id"] for row in rows}
+    check(ids or rid is None, "Leseregel nicht verfügbar", 404)
+    if not ids:
+        return []
+    c.run(
+        """DELETE FROM resources WHERE owner=? AND kind='toolrule'
+            AND json_extract(meta,'$.tool')=? AND (? IS NULL OR id=?)""",
+        *params,
+    )
+    active = []
+    for row in c.all(
+        "SELECT id,state,payload FROM approvals WHERE owner=? AND object=? AND expires>?", p.id, oid, now()
+    ):
+        payload = decode(unseal(row["payload"]))
+        if not payload.get("rule") or (rid is not None and payload.get("ruleId") != rid):
+            continue
+        if row["state"] == "running":
+            active.append(row["id"])
+        # Preserve the history while retiring its derived search data.
+        if payload.pop("index", None):
+            c.run("UPDATE approvals SET payload=? WHERE id=?", seal(encode(payload)), row["id"])
+    c.audit(p.id, "tool.rule.delete", rid or oid)
+    return active
+
+
 @router.delete("/tools/{oid}/rule")
-def revoke(oid: str, p: User):
+def revoke(oid: str, p: User, ruleId: str | None = None):
     with db(True) as c:
-        c.run(
-            "DELETE FROM resources WHERE owner=? AND kind='toolrule' AND json_extract(meta,'$.tool')=?",
-            p.id,
-            oid,
-        )
-        c.audit(p.id, "tool.rule.delete", oid)
+        p = current(c, p.session)
+        check(p.scope is None)
+        active = revoke_rules(c, p, oid, ruleId)
+    interrupt(active)
     return {"ok": True}
+
+
+@router.get("/tool-rules")
+def personal_rules(p: User):
+    with db() as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        items = []
+        for row in c.all(
+            """SELECT * FROM resources WHERE owner=? AND kind='toolrule'
+                       AND expires>? AND deleted IS NULL ORDER BY created DESC,id""",
+            p.id,
+            now(),
+        ):
+            meta = decode(row["meta"])
+            value = {
+                "id": row["id"],
+                "tool": meta["tool"],
+                "name": row["name"],
+                "created": row["created"],
+                "expires": row["expires"],
+                "available": False,
+            }
+            items.append(value)
+            if not meta.get("binding"):
+                continue
+            try:
+                proposal = Preview.model_validate_json(unseal(meta["binding"]))
+                data, obj, _, _ = snapshot(c, p, meta["tool"], proposal)
+                if data["fingerprint"] != meta["fingerprint"] or not tools_data.repeatable(
+                    obj["meta"], proposal
+                ):
+                    continue
+                value.update(
+                    available=True,
+                    target=data["target"],
+                    args=proposal.args,
+                    chat=proposal.chat,
+                    project=proposal.project,
+                    local=proposal.local,
+                    localPolicy=data["localPolicy"],
+                    release=proposal.release,
+                    rev=obj["rev"],
+                )
+            except HTTPException:
+                # The owner may still revoke an unavailable rule.
+                continue
+        return items
+
+
+@router.get("/tool-access")
+def access_list(p: User):
+    """Expose no credentials or sources, including when a tool permission has been withdrawn."""
+    with db() as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        items = []
+        for row in c.all(
+            """SELECT * FROM resources WHERE kind='toolkey' AND owner=?
+                        ORDER BY created DESC,id""",
+            p.id,
+        ):
+            key_id = row["id"]
+            oid = decode(row["meta"])["tool"]
+            value = {
+                "id": key_id,
+                "tool": oid,
+                "name": row["name"],
+                "created": row["created"],
+                "available": False,
+            }
+            try:
+                obj, co = get_tool(c, p, oid)
+                key = credential_row(c, p, obj, co)
+                value["available"] = bool(key and key["id"] == key_id)
+            except HTTPException:
+                pass
+            items.append(value)
+        return items
 
 
 def snapshot(c, p, oid, body):
@@ -450,7 +618,7 @@ def snapshot(c, p, oid, body):
         check_release(c, p, body.release, oid, "tool")
     spec = obj["meta"]
     check((obj["rev"], co["rev"]) == (body.rev, body.connectionRev), STALE, 409)
-    local = scope(c, p, body, co)
+    local = scope(c, p, body, co, oid)
     bounded_data(body.args)
     validate(spec["input"], body.args)
     target, rest = destination(co["meta"], spec, body.args)
@@ -490,7 +658,13 @@ def preview(oid: str, body: Preview, p: User):
         p = current(c, p.session)
         data, obj, co, _ = snapshot(c, p, oid, body)
         spec = obj["meta"]
-        reserve(c, p, {"cost": spec["price"], "toolSeconds": spec["timeout"]}, conn=co)
+        reserve(
+            c,
+            p,
+            {"cost": spec["price"], "toolSeconds": spec["timeout"]},
+            conn=co,
+            currency=spec["currency"],
+        )
         check(
             c.one(
                 "SELECT count(*) n FROM approvals WHERE owner=? AND state IN ('pending','approved','running') AND expires>?",
@@ -501,10 +675,9 @@ def preview(oid: str, body: Preview, p: User):
             "Zu viele offene Aufrufe",
             429,
         )
-        can = (
-            not body.temporary and spec["risk"] == "read" and spec["method"] == "GET" and spec["price"] == 0
-        )
-        applies = can and rule(c, p, oid, data["fingerprint"])
+        can = p.scope is None and tools_data.repeatable(spec, body)
+        binding = rule(c, p, oid, data["fingerprint"]) if can else None
+        applies = bool(binding)
         aid, token = ident(), ident() + ident()
         payload = {
             **data,
@@ -512,6 +685,7 @@ def preview(oid: str, body: Preview, p: User):
             "session": p.session,
             "canRemember": can,
             "rule": applies,
+            "ruleId": binding["id"] if binding else None,
             "digest": digest(token),
             "sent": False,
         }
@@ -530,6 +704,8 @@ def preview(oid: str, body: Preview, p: User):
             "token": token,
             "canRemember": can,
             "rule": applies,
+            "ruleId": binding["id"] if binding else None,
+            "ruleExpires": binding["expires"] if binding else None,
             **{k: data[k] for k in ("args", "target", "recipient", "consequence", "price", "currency")},
         }
 
@@ -549,7 +725,12 @@ def recheck(c, p, row, payload, body):
     data, obj, co, key = snapshot(c, p, row["object"], body)
     check(data["fingerprint"] == payload["fingerprint"], STALE, 409)
     if payload["rule"]:
-        check(rule(c, p, obj["id"], data["fingerprint"]), "Leseregel widerrufen", 409)
+        binding = rule(c, p, obj["id"], data["fingerprint"])
+        check(
+            binding and binding["id"] == payload.get("ruleId") and tools_data.repeatable(obj["meta"], body),
+            "Leseregel widerrufen",
+            409,
+        )
     return obj, co, key
 
 
@@ -581,16 +762,37 @@ def approve(aid: str, body: Confirmation, p: User):
                 payload["canRemember"], "Dauerregel nur für kostenfreie, identische GET-Lesezugriffe", 422
             )
             if not payload["rule"]:
+                check(
+                    not rule(c, user, obj["id"], payload["fingerprint"]),
+                    "Regel inzwischen angelegt. Vorschau erneuern.",
+                    409,
+                )
+                check(
+                    c.one(
+                        "SELECT count(*) n FROM resources WHERE kind='toolrule' AND owner=? AND expires>?",
+                        p.id,
+                        now(),
+                    )["n"]
+                    < 100,
+                    "Höchstens 100 aktive Leseregeln",
+                    429,
+                )
+                binding = body.model_dump(exclude={"token", "remember"})
                 item = make(
                     c,
                     user,
                     "toolrule",
                     obj["name"],
-                    {"tool": obj["id"], "fingerprint": payload["fingerprint"]},
+                    {
+                        "tool": obj["id"],
+                        "fingerprint": payload["fingerprint"],
+                        "binding": seal(encode(binding)),
+                    },
                 )
                 c.run("UPDATE resources SET expires=? WHERE id=?", now() + 7 * DAY, item["id"])
                 c.audit(p.id, "tool.rule.create", aid)
                 payload["rule"] = True
+                payload["ruleId"] = item["id"]
         payload["remember"] = body.remember
         c.run("UPDATE approvals SET state='approved',payload=? WHERE id=?", seal(encode(payload)), aid)
         c.audit(p.id, "tool.approve", aid)
@@ -602,7 +804,13 @@ async def execute(aid: str, body: Confirmation, p: User):
     with transaction(p, aid, body, "approved") as (c, user, payload, obj, co, key):
         check(payload["remember"] == body.remember, STALE, 409)
         spec = obj["meta"]
-        charge, _ = reserve(c, user, {"toolSeconds": spec["timeout"], "cost": spec["price"]}, conn=co)
+        charge, _ = reserve(
+            c,
+            user,
+            {"toolSeconds": spec["timeout"], "cost": spec["price"]},
+            conn=co,
+            currency=spec["currency"],
+        )
         started = now()
         # Reserve the administrative ceiling atomically before queueing any packet.
         record(c, aid, {"owner": p.id, "model": obj["id"], "reservation": charge}, False, 0, None)
@@ -698,19 +906,21 @@ def cancel(aid: str, p: User, request_info: Request):
         }
         c.run("UPDATE approvals SET state=?,result=? WHERE id=?", state, seal(encode(result)), aid)
         c.audit(p.id, "tool.cancel", aid, state)
-    task = _running.get(aid)
-    if task and not task.done():
-        task.get_loop().call_soon_threadsafe(task.cancel)
+    interrupt([aid])
     return result
 
 
-def action(c, p, row):
-    data = decode(unseal(row["payload"]))
+def action(c, p, row, data=None, *, include_result=True):
+    data = data or decode(unseal(row["payload"]))
     values = {k: data[k] for k in Scope.model_fields}
     proposal = Preview(**values, args=data["args"], release=data.get("release"))
     live, obj, _co, _ = snapshot(c, p, row["object"], proposal)
     check(live["fingerprint"] == data["fingerprint"], STALE, 409)
     result = decode(unseal(row["result"])) if row.get("result") else {}
+    binding = rule(c, p, obj["id"], data["fingerprint"]) if data.get("rule") else None
+    if binding and data.get("ruleId") != binding["id"]:
+        binding = None
+    valid_rule = not data.get("rule") or binding is not None
     source = (
         row["state"] == "done"
         and data["risk"] == "read"
@@ -718,7 +928,11 @@ def action(c, p, row):
         and not data["localPolicy"]
         and obj["meta"]["source"] != "api"
         and result.get("result") is not None
+        and bool(valid_rule)
     )
+    saved = result.get("result") is not None
+    if not include_result:
+        result.pop("result", None)
     if row["state"] == "unknown":
         result["detail"] = UNKNOWN
     return {
@@ -731,31 +945,157 @@ def action(c, p, row):
         "created": data["created"],
         "project": data["project"],
         "chat": data["chat"],
-        "rule": rule(c, p, obj["id"], data["fingerprint"]),
+        "rule": bool(binding),
+        "ruleId": binding["id"] if binding else None,
         "source": source,
+        "hasResult": saved,
+        "indexed": bool(source and data.get("index")),
+        "expires": row["expires"],
         "sent": data.get("sent", False),
         **result,
     }
 
 
 @router.get("/tool-actions")
-def actions(p: User):
+def actions(p: User, summary: bool = False):
     p.need("tools")
     with db() as c:
+        p = current(c, p.session)
+        p.need("tools")
         results = []
         for row in c.all(
             "SELECT * FROM approvals WHERE owner=? AND expires>? ORDER BY rowid DESC LIMIT 50", p.id, now()
         ):
             try:
-                results.append(action(c, p, row))
+                results.append(action(c, p, row, include_result=not summary))
             except HTTPException:
                 continue
         return results
 
 
+@router.get("/tool-actions/{aid}/result")
+def saved_result(aid: str, p: User):
+    with db() as c:
+        p = current(c, p.session)
+        row, payload = owned(c, p, aid)
+        info = action(c, p, row, payload)
+        check(info["hasResult"], "Kein gespeichertes Ergebnis", 404)
+        return {"result": info["result"], "expires": row["expires"]}
+
+
+@router.post("/tool-actions/{aid}/index")
+def create_index(aid: str, p: User):
+    with db(True) as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        row, payload = owned(c, p, aid)
+        info = action(c, p, row, payload)
+        check(info["source"], "Nur freigegebene Konnektor-Leseergebnisse sind durchsuchbar", 409)
+        check("index" not in payload, "Suchindex bereits vorhanden", 409)
+        index = tools_data.build_index(info["result"])
+        payload["index"] = index
+        c.run("UPDATE approvals SET payload=? WHERE id=?", seal(encode(payload)), aid)
+        c.audit(p.id, "tool.index.create", aid)
+        return {"words": len(index["lookup"]), "created": index["created"], "expires": row["expires"]}
+
+
+@router.delete("/tool-actions/{aid}/index")
+def drop_index(aid: str, p: User):
+    with db(True) as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        _, payload = owned(c, p, aid)
+        if payload.pop("index", None):
+            c.run("UPDATE approvals SET payload=? WHERE id=?", seal(encode(payload)), aid)
+            c.audit(p.id, "tool.index.delete", aid)
+    return {"ok": True}
+
+
+@router.delete("/tool-actions/{aid}/result")
+def drop_result(aid: str, p: User):
+    """Erase the response and all derived data; retain status and evidence of delivery."""
+    with db(True) as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        row, payload = owned(c, p, aid)
+        check(row["state"] == "done" and row["result"], "Kein fertiges Ergebnis", 409)
+        payload.pop("index", None)
+        outcome = decode(unseal(row["result"]))
+        outcome.pop("result", None)
+        outcome["resultDeleted"] = True
+        c.run(
+            "UPDATE approvals SET payload=?, result=? WHERE id=?",
+            seal(encode(payload)),
+            seal(encode(outcome)),
+            aid,
+        )
+        c.audit(p.id, "tool.result.delete", aid)
+    return {"ok": True}
+
+
+@router.post("/tool-sources")
+def source_picker(body: tools_data.SourceFilter, p: User):
+    """Return only scoped metadata, plus one matching passage per indexed hit on explicit search."""
+    with db() as c:
+        p = current(c, p.session)
+        check(p.scope is None)
+        p.need("tools")
+        p.need("web")
+        check(
+            not body.local and not body.temporary, "Keine Webrecherche bei lokaler oder temporärer Quelle"
+        )
+        if body.chat:
+            chat = require(c, p, body.chat, "chat", "edit")
+            check(chat["project"] == body.project and not chat["expires"] and not policy_local(c, chat))
+        if body.project:
+            pr = require(c, p, body.project, "project", "edit")
+            check(not policy_local(c, pr) and not pr["meta"].get("isolated"))
+        if body.inspect:
+            info, _ = connector_result(c, p, body.inspect, body.project, body.chat)
+            return [{"id": body.inspect, "passage": info["excerpt"], "expires": info["expires"]}]
+        results = []
+        query = body.query.strip()
+        for row in c.all(
+            """SELECT * FROM approvals WHERE owner=? AND expires>? AND state='done'
+                            ORDER BY rowid DESC LIMIT 50""",
+            p.id,
+            now(),
+        ):
+            data = decode(unseal(row["payload"]))
+            if (
+                data["project"] != body.project
+                or data["chat"]
+                and data["chat"] != body.chat
+                or data["temporary"]
+                or data["localPolicy"]
+                or data["risk"] != "read"
+                or query
+                and not data.get("index")
+            ):
+                continue
+            try:
+                info = action(c, p, row, data, include_result=bool(query))
+            except HTTPException:
+                continue
+            if not info["source"]:
+                continue
+            item = {k: info[k] for k in ("id", "name", "created", "indexed", "expires")}
+            if query:
+                index = data["index"]
+                part = tools_data.match(index, query)
+                if part is None:
+                    continue
+                item["id"] += f".{index['stamp']}.{part}"
+                item["passage"] = tools_data.excerpt(encode(info["result"]), part)
+            results.append(item)
+        return results
+
+
 def connector_result(c, p, aid, project, chat):
-    row, payload = owned(c, p, aid)
-    info = action(c, p, row)
+    check(p.scope is None)
+    root, stamp, part = tools_data.split_selection(aid)
+    row, payload = owned(c, p, root)
+    info = action(c, p, row, payload)
     check(
         info["source"]
         and info["project"] == project
@@ -763,10 +1103,18 @@ def connector_result(c, p, aid, project, chat):
         and not payload["localPolicy"],
         "Konnektorergebnis gehört zu einem anderen Kontext",
     )
+    info["excerpt"] = tools_data.select_part(payload, info["result"], stamp, part)
     obj, _co = get_tool(c, p, info["tool"])
     refs = [
         {"id": obj["id"], "kind": "tool", "rev": obj["rev"], "action": "use", "feature": "tools"},
         {"id": payload["keyId"], "kind": "toolkey"},
+        {"connectorResult": aid, "project": project, "chat": chat, "stamp": digest(info["excerpt"])},
     ]
     refs.extend({"feature": f} for f in obj["meta"]["rights"])
     return info, refs
+
+
+def verify_connector(c, p, ref):
+    """Repeat all authorization gates at each chat job boundary, including the final write."""
+    info, _ = connector_result(c, p, ref["connectorResult"], ref["project"], ref["chat"])
+    check(digest(info["excerpt"]) == ref["stamp"], "Konnektorergebnis geändert", 409)

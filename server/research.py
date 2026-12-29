@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 from collections import defaultdict
-from datetime import UTC, datetime
 from ipaddress import ip_address
 from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlencode, urlunsplit
@@ -21,13 +21,36 @@ from .network import bounded, parts, permitted, request, route
 from .policy import current, policy_local, require
 from .providers import builtin_search_enabled, service_for
 from .quotas import ceilings
+from .research_flow import Flow, Intervention, evidence, quality, retained, timestamp
 
 router = APIRouter(prefix="/api")
-_stops: dict[str, asyncio.Event] = {}
+_active: dict[str, Flow] = {}
 PUBLIC_CONFIG = {"internal": False, "timeout": 9, "idle": 5, "connect": 4, "queue": 3}
 DOMAIN = r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 SENSITIVE = re.compile(
-    r"(?i)(?:api[_-]?key|credential|secret|password|passwort|bearer|auth(?:orization)?|token|session|signature|jwt|cookie)(?:\s*[:=]\s*|\s+)\S+|(?:sk-|g[h]p_|xox[bp]-)\S+"
+    r"(?i)\b(?:x[-_]?)?(?:api[_ -]?key|credential|secret|password|passwort|bearer|auth(?:orization)?|"
+    r"(?:(?:refresh|access|id)[_-]?)?token|session(?:id)?|signature|jwt|cookie|"
+    r"kundennummer|kunden[- ]?(?:nr|id)|kontonummer|customer[- ]?id)"
+    r"""["']?(?:\s*[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|„[^“\r\n]*“|\S+)"""
+    r"|\b(?:sk-|ghp_|xox[bp]-)\S+"
+)
+PRIVATE_DOMAINS = (".local", ".lan", ".internal", ".intranet", ".localhost", ".home.arpa")
+PRIVATE_HOST = re.compile(
+    r"(?i)(?<![\w.-])(?:localhost|[\w.-]+\.(?:local|lan|internal|intranet|localhost|home\.arpa)"
+    r"|(?:\d{1,3}\.){3}\d{1,3}|\[?[a-f0-9]{0,4}:(?::[a-f0-9:]*|[a-f0-9]+:[a-f0-9]+:[a-f0-9:]*)\]?)"
+    r"(?::\d+)?(?![\w-]|\.\w)"
+)
+FILE_EXT = r"(?:pdf|doc[xm]?|xls[xm]?|ppt[xm]?|csv|tsv|txt|od[tsp]|md|rtf|json|xml|zip|log|png|jpe?g|webp|wav|mp[34]|mov|webm)"
+# Stop at the filename, even if a folder or filename contains spaces. An
+# unquoted absolute path without a clear end consumes the rest of the clause.
+FILE_PATH = re.compile(
+    r"(?i)(?<!\w)(?:[a-z]:[\\/]|(?:~|\.\.?)?[\\/]|[\w.-]+\\)"
+    rf"[^\n\r;,]*?(?:\.{FILE_EXT}\b|(?=[\n\r;,]|$))"
+)
+PRIVATE_FILE = re.compile(rf"(?i)(?<!\w)[\w.-]+\.{FILE_EXT}\b")
+PHONE = re.compile(r"(?<!\w)\+?\d(?:[ ().-]*\d){6,}(?!\w)")
+YEAR_OR_DATE = re.compile(
+    r"(?:(?:19|20)\d{2}(?:[- ](?:19|20)\d{2})+|\d{1,2}[.-]\d{1,2}[.-]\d{4}|\d{4}-\d\d-\d\d)"
 )
 TRACKING = {"fbclid", "gclid", "msclkid", "mc_eid", "mc_cid"}
 PRIVATE_QUERY = re.compile(
@@ -50,6 +73,11 @@ class Search(BaseModel):
     period: Literal["", "day", "week", "month", "year"] = ""
     limit: int = Field(default=6, ge=1, le=12)
     timeout: int = Field(default=40, ge=3, le=120)
+    pages: int | None = Field(default=None, ge=0, le=12)
+    checkpoints: bool = False
+    datedOnly: bool = False
+    previous: str = Field(default="", max_length=64)
+    keep: list[int] = Field(default=[], max_length=12)
     connector: str = Field(default="", max_length=64)
     allow: list[str] = Field(default=[], max_length=20)
     deny: list[str] = Field(default=[], max_length=20)
@@ -66,7 +94,9 @@ def wants_web(text):
     """Only explicit web requests, public links and clearly time-sensitive questions."""
     value = text.strip().lower()
     if re.search(
-        r"\b(?:ohne (?:web|internet|online)|nicht (?:im (?:web|internet)|online)|do not search|no web|offline)\b",
+        r"\b(?:(?:ohne|keine?|nicht)(?: im| das| dem| ins)? (?:web(?:suche)?|internet(?:suche)?|netz|online|recherche)"
+        r"|(?:suche?|recherchiere?|google) (?:bitte )?nicht|nicht (?:suchen|recherchieren|googeln)"
+        r"|(?:do not|don['’]t) (?:search|browse|look up)|no (?:web|internet)|offline)\b",
         value,
     ):
         return False
@@ -87,6 +117,8 @@ def wants_web(text):
 
 def safe_quick_search(body, opts):
     # Do not silently forward sensitive details, private context or URL parameters.
+    if len(body.text) > 220 or _public_input(body.text) != body.text:
+        return False
     return not any(
         (
             body.mode == "research",
@@ -100,8 +132,6 @@ def safe_quick_search(body, opts):
             opts.urls,
             opts.social,
             opts.connector,
-            len(body.text) > 220,
-            SENSITIVE.search(body.text),
             re.search(
                 r"(?i)[@/\\:\n%=]|\d{6,}|\b(?:privat\w*|vertraulich|geheim\w*|password|passwort|intern(?:e[nrsm]?)?|"
                 r"customer|kunde[nr]*|adresse|email|mein(?:e|en|er|es)?|my|unser\w*|ich|we|our|"
@@ -125,20 +155,40 @@ def document_terms(text):
         r"(?:excel|word)(?:[- ]?(?:tabelle|vergleichstabelle|datei|dokument|liste))?|"
         r"präsentation|diagramm\w*|create|spreadsheet|workbook|presentation|charts?)\b",
         " ",
-        first,
+        _public_input(first),
     )
 
 
-def terms(text, auto=False):
-    """Use only the user's reviewed terms, never document/history content or result text."""
-    text = unquote(text[:4096])
+def _decoded(text):
+    """Unmask common copied URL / clipboard tokens before splitting into words."""
+    for _ in range(3):
+        if "%" not in text:
+            break
+        text = unquote(text)
+    check(not re.search(r"%[a-fA-F0-9]{2}", text), "Mehrfach kodierte Angaben entfernen", 422)
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFKC", text)
+        if c in "\n\t\r" or unicodedata.category(c) not in ("Cf", "Cc")
+    )
+
+
+def _public_input(text):
+    text = _decoded(text[:4096])
+    text = re.sub(r"(?i)\b(?:cookie|set-cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*", " ", text)
     text = SENSITIVE.sub(" ", text)
-    text = re.sub(
-        r"(?i)https?://\S+|\S*@\S*|(?:\S*[\\/])\S*|\b(?:[a-z0-9_-]{30,}|\w+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt))\b",
-        " ",
-        text,
-    )
-    text = re.sub(r"(?<!\w)\+?\d(?:[ ().-]*\d){6,}(?!\w)", " ", text)
+    text = re.sub(r"(?i)\b(?:IBAN[ :]*?)?[a-z]{2}\d{2}(?:[ -]?[a-z0-9]){11,30}\b", " ", text)
+    text = re.sub(r"""["'„“][^"'„“”\r\n]*[\\/@][^"'„“”\r\n]*["'“”]""", " ", text)
+    text = URL.sub(" ", text)
+    text = FILE_PATH.sub(" ", text)
+    text = PRIVATE_FILE.sub(" ", text)
+    text = PRIVATE_HOST.sub(" ", text)
+    text = re.sub(r"(?<!\S)\S+[ \t]*@[ \t]*\S+", " ", text)
+    text = re.sub(r"(?i)(?<!\S)(?:\S*[\\/@]\S*|[a-z0-9_-]{30,}\b)", " ", text)
+    return PHONE.sub(lambda m: m[0] if YEAR_OR_DATE.fullmatch(m[0]) else " ", text)
+
+
+def _keywords(text, auto):
     tokens = re.findall(r"[\w][\w-]{0,40}", text)
     if auto:
         skip = {
@@ -189,7 +239,25 @@ def terms(text, auto=False):
             "schau",
         }
         tokens = [x for x in tokens if x.lower() not in skip][:14]
-    result = " ".join(tokens)[:260].strip()
+    return " ".join(tokens)[:260].strip()
+
+
+def _preview(text, auto):
+    clean = _public_input(text)
+    result = _keywords(clean, auto)
+    # A second pass may find adjacent tokens created by stripping punctuation.
+    # Check the final form exactly as it will be used in a reviewed search.
+    for _ in range(3):
+        reviewed = _keywords(_public_input(result), False)
+        if reviewed == result:
+            return {"query": result, "redacted": clean != text or result != _keywords(clean, auto)}
+        result = reviewed
+    raise HTTPException(422, "Bitte eindeutige öffentliche Suchbegriffe angeben")
+
+
+def terms(text, auto=False):
+    """Use only the user's reviewed terms, never document/history content or result text."""
+    result = _preview(text, auto)["query"]
     check(result, "Bitte kurze öffentliche Suchbegriffe ohne persönliche Daten angeben", 422)
     return result
 
@@ -211,8 +279,7 @@ def public_url(value, opts):
         address = ip_address(host)
     except ValueError:
         check(
-            re.fullmatch(DOMAIN, host)
-            and not host.endswith((".local", ".lan", ".internal", ".localhost", ".home.arpa")),
+            re.fullmatch(DOMAIN, host) and not host.endswith(PRIVATE_DOMAINS),
             "Keine öffentliche Adresse",
             422,
         )
@@ -228,9 +295,11 @@ def public_url(value, opts):
         "Domain durch Suchfilter ausgeschlossen",
         422,
     )
-    decoded = unquote(unquote(u.path + "?" + u.query))
+    decoded = _decoded(u.path + "?" + u.query)
     check(
-        not re.search(r"[@\\\x00-\x1f]", decoded) and not SENSITIVE.search(decoded),
+        not re.search(r"[@\\\x00-\x1f]", decoded)
+        and not re.search(r"(?i)%(?:25){0,2}(?:0[0-9a-f]|1[0-9a-f]|7f)", u.path + u.query)
+        and not SENSITIVE.search(decoded),
         "Private Links sind gesperrt",
         422,
     )
@@ -239,7 +308,7 @@ def public_url(value, opts):
         if k.lower() in TRACKING or k.lower().startswith("utm_"):
             continue
         check(
-            not PRIVATE_QUERY.search(unquote(k)) and not re.fullmatch(r"[a-zA-Z0-9_-]{40,}", v),
+            not PRIVATE_QUERY.search(_decoded(k)) and not re.fullmatch(r"[a-zA-Z0-9_-]{40,}", _decoded(v)),
             "Zugangsdaten aus dem Link entfernen",
             422,
         )
@@ -257,7 +326,14 @@ def options(raw):
     obj.deny = [domain(d) for d in obj.deny]
     obj.urls = list(dict.fromkeys(public_url(v, obj)[0] for v in obj.urls))
     check(
-        len(obj.urls) + bool(obj.connector) <= obj.limit, "Quellenlimit ist kleiner als die Vorauswahl", 422
+        len(obj.urls) + len(obj.keep) + bool(obj.connector) <= obj.limit,
+        "Quellenlimit ist kleiner als die Vorauswahl",
+        422,
+    )
+    check(
+        obj.pages is None or obj.pages >= len(obj.urls),
+        "Seitenlimit ist kleiner als die Zahl der direkten Links",
+        422,
     )
     return obj
 
@@ -337,7 +413,20 @@ def prepare_search(c, p, ctx, body):
             **body.search,
         }
     )
-    check(opts.web or opts.social or opts.urls, "Mindestens eine öffentliche Quelle wählen", 422)
+    check(not opts.checkpoints or deep, "Haltepunkte sind nur für Recherchen verfügbar", 422)
+    saved = retained(c, p, body, opts)
+    check(opts.web or opts.social or opts.urls or saved, "Mindestens eine öffentliche Quelle wählen", 422)
+    remaining = opts.limit - len(saved) - int(bool(opts.connector))
+    check(
+        not (opts.web or opts.social) or remaining > 0,
+        "Kein Platz für neue Suchtreffer. Quellenlimit erhöhen.",
+        422,
+    )
+    pages = (
+        min(remaining, opts.pages if opts.pages is not None else remaining)
+        if opts.web and opts.fulltext
+        else len(opts.urls)
+    )
     services = {}
     for kind, enabled in (("search", opts.web), ("social", opts.social)):
         if enabled:
@@ -348,16 +437,19 @@ def prepare_search(c, p, ctx, body):
         query = document_terms(body.text) if ctx.get("formats") else body.text
         queries = list(dict.fromkeys(terms(q) for q in body.questions)) or [terms(query, True)]
     labels = [s["target"] for s in services.values()] + opts.urls
+    if saved:
+        labels.append(f"{len(saved)} gespeicherte Belege an das Modell · ohne erneuten Abruf")
     builtin = services.get("search", {}).get("profile") == "builtin"
     calls = len(services)
     if builtin:
         from .builtin_search import targets
 
         destinations = targets(opts)
+        check(destinations, "Keine Suchdienste für diese Filter verfügbar", 422)
         calls += len(destinations) - 1
         labels.extend(destinations)
-    if opts.fulltext and opts.web:
-        labels.append(f"öffentliche HTTPS-Originalseiten · maximal {opts.limit}")
+    if pages and opts.fulltext and opts.web:
+        labels.append(f"öffentliche HTTPS-Originalseiten · maximal {pages}")
     if opts.connector:
         from .tools import connector_result
 
@@ -373,6 +465,12 @@ def prepare_search(c, p, ctx, body):
             "inferences from documented evidence. The application adds a verified source list. "
             "Do not include a bibliography, URLs or tool calls."
         )
+        if saved:
+            ctx["messages"][0]["content"] += (
+                f" The first {len(saved)} sources are selected earlier excerpts. "
+                "Use the supplied retrieval dates. Do not claim a fresh check for them. "
+                "Only cite the current evidence. Earlier citation numbers in chat history are unrelated."
+            )
     count = len(body.models)
     if count > 1:
         labels.append(f"Abrufe pro Modell · {count} getrennte Läufe")
@@ -384,19 +482,19 @@ def prepare_search(c, p, ctx, body):
         "services": services,
         "options": opts.model_dump(),
         "maxCalls": count * len(queries) * calls,
-        "maxPages": count * (opts.limit if opts.web and opts.fulltext else len(opts.urls)),
+        "maxPages": count * pages,
+        "models": count,
+        "retained": saved,
+        "deep": deep,
     }
 
 
 def recent(date, period):
-    if not date or not period:
+    value = timestamp(date)
+    if value is None:
         return True
-    try:
-        parsed = datetime.fromisoformat(date)
-        delta = now() / 1000 - (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp()
-        return -86400 <= delta <= RANGES[period] * 86400
-    except (ValueError, TypeError, OverflowError, OSError):
-        return True
+    delta = now() / 1000 - value
+    return -86400 <= delta and (not period or delta <= RANGES[period] * 86400)
 
 
 def normalize_results(data, opts, social=False):
@@ -543,13 +641,39 @@ async def query_provider(p, kind, expected, query, opts, guard):
     return normalize_results(data, opts, profile == "x")
 
 
+class QueryPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(max_length=4096)
+    auto: bool = False
+    builtin: dict | None = None
+
+
+@router.post("/research/terms")
+def preview_terms(body: QueryPreview, p: User):
+    """Local only. Never dispatch, log or persist the original query."""
+    p.need("web")
+    preview = _preview(body.text, body.auto)
+    if body.auto:
+        from .chat_files import requested_files
+
+        if requested_files(body.text):
+            preview["query"] = _preview(document_terms(body.text), True)["query"]
+    if body.builtin is not None:
+        from .builtin_search import targets
+
+        preview["targets"] = targets(options(body.builtin))
+        check(preview["targets"], "Keine Suchdienste für diese Filter verfügbar", 422)
+    return preview
+
+
 class TestQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
     query: str = Field(min_length=1, max_length=260)
-    project: str | None = None
-    chat: str | None = None
+    project: str | None = Field(default=None, min_length=1, max_length=64)
+    chat: str | None = Field(default=None, min_length=1, max_length=64)
     consent: bool = False
-    connection: str
-    rev: int
+    connection: str = Field(min_length=1, max_length=64)
+    rev: int = Field(ge=1)
     profile: str = Field(min_length=1, max_length=250)
     search: dict = {}
 
@@ -558,8 +682,9 @@ class TestQuery(BaseModel):
 async def test_query(body: TestQuery, p: User):
     check(body.consent, "Suchabfrage ausdrücklich bestätigen", 428)
     opts = options(body.search)
+    opts.fulltext = False  # Diagnostics never load an original page.
     check(
-        opts.web and not (opts.social or opts.urls or opts.connector),
+        opts.web and not (opts.social or opts.urls or opts.connector or opts.previous or opts.keep),
         "Nur eine Testabfrage zugelassen",
         422,
     )
@@ -568,12 +693,16 @@ async def test_query(body: TestQuery, p: User):
         with db() as c:
             user = current(c, p.session)
             user.need("web")
-            for oid, kind in ((body.chat, "chat"), (body.project, "project")):
-                if oid:
-                    check(
-                        not policy_local(c, require(c, user, oid, kind, "edit")),
-                        "Nur lokal · Websuche gesperrt",
-                    )
+            project = body.project
+            if body.chat:
+                chat = require(c, user, body.chat, "chat", "edit")
+                check(not policy_local(c, chat), "Nur lokal · Websuche gesperrt")
+                check(not project or project == chat["project"], "Projektbezug geändert", 409)
+                project = chat["project"]
+            if project:
+                item = require(c, user, project, "project", "edit")
+                check(not policy_local(c, item), "Nur lokal · Websuche gesperrt")
+                check(not item["meta"].get("isolated"), "Nur Projektwissen · keine Webquellen")
 
     guard()
     with db() as c:
@@ -587,10 +716,19 @@ async def test_query(body: TestQuery, p: User):
     start = now()
     try:
         async with asyncio.timeout(opts.timeout):
-            matches = await query_provider(p, "search", desc, terms(body.query), opts, guard)
+            query = terms(body.query)
+            matches = await query_provider(p, "search", desc, query, opts, guard)
     except TimeoutError:
         raise HTTPException(504, "Suchdienst antwortet zu langsam") from None
-    return {"count": min(opts.limit, len(matches)), "ms": now() - start, "message": desc["profile"]}
+    guard()
+    if opts.datedOnly:
+        matches = [hit for hit in matches if timestamp(hit.get("published")) is not None]
+    return {
+        "count": min(opts.limit, len(matches)),
+        "ms": now() - start,
+        "message": desc["profile"],
+        "query": query,
+    }
 
 
 def extract_page(data, mime, encoding, queries):
@@ -604,28 +742,55 @@ def extract_page(data, mime, encoding, queries):
         dom = BeautifulSoup(text, "html.parser")
         if dom.title:
             title = clean_text(dom.title.get_text(" "), 145)
-        stamp = dom.select_one("meta[property='article:published_time'], meta[name='date'], time[datetime]")
-        if stamp:
-            published = clean_text(stamp.get("content") or stamp.get("datetime"), 48)
+        check(
+            not dom.select_one("form#challenge-form, #cf-challenge-running, #challenge-running")
+            and not re.fullmatch(
+                r"(?i)(?:access denied|403 forbidden|just a moment\.{0,3}|captcha|security check)", title
+            ),
+            "Zugangsprüfung der Quelle · kein Seitentext",
+            502,
+        )
+        # A calendar, an event or another story on an overview page must
+        # never be mistaken for the publication date of the current article.
+        for selector in (
+            "meta[property='article:published_time']",
+            "meta[name='date']",
+            "meta[itemprop='datePublished']",
+        ):
+            stamp = dom.select_one(selector)
+            if stamp and timestamp(stamp.get("content")) is not None:
+                published = clean_text(stamp.get("content"), 48)
+                break
         for tag in dom.select(
-            "script,style,noscript,svg,template,object,form,nav,iframe,footer,header,[hidden],[aria-hidden=true]"
+            "script,style,noscript,svg,template,object,form,nav,iframe,footer,body > header,[hidden],[aria-hidden=true]"
         ):
             tag.decompose()
-        root = dom.find("article") or dom.find("main") or dom.body or dom
+        root = dom.find("main") or dom.body or dom
+        articles = root.find_all("article", limit=2)
+        if len(articles) == 1 and root.name != "main":
+            root = articles[0]
+        if len(articles) < 2 and not published:
+            stamp = root.select_one("time[itemprop=datePublished][datetime], time[pubdate][datetime]")
+            if stamp and timestamp(stamp.get("datetime")) is not None:
+                published = clean_text(stamp.get("datetime"), 48)
         text = root.get_text("\n", strip=True)
-    blocks = [clean_text(x, 1600) for x in text.splitlines() if x.strip()][:1200]
-    words = set(re.findall(r"\w{3,}", " ".join(queries).lower()))
+    from .web_crawler import blocks_for, passages
+
+    blocks = blocks_for(text)
+    words = set(re.findall(r"\w{3,}", " ".join(queries).lower())[:64])
 
     def rank(i):
-        matches = sum(w in blocks[i].lower() for w in words)
+        line = blocks[i].lower()
+        matches = sum(w in line for w in words)
         return matches, min(180, len(blocks[i]))
 
     if not title:
         title = blocks[0][:95] if blocks else ""
-    first = max(range(len(blocks)), key=rank) if blocks and words else 0
-    from .web_crawler import passages
-
-    excerpt = clean_text(passages(blocks, words) or " ".join(blocks[first : first + 12]), 1200)
+    selected = passages(blocks, words)
+    if not selected:
+        first = max(range(len(blocks)), key=rank) if blocks and words else 0
+        selected = " ".join(blocks[first : first + 12])
+    excerpt = clean_text(selected, 1200)
     check(excerpt, "Kein lesbarer Seitentext", 502)
     return {"kind": "fulltext", "text": excerpt, "published": published, "title": title, "fetched": now()}
 
@@ -718,7 +883,7 @@ async def investigate(p, ctx, body, guard, progress):
     plan = ctx["search"]
     opts = options(plan["options"])
     opts._builtin = plan.get("builtin", False)
-    started = now()
+    deep = plan.get("deep", False)
     deadline = asyncio.get_running_loop().time() + opts.timeout
     events = []
     accepted = []
@@ -726,19 +891,36 @@ async def investigate(p, ctx, body, guard, progress):
     seen = set()
     seen_text = set()
     later = []
-    visits = 0
-    stop = _stops[ctx["jid"]] = asyncio.Event()
+    flow = _active[ctx["jid"]] = Flow(plan, opts)
 
-    def packet():
+    def packet(*, intermediate=False):
         sources = fit_sources(accepted)
-        return {"sources": sources, "failed": failures.copy(), "conflicts": conflicts(sources)}
+        if intermediate:
+            # A revoked or expired connector must leave no excerpt or derived
+            # numeric claims in interrupted progress packets or their exports.
+            sources = [s for s in sources if s["kind"] != "connector"]
+        result = {
+            "sources": sources,
+            "failed": failures.copy(),
+            "conflicts": conflicts(sources),
+            "quality": quality(sources),
+        }
+        if deep:
+            result["research"] = flow.summary()
+        return result
 
     def event(text, phase="search", host=None):
         guard()
         if events:
             events[-1].pop("packet", None)
         events.append(
-            {"text": text, "phase": phase, "host": host, "ms": now() - started, "packet": packet()}
+            {
+                "text": text,
+                "phase": phase,
+                "host": host,
+                "ms": now() - flow.started,
+                "packet": packet(intermediate=True),
+            }
         )
         progress(events)
 
@@ -748,18 +930,33 @@ async def investigate(p, ctx, body, guard, progress):
         event(origin + " · " + reason)
 
     def push(item):
-        token = " ".join(item["text"].lower().split())
-        if token and token not in seen_text and len(accepted) < opts.limit:
-            seen_text.add(token)
-            accepted.append(item)
-            event(item["origin"] + " · " + item["title"][:90], "analyze")
+        if item["kind"] != "connector" and opts.datedOnly and timestamp(item.get("published")) is None:
+            flow.undated += 1
+            return
+        token = " ".join(item["text"].casefold().split())
+        if not token or len(accepted) >= opts.limit:
+            return
+        url = item.get("url", "").rstrip("/")
+        if token in seen_text or (url and any(row["url"].rstrip("/") == url for row in accepted)):
+            flow.duplicates += 1
+            return
+        # A long URL or title may exhaust the model's byte budget. Never count
+        # an invisible citation toward the source limit or against later entries.
+        if len(fit_sources([*accepted, item])) <= len(accepted):
+            unavailable(item["origin"], "Beleg überschreitet das Textbudget")
+            return
+        if url:
+            seen.add(url)
+        seen_text.add(token)
+        accepted.append(item)
+        flow.collected = True
+        event(item["origin"] + " · " + item["title"][:90], "analyze")
 
     async def accept(hit, original=False):
-        nonlocal visits
-        if stop.is_set() or len(accepted) >= opts.limit:
+        if len(accepted) >= opts.limit or not await flow.checkpoint(event):
             return
-        if original or (opts.fulltext and hit["kind"] == "snippet" and visits < opts.limit):
-            visits += 1
+        if original or (opts.fulltext and hit["kind"] == "snippet" and flow.pages < flow.maximum):
+            flow.pages += 1
             event("Originalseite prüfen · " + hit["origin"], "fetch", hit["origin"])
             try:
                 # Leave time to retain the search excerpt before the outer deadline.
@@ -768,6 +965,8 @@ async def investigate(p, ctx, body, guard, progress):
                 if page["published"] and not recent(page["published"], opts.period):
                     unavailable(hit["origin"], "Außerhalb des Zeitraums")
                     return
+                if timestamp(page.get("published")) is None:
+                    page.pop("published", None)
                 hit = {**hit, **{k: v for k, v in page.items() if v}}
             except TimeoutError:
                 unavailable(hit["origin"], "Zeitlimit für Seitenabruf erreicht")
@@ -777,6 +976,9 @@ async def investigate(p, ctx, body, guard, progress):
         push(hit)
 
     async def retrieve():
+        for cached in plan.get("retained", []):
+            flow.reused += 1
+            push(cached)
         if opts.connector:
             from .tools import connector_result
 
@@ -788,14 +990,14 @@ async def investigate(p, ctx, body, guard, progress):
                 {
                     "origin": row["name"],
                     "title": row["name"],
-                    "text": clean_text(encode(row["result"]), 1200),
+                    "text": clean_text(row["excerpt"], 1200),
                     "kind": "connector",
                     "url": "",
                     "fetched": row["created"],
                 }
             )
         for url in opts.urls:
-            if stop.is_set():
+            if flow.finish.is_set():
                 return
             _, host = public_url(url, opts)
             seen.add(url.rstrip("/"))
@@ -810,54 +1012,89 @@ async def investigate(p, ctx, body, guard, progress):
                 },
                 True,
             )
-        jobs = [(kind, desc, q) for q in plan["queries"] for kind, desc in plan["services"].items()]
-        for n, (kind, desc, q) in enumerate(jobs, 1):
-            if stop.is_set() or len(accepted) >= opts.limit:
-                break
-            event(f"Suchlauf {n}/{len(jobs)} · {q}")
+        check_next = False
+        for step, (kind, desc, q) in zip(flow.steps, flow.jobs, strict=True):
+            if step["status"] == "skipped":
+                continue
+            if len(accepted) >= opts.limit:
+                step["status"] = "limit"
+                continue
+            if not await flow.checkpoint(event, automatic=check_next):
+                return
+            check_next = False
+            if step["status"] == "skipped":
+                continue
+            n = step["number"]
+            step["status"] = "active"
+            event(f"Suchlauf {n}/{len(flow.jobs)} · {q}")
+            check_next = opts.checkpoints
             try:
                 rows = await query_provider(p, kind, desc, q, opts, guard)
             except HTTPException as e:
                 guard()
                 if e.status_code not in (502, 504):
                     raise
+                step["status"] = "failed"
                 unavailable(desc["target"], e.detail)
                 continue
-            hosts = {x["origin"] for x in accepted}
-            # Give later approved steps a chance to provide independent evidence.
-            rows.sort(key=lambda hit: (hit["origin"] in hosts, not bool(hit["published"])))
-            count = max(1, (opts.limit - len(accepted)) // (len(jobs) - n + 1))
+            step["hits"] = len(rows)
+            pending = len(flow.pending())
+            count = max(1, (opts.limit - len(accepted)) // (pending + 1))
+            candidates = []
             for hit in rows:
-                if stop.is_set():
-                    return
                 token = hit["url"].rstrip("/")
                 if token in seen:
+                    flow.duplicates += 1
                     continue
                 seen.add(token)
-                if count > 0:
-                    await accept(hit)
-                    count -= 1
-                elif len(later) < 36:
-                    later.append(hit)
+                candidates.append(hit)
+            while candidates and count > 0 and len(accepted) < opts.limit:
+                # Re-evaluate independence after each successful page, not just
+                # once per provider. The next request still uses approved terms.
+                hosts = {x["origin"].removeprefix("www.") for x in accepted}
+                i = min(
+                    range(len(candidates)),
+                    key=lambda i: (
+                        candidates[i]["origin"].removeprefix("www.") in hosts,
+                        timestamp(candidates[i].get("published")) is None,
+                    ),
+                )
+                before = len(accepted)
+                await accept(candidates.pop(i))
+                if flow.finish.is_set():
+                    return
+                count -= len(accepted) - before
+            later.extend(candidates[: 36 - len(later)])
+            step["status"] = "done" if rows else "empty"
         for hit in later:
-            if stop.is_set() or len(accepted) >= opts.limit:
+            if flow.finish.is_set() or len(accepted) >= opts.limit:
                 break
             await accept(hit)
+        await flow.checkpoint(event)
 
     try:
         event("Recherche gestartet")
         task = asyncio.create_task(retrieve())
-        signal = asyncio.create_task(stop.wait())
+        signal = asyncio.create_task(flow.finish.wait())
         try:
             finished, _ = await asyncio.wait(
                 [task, signal], timeout=opts.timeout, return_when=asyncio.FIRST_COMPLETED
             )
             if task in finished:
                 await task
-            elif signal in finished:
+            if flow.finish.is_set():
+                flow.status = "partial"
                 event("Zwischenstand zur Auswertung übernommen")
+            elif task not in finished:
+                paused = flow.status in ("paused", "pausing")
+                flow.status = "timeout"
+                unavailable("Recherche", "Pausenzeit abgelaufen" if paused else "Zeitlimit erreicht")
+                # A pause does not extend the budget or grant permission to send
+                # the evidence to a model if time runs out while awaiting input.
+                if paused:
+                    raise asyncio.CancelledError
             else:
-                unavailable("Recherche", "Zeitlimit erreicht")
+                flow.status = "done"
         finally:
             task.cancel()
             signal.cancel()
@@ -866,22 +1103,50 @@ async def investigate(p, ctx, body, guard, progress):
         result = packet()
         if not result["sources"]:
             reason = failures[0]["reason"] if failures else "Suche oder Filter ändern"
+            if flow.undated:
+                reason = "Keine Quelle mit überprüfbarem Veröffentlichungsdatum"
             raise HTTPException(502, "Keine erreichbaren, belegbaren Quellen · " + reason)
         event(f"{len(result['sources'])} Belege ausgewählt", "analyze")
         return result
     finally:
-        _stops.pop(ctx["jid"], None)
+        _active.pop(ctx["jid"], None)
 
 
-@router.post("/research/{jid}/complete")
-async def complete(jid: str, p: User):
+def active_flow(jid, p, *, deep=True):
     from .chat import verify_job
 
     with db() as c:
         user, _, _ = verify_job(c, jid)
-        check(user.session == p.session)
-    check(jid in _stops, "Recherche bereits abgeschlossen", 409)
-    _stops[jid].set()
+        check(user.session == p.session and p.scope is None)
+        if deep:
+            user.need("research")
+    flow = _active.get(jid)
+    check(not deep or flow and flow.deep, "Keine mehrstufige Recherche", 409)
+    check(
+        flow and flow.status in ("paused", "pausing", "running") and not flow.finish.is_set(),
+        "Recherche bereits abgeschlossen",
+        409,
+    )
+    return flow
+
+
+@router.get("/research/{jid}/control")
+async def pending(jid: str, p: User):
+    flow = active_flow(jid, p)
+    check(flow.status == "paused", "Recherche ist nicht pausiert", 409)
+    return {"revision": flow.revision, "pending": flow.pending()}
+
+
+@router.post("/research/{jid}/control")
+async def intervene(jid: str, body: Intervention, p: User):
+    return active_flow(jid, p).change(body)
+
+
+@router.post("/research/{jid}/complete")
+async def complete(jid: str, p: User):
+    flow = active_flow(jid, p, deep=False)
+    check(flow.collected, "Noch keine Belege für eine Auswertung", 409)
+    flow.finish.set()
     return {"ok": True}
 
 
@@ -915,6 +1180,7 @@ def check_citations(text, extra):
     text = URL.sub(link, text)
     text = re.sub(r"\[(\d{1,8})\]", lambda m: cited(int(m.group(1))), text)
     extra["uncited"] = bad or not found
+    extra["citations"] = sorted(found)
     return text
 
 
@@ -932,11 +1198,7 @@ def report(mid: str, p: User, format: Literal["docx", "pdf"] = "docx"):
             require(c, user, msg["chat"], "chat")
             clean = accessible(c, user, msg)
             meta = clean["meta"]
-            packet = (
-                meta
-                if meta.get("sources")
-                else next((e["packet"] for e in reversed(meta.get("events", [])) if e.get("packet")), {})
-            )
+            packet = evidence(meta)
             check(packet.get("sources"), "Keine verfügbaren Belege", 404)
             return clean["text"], packet, clean["state"]
 

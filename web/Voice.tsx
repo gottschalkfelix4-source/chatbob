@@ -22,7 +22,13 @@ import { t, call, type Obj, type Msg, type Ref, notify } from "./api";
 import { voiceCommand, visibleFile } from "./voiceCommands";
 import { type Hub, useHub } from "./state";
 import { Icon, Issue, Modal } from "./ui";
-import { microphoneConstraints } from "./microphone";
+import {
+  captureContext,
+  captureRate,
+  captureFrame,
+  connectMicrophone,
+  MissingMicrophone,
+} from "./microphone";
 import { officeSelection } from "./officeSelection";
 import VoiceFocus, { type VoiceTurn } from "./VoiceFocus";
 import VoiceOrb, { speechEnvelope } from "./VoiceOrb";
@@ -95,6 +101,8 @@ type Session = {
   processing: boolean;
   scope?: Obj;
   selection?: string;
+  inputContext?: string;
+  cameraContext?: string;
   pendingRefs?: Source[];
   turn?: Turn;
   playing?: {
@@ -152,28 +160,25 @@ function destination(h: Hub, mode: string) {
   ]);
 }
 
-function explain(e: unknown) {
-  switch ((e as Error).name) {
-    case "NotAllowedError":
-    case "SecurityError":
-      return t(
-        "Mikrofon gesperrt. Erlaube den Zugriff in den Website-Einstellungen.",
-        "Microphone denied. Allow it in site settings.",
-      );
-    case "NotReadableError":
-      return t(
-        "Mikrofon belegt. Schließe andere Aufnahmeprogramme.",
-        "Microphone busy. Close other recording applications.",
-      );
-    case "OverconstrainedError":
-    case "NotFoundError":
-      return t(
-        "Kein passendes Mikrofon gefunden. Gerät anschließen oder Systemstandard wählen.",
-        "No matching microphone found. Connect a device or choose the system default.",
-      );
-    default:
-      return (e as Error).message;
-  }
+function inputContext(h: Hub) {
+  return JSON.stringify([
+    h.cid,
+    h.leaf,
+    h.project?.id,
+    h.collection?.id,
+    h.collection?.rev,
+    h.assistant?.id,
+    h.assistant?.rev,
+    h.assistant?.releaseId,
+    h.temp,
+    h.local,
+  ]);
+}
+function enableInput(s: Session, pending: boolean) {
+  const available = !pending && !s.muted && !s.review && (!s.manual || s.held);
+  s.stream?.getAudioTracks().forEach((track) => {
+    track.enabled = available;
+  });
 }
 
 export default function Voice(props: Props) {
@@ -194,6 +199,7 @@ export default function Voice(props: Props) {
     [paused, pause] = useState(false),
     [full, focus] = useState(false);
   const [language, choose] = useState(prefs.speechLang || "auto");
+  const [fallback, offerDefault] = useState("");
   const meter = useRef<HTMLMeterElement>(null);
   const volume = useRef(0);
   const jumping = useRef(false);
@@ -204,6 +210,7 @@ export default function Voice(props: Props) {
   function valid(s: Session) {
     return (
       current.current === s &&
+      latest.current.h.can("voice") &&
       !document.hidden &&
       s.target === destination(latest.current.h, s.mode)
     );
@@ -223,6 +230,8 @@ export default function Voice(props: Props) {
     s.held = false;
     hearing("idle");
     s.selection = undefined;
+    s.inputContext = undefined;
+    if (current.current === s) enableInput(s, latest.current.props.pending);
     s.scope = undefined;
     s.vad?.reset();
     s.stt?.abort();
@@ -284,6 +293,7 @@ export default function Voice(props: Props) {
         x.onended = null;
         x.stop();
       });
+      if (s.context) s.context.onstatechange = null;
       if (s.context && s.context.state !== "closed")
         void s.context.close().catch(() => {});
     }
@@ -295,6 +305,7 @@ export default function Voice(props: Props) {
     err("");
     mute(false);
     focus(false);
+    offerDefault("");
     sound(true);
   }
   function end() {
@@ -314,7 +325,7 @@ export default function Voice(props: Props) {
         ),
     );
   }
-  function begin(which: string, m?: Msg) {
+  function begin(which: string, m?: Msg, useDefault = false) {
     if (current.current) {
       const toggle = which === current.current.mode && which !== "read";
       end();
@@ -352,7 +363,8 @@ export default function Voice(props: Props) {
     }
     if (which !== "read") choose(h.user.prefs.speechLang || "auto");
     sub("");
-    void start(which, m);
+    offerDefault("");
+    void start(which, m, useDefault);
   }
 
   useLayoutEffect(() => {
@@ -390,6 +402,10 @@ export default function Voice(props: Props) {
     function mode(e: Event) {
       begin((e as CustomEvent<string>).detail);
     }
+    function blur() {
+      if (current.current?.held) abortPress(current.current);
+    }
+    window.addEventListener("blur", blur);
     window.addEventListener("bob:read", readingEvent);
     window.addEventListener("bob:hangup", off);
     window.addEventListener("bob:voice-sent", sent);
@@ -404,6 +420,7 @@ export default function Voice(props: Props) {
       window.removeEventListener("bob:voice-mode", mode);
       window.removeEventListener("pagehide", end);
       window.removeEventListener("offline", disconnected);
+      window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", hidden);
       destroy(false);
     };
@@ -423,17 +440,20 @@ export default function Voice(props: Props) {
       end();
       return;
     }
+    if (h.dialog?.type === "screen" || h.dialog?.type === "camera")
+      s.cameraContext ??= inputContext(h);
+    if (s.cameraContext && s.cameraContext !== inputContext(h)) {
+      end();
+      return;
+    }
+    if (!props.pending) s.cameraContext = undefined;
     if (props.pending) focus(false);
   });
   useLayoutEffect(() => {
     const s = current.current;
     if (!s?.stream) return;
     if (props.pending || muted || s.review) resetInput(s);
-    s.stream
-      .getAudioTracks()
-      .forEach(
-        (track) => (track.enabled = !props.pending && !muted && !s.review),
-      );
+    enableInput(s, props.pending);
     if (
       !props.pending &&
       !s.review &&
@@ -642,6 +662,26 @@ export default function Voice(props: Props) {
     respond(s, s.turn, m.text, m.state === "done");
   }, [props.answer?.text, props.answer?.state, props.answer?.id]);
 
+  function sameInput(s: Session) {
+    const { props, h } = latest.current;
+    if (
+      s.inputContext === inputContext(h) &&
+      (s.mode !== "talk" || s.selection === officeSelection(h.doc)?.anchor) &&
+      JSON.stringify(s.scope) ===
+        JSON.stringify(scope(h, props, h.catalog.services.stt))
+    )
+      return true;
+    resetInput(s);
+    sub("");
+    status("listen");
+    err(
+      t(
+        "Der Gesprächskontext hat sich geändert. Bitte noch einmal sprechen.",
+        "The chat context changed. Please speak again.",
+      ),
+    );
+    return false;
+  }
   async function transcribe(
     s: Session,
     frames: Float32Array[],
@@ -658,13 +698,18 @@ export default function Voice(props: Props) {
     )
       return;
     if (partial && (!s.preview || s.stt)) return;
+    if (!sameInput(s)) return;
     const ctrl = new AbortController(),
       data = new FormData();
     s.stt?.abort();
     s.stt = ctrl;
     data.append("scope", JSON.stringify(s.scope));
     data.append("language", latest.current.language);
-    data.append("file", wav(frames, s.context.sampleRate), "voice.wav");
+    data.append(
+      "file",
+      wav(frames, captureRate(s.context.sampleRate)),
+      "voice.wav",
+    );
     if (!partial) {
       s.processing = true;
       hearing("recognizing");
@@ -681,22 +726,7 @@ export default function Voice(props: Props) {
       if (!valid(s) || ctrl.signal.aborted || s.stt !== ctrl) return;
       const { props, h } = latest.current;
       if (!s.scope || s.muted || props.pending || s.review) return;
-      if (
-        (s.mode === "talk" && s.selection !== officeSelection(h.doc)?.anchor) ||
-        JSON.stringify(s.scope) !==
-          JSON.stringify(scope(h, props, h.catalog.services.stt))
-      ) {
-        resetInput(s);
-        sub("");
-        status("listen");
-        err(
-          t(
-            "Der Gesprächskontext hat sich geändert. Bitte noch einmal sprechen.",
-            "The chat context changed. Please speak again.",
-          ),
-        );
-        return;
-      }
+      if (!sameInput(s)) return;
       const text = r.text.trim();
       if (!partial) hearing("idle");
       if (!text) {
@@ -760,7 +790,15 @@ export default function Voice(props: Props) {
       if (valid(s) && s.stt === ctrl && !s.turn && !s.review) status("listen");
     } catch (e) {
       if (!partial && !ctrl.signal.aborted && s.stt === ctrl)
-        lost(s, (e as Error).message);
+        lost(
+          s,
+          e instanceof TypeError
+            ? t(
+                "Spracherkennung nicht erreichbar. Prüfe die Netzwerkverbindung.",
+                "Transcription unavailable. Check your connection.",
+              )
+            : (e as Error).message,
+        );
     } finally {
       if (s.stt === ctrl) {
         s.stt = undefined;
@@ -795,6 +833,7 @@ export default function Voice(props: Props) {
     if (event.onset) {
       interrupt(s);
       s.scope = scope(h, props, h.catalog.services.stt);
+      s.inputContext = inputContext(h);
       s.selection = officeSelection(h.doc)?.anchor;
       hearing("recording");
       reply(false);
@@ -810,7 +849,7 @@ export default function Voice(props: Props) {
     } else if (player?.hold) {
       // A soft consonant or a short break between words can split adjacent
       // syllables. Allow that break while bounding any unconfirmed hold.
-      const step = (1000 * samples.length) / s.context.sampleRate;
+      const step = (1000 * samples.length) / captureRate(s.context.sampleRate);
       player.hold.elapsed += step;
       player.hold.quiet = event.sustained ? 0 : player.hold.quiet + step;
       if (player.hold.quiet >= 420 || player.hold.elapsed >= 940) {
@@ -819,13 +858,16 @@ export default function Voice(props: Props) {
           resume(s, player.audio);
       }
     }
+    if (event.discarded) resetInput(s);
     if (event.preview) void transcribe(s, event.preview, true);
-    if (event.complete)
+    if (event.complete) {
+      if (s.manual) pushEnd(s);
       void transcribe(s, event.complete, false, event.tooLong);
+    }
   }
 
   const allowedTts = !!sv.tts && !(h.local && sv.tts.external);
-  async function start(request: string, msg?: Msg) {
+  async function start(request: string, msg?: Msg, useDefault = false) {
     if (!request || current.current || document.hidden) return;
     const { h } = latest.current,
       prefs = h.user.prefs;
@@ -863,44 +905,22 @@ export default function Voice(props: Props) {
         respond(s, s.turn, msg.text, true);
         return;
       }
-      if (!isSecureContext || !navigator.mediaDevices?.getUserMedia)
-        throw Error(
-          t(
-            "Mikrofonzugriff erfordert HTTPS oder localhost. Eine lokale IP über HTTP reicht nicht.",
-            "Microphone access requires HTTPS or localhost. A local IP over HTTP is insufficient.",
-          ),
-        );
-      if (
-        typeof AudioContext === "undefined" ||
-        typeof AudioWorkletNode === "undefined"
-      )
-        throw Error(
-          t(
-            "Dieser Browser unterstützt keine Audioaufnahme per AudioWorklet.",
-            "This browser does not support AudioWorklet capture.",
-          ),
-        );
-      const ac = new AudioContext();
+      const ac = captureContext();
       s.context = ac;
-      await ac.resume();
-      if (!valid(s)) return;
-      await ac.audioWorklet.addModule(
-        new URL("./capture.js", document.baseURI).href,
+      const stream = await connectMicrophone(
+        ac,
+        h.user.id,
+        useDefault,
+        () => valid(s),
+        (e) => lost(s, e.message),
       );
-      if (!valid(s)) return;
-      const stream = await navigator.mediaDevices.getUserMedia(
-        microphoneConstraints(h.user.id),
-      );
+      if (!stream) return;
       if (!valid(s)) {
         stream.getTracks().forEach((x) => x.stop());
         return;
       }
       s.stream = stream;
       const track = stream.getAudioTracks()[0];
-      if (!track || track.readyState === "ended")
-        throw new DOMException("No microphone", "NotFoundError");
-      track.onended = () =>
-        lost(s, t("Mikrofon getrennt.", "Microphone disconnected."));
       // If the device cannot confirm echo cancellation, do not listen to the
       // loudspeaker hands-free. Holding the key also cuts playback immediately.
       if (
@@ -917,22 +937,28 @@ export default function Voice(props: Props) {
           ),
         );
       }
+      enableInput(s, latest.current.props.pending);
       const source = ac.createMediaStreamSource(stream),
         worklet = new AudioWorkletNode(ac, "chatbob-capture");
       s.node = worklet;
       s.vad = new VoiceActivity(
-        ac.sampleRate,
+        captureRate(ac.sampleRate),
         Math.min(0.12, Math.max(0.005, Number(prefs.threshold) || 0.028)),
         Math.min(2200, Math.max(250, Number(prefs.silence) || 750)),
+        s.preview,
       );
-      worklet.port.onmessage = (e) => frame(s, e.data);
+      worklet.port.onmessage = (e) =>
+        frame(s, captureFrame(e.data, ac.sampleRate));
       worklet.onprocessorerror = () =>
         lost(s, t("Audioaufnahme angehalten.", "Audio capture stopped."));
       source.connect(worklet);
       worklet.connect(ac.destination);
       status("listen");
     } catch (e) {
-      if (current.current === s) lost(s, explain(e));
+      if (current.current === s) {
+        lost(s, (e as Error).message);
+        if (e instanceof MissingMicrophone) offerDefault(request);
+      }
     }
   }
 
@@ -940,9 +966,6 @@ export default function Voice(props: Props) {
     s.muted = !s.muted;
     resetInput(s);
     mute(s.muted);
-    s.stream
-      ?.getAudioTracks()
-      .forEach((x) => (x.enabled = !s.muted && !props.pending && !s.review));
     if (!s.playing && !s.turn && !s.review) {
       sub("");
       status("listen");
@@ -958,10 +981,15 @@ export default function Voice(props: Props) {
     } else err("");
   }
   function resume(s: Session, audio: HTMLAudioElement) {
-    void audio.play().catch((e) => {
+    void audio.play().catch(() => {
       if (valid(s) && s.playing?.audio === audio) {
         pause(true);
-        err(explain(e));
+        err(
+          t(
+            "Wiedergabe blockiert. Prüfe die Audiofreigabe der Website.",
+            "Playback blocked. Check this site's audio permissions.",
+          ),
+        );
       }
     });
   }
@@ -976,7 +1004,18 @@ export default function Voice(props: Props) {
   function pushStart(s: Session) {
     if (s.muted || s.review || props.pending || s.processing || s.held) return;
     s.held = true;
+    enableInput(s, props.pending);
     interrupt(s);
+  }
+  function pushEnd(s: Session) {
+    if (!s.held) return;
+    s.held = false;
+    enableInput(s, props.pending);
+  }
+  function abortPress(s: Session) {
+    if (!s.held) return;
+    resetInput(s);
+    sub("");
   }
   function stop(s: Session) {
     if (s.mode === "read" || !s.stream) {
@@ -1019,6 +1058,21 @@ export default function Voice(props: Props) {
           </Icon>
         </div>
         <Issue error={error} />
+        {fallback && (
+          <button
+            className="defaultMic"
+            type="button"
+            onClick={() => {
+              props.setMode(fallback);
+              begin(fallback, undefined, true);
+            }}
+          >
+            {t(
+              "Einmal mit Standardmikrofon starten",
+              "Use default microphone once",
+            )}
+          </button>
+        )}
       </div>
     );
   const approval = props.pending || s.review;
@@ -1145,6 +1199,14 @@ export default function Voice(props: Props) {
           </Icon>
         </div>
       </div>
+      {state === "connect" && !full && s.mode !== "read" && (
+        <small>
+          {t(
+            "Falls der Browser fragt, erlaube den Mikrofonzugriff.",
+            "Allow microphone access if your browser asks.",
+          )}
+        </small>
+      )}
       {full && (
         <VoiceFocus
           orb={orb}
@@ -1188,25 +1250,20 @@ export default function Voice(props: Props) {
                   pushStart(s);
                 }
               }}
-              onPointerUp={() => {
-                s.held = false;
-              }}
-              onPointerCancel={() => resetInput(s)}
-              onLostPointerCapture={() => {
-                s.held = false;
-              }}
+              onPointerUp={() => pushEnd(s)}
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerCancel={() => abortPress(s)}
+              onLostPointerCapture={() => abortPress(s)}
               onKeyDown={(e) => {
                 if (e.key === " " || e.key === "Enter") {
                   e.preventDefault();
-                  pushStart(s);
+                  if (!e.repeat) pushStart(s);
                 }
               }}
-              onKeyUp={() => {
-                s.held = false;
+              onKeyUp={(e) => {
+                if (e.key === " " || e.key === "Enter") pushEnd(s);
               }}
-              onBlur={() => {
-                s.held = false;
-              }}
+              onBlur={() => abortPress(s)}
             >
               {t("Zum Sprechen halten", "Hold to speak")}
             </button>
@@ -1224,12 +1281,14 @@ export default function Voice(props: Props) {
             </button>
           )}
           {!full && caption && (
-            <p
-              className="voiceCaption grow"
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              <small>{speaking ? t("Antwort", "Reply") : t("Du", "You")}</small>{" "}
+            <p className="voiceCaption grow" aria-live="off">
+              <small>
+                {speaking
+                  ? t("Antwort", "Reply")
+                  : input === "partial"
+                    ? t("Du · vorläufig", "You · interim")
+                    : t("Du", "You")}
+              </small>{" "}
               {caption.slice(-280)}
             </p>
           )}

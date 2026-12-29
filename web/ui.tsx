@@ -1,4 +1,7 @@
 import {
+  createContext,
+  useContext,
+  useId,
   useEffect,
   useState,
   useRef,
@@ -23,6 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { t, fail, run, type Obj } from "./api";
+import { displayError } from "./errorMessages";
 export function Brand({
   small = false,
   name = "Chatbob",
@@ -64,16 +68,27 @@ export function Busy({ text }: { text?: string }) {
   );
 }
 export function Issue({
+  id,
   error,
   retry,
 }: {
+  id?: string;
   error: unknown;
   retry?: () => void;
 }) {
   return (
-    <div className="issue" role="alert">
+    <div id={id} className="issue" role="alert">
       <AlertCircle />
-      <span>{String((error as Error)?.message || error)}</span>
+      <span>
+        {displayError(
+          String(
+            (error as { detail?: string })?.detail ||
+              (error as Error)?.message ||
+              error,
+          ),
+          t("de", "en"),
+        )}
+      </span>
       {retry && (
         <button onClick={retry}>{t("Erneut versuchen", "Retry")}</button>
       )}
@@ -110,6 +125,30 @@ export function KindIcon({ ext = "" }: { ext?: string }) {
           : File;
   return <I className={"fileicon " + x} />;
 }
+// Radix keeps a closed popup mounted for its exit animation. It must not
+// consume the next keyboard shortcut or prevent a composer focus return.
+export function hasOpenDialog(includeMenu = false) {
+  const open = ':not([inert],[aria-hidden="true"],[data-state="closed"])';
+  return !!document.querySelector(
+    (includeMenu ? ':is([role="dialog"],[role="menu"])' : '[role="dialog"]') +
+      open,
+  );
+}
+
+// Portalled menu items disappear before a lazy dialog can mount. Remember the
+// persistent menu button so keyboard users can return to it after closing.
+export function focusTrigger() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return null;
+  const popup = active.closest(".composerPopup");
+  if (popup?.id)
+    return document.querySelector<HTMLElement>(
+      `[aria-controls="${CSS.escape(popup.id)}"]`,
+    );
+  const id = active.closest('[role="menu"]')?.getAttribute("aria-labelledby");
+  return id ? document.getElementById(id) : active;
+}
+export const ModalOpener = createContext<HTMLElement | null>(null);
 export function Modal({
   title,
   close,
@@ -125,7 +164,9 @@ export function Modal({
   description?: string;
   restoreFocus?: () => boolean;
 }) {
-  const focus = useRef(document.activeElement);
+  const opener = useContext(ModalOpener);
+  const focus = useRef(opener ?? focusTrigger());
+  const descriptionId = useId();
   return (
     <Dialog.Root
       open
@@ -137,17 +178,22 @@ export function Modal({
         <Dialog.Overlay className="shade" />
         <Dialog.Content
           className={"dialog " + size}
-          aria-describedby={description ? "modal-desc" : undefined}
+          aria-describedby={description ? descriptionId : undefined}
           onCloseAutoFocus={(e) => {
-            if (restoreFocus && !restoreFocus()) {
-              e.preventDefault();
-              return;
-            }
+            e.preventDefault();
+            if (restoreFocus && !restoreFocus()) return;
+            if (document.activeElement?.closest('[role="dialog"]')) return;
             const el = focus.current;
-            if (el instanceof HTMLElement && el.isConnected) {
-              e.preventDefault();
+            if (
+              el?.isConnected &&
+              !el.closest("[hidden],[inert],:disabled") &&
+              el.getClientRects().length
+            )
               el.focus();
-            }
+            else if (document.activeElement === document.body)
+              document
+                .querySelector<HTMLElement>(".main[tabindex='-1']")
+                ?.focus({ preventScroll: true });
           }}
         >
           <div className="dialogHead">
@@ -159,7 +205,7 @@ export function Modal({
             </Dialog.Close>
           </div>
           {description && (
-            <Dialog.Description id="modal-desc">
+            <Dialog.Description id={descriptionId}>
               {description}
             </Dialog.Description>
           )}
@@ -271,6 +317,7 @@ export type Option = {
   label: string;
   icon?: LucideIcon;
   click: () => void | Promise<unknown>;
+  focusAfter?: () => HTMLElement | null;
   selected?: boolean;
   danger?: boolean;
   disabled?: boolean;
@@ -280,17 +327,22 @@ export function Drop({
   trigger,
   items,
   label,
+  open,
+  onOpenChange,
   focusTarget,
   align = "start",
 }: {
   trigger?: ReactNode;
   items: (Option | false | null | undefined)[];
   label?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   focusTarget?: () => HTMLElement | null;
   align?: "start" | "end" | "center";
 }) {
+  const selectedTarget = useRef<Option["focusAfter"]>(undefined);
   return (
-    <Menu.Root>
+    <Menu.Root open={open} onOpenChange={onOpenChange}>
       <Menu.Trigger asChild>
         {trigger || (
           <Icon label={label || t("Mehr", "More")}>
@@ -302,7 +354,8 @@ export function Drop({
         <Menu.Content
           className="menu"
           onCloseAutoFocus={(event) => {
-            const target = focusTarget?.();
+            const target = selectedTarget.current?.() ?? focusTarget?.();
+            selectedTarget.current = undefined;
             if (!target?.isConnected) return;
             event.preventDefault();
             target.focus({ preventScroll: true });
@@ -320,7 +373,10 @@ export function Drop({
                 className={"option " + (item.danger ? "danger" : "")}
                 key={i}
                 disabled={item.disabled}
-                onSelect={() => run(async () => item.click())}
+                onSelect={() => {
+                  selectedTarget.current = item.focusAfter;
+                  run(async () => item.click());
+                }}
               >
                 {I && <I />}
                 <span>
@@ -381,7 +437,9 @@ export function Toasts() {
       role={toast.kind === "error" ? "alert" : "status"}
     >
       {toast.kind === "error" ? <AlertCircle /> : <Check />}
-      {toast.message}
+      {toast.kind === "error"
+        ? displayError(String(toast.message), t("de", "en"))
+        : toast.message}
       {toast.undo && (
         <button
           onClick={() => {

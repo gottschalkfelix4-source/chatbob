@@ -142,6 +142,10 @@ function Context({ p }: { p: Props }) {
 }
 
 function detail(p: Props) {
+  if (p.state === "connect")
+    return p.mode === "read"
+      ? t("Vorlesen", "Read aloud")
+      : t("Warte auf Mikrofon", "Waiting for microphone");
   if (p.input === "partial") return t("Du · vorläufig", "You · interim");
   if (p.input === "recording") return t("Du sprichst", "You’re speaking");
   if (p.input === "recognizing") return t("Erkenne Sprache …", "Transcribing…");
@@ -198,7 +202,12 @@ export default function VoiceFocus(p: Props) {
   };
   const placeholder =
     p.state === "connect"
-      ? t("Verbindung wird hergestellt …", "Connecting…")
+      ? p.mode === "read"
+        ? t("Vorlesen wird vorbereitet …", "Preparing speech…")
+        : t(
+            "Falls der Browser fragt, erlaube den Mikrofonzugriff.",
+            "Allow microphone access if your browser asks.",
+          )
       : p.state === "process"
         ? t("Einen Moment …", "One moment…")
         : p.input === "recording"
@@ -275,8 +284,7 @@ export default function VoiceFocus(p: Props) {
                 dir="auto"
                 className="voiceCaption"
                 ref={caption}
-                aria-live="polite"
-                aria-atomic="true"
+                aria-live="off"
               >
                 {p.caption || placeholder}
               </p>

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Plug,
   Plus,
@@ -15,6 +15,7 @@ import {
   Boxes,
   Play,
   KeyRound,
+  Gauge,
   CloudOff,
   Settings2,
 } from "lucide-react";
@@ -24,7 +25,7 @@ import {
   good,
   t,
   date,
-  lang,
+  region,
   patch,
   post,
   put,
@@ -35,7 +36,15 @@ import {
   useData,
   invalidate,
 } from "./api";
+import {
+  ProfileLimits,
+  Capacity,
+  TestModel,
+  RemoveProvider,
+  spendLabel,
+} from "./ProviderControls";
 import { useHub } from "./state";
+import { ProviderSetup } from "./ProviderSetup";
 import {
   CheckBox,
   Action,
@@ -162,6 +171,10 @@ export function Limits({ v, change }: { v: Obj; change: (v: Obj) => void }) {
         {t(
           "Leer lässt den Wert offen. Gruppenlimits bleiben wirksam.",
           "Blank leaves a limit unset. Group limits still apply.",
+        )}{" "}
+        {t(
+          "Ein gemeinsames Kostenlimit gilt je Zeitraum für eine Währung. Mit der ersten kostenpflichtigen Buchung steht die Währung fest. Kostenlose Aufträge bleiben möglich.",
+          "One currency applies to each shared spending window. The first paid reservation sets the currency. Free jobs remain available.",
         )}
       </p>
       <div className="matrix">
@@ -185,6 +198,22 @@ export function Limits({ v, change }: { v: Obj; change: (v: Obj) => void }) {
     </details>
   );
 }
+function ProviderRoutes({ routes }: { routes: Obj }) {
+  return (
+    <code className="route">
+      {routes.models}
+      <br />
+      {routes.chatOnce && (
+        <>
+          {routes.chatOnce}
+          <br />
+        </>
+      )}
+      {routes.chat}
+    </code>
+  );
+}
+
 export function ConnectionForm({
   o,
   personal,
@@ -196,7 +225,7 @@ export function ConnectionForm({
   personal: boolean;
   admin?: Obj;
   close: () => void;
-  after: (id: string) => void;
+  after: (saved: Obj, discover: boolean) => void;
 }) {
   const [d, set] = useState<Obj>({
     name: o?.name || "",
@@ -210,17 +239,46 @@ export function ConnectionForm({
     ...o?.meta,
   });
   const f = (k: string, v: any) => set((old) => ({ ...old, [k]: v }));
+  const audience = (items: Obj[], ids: string[] = []) => [
+    ...items,
+    ...ids
+      .filter((id) => !items.some((row) => row.id === id))
+      .map((id) => ({
+        id,
+        name: t("Entfernt · Zugang gesperrt", "Removed · access blocked"),
+      })),
+  ];
   const [routes, display] = useState<Obj>(),
+    [discover, setDiscover] = useState(true),
     [error, err] = useState(""),
     [busy, wait] = useState(false);
   useEffect(() => {
+    const request = new AbortController();
+    display(undefined);
     const timer = setTimeout(() => {
       if (d.url)
-        post("connections/preview", d)
-          .then(display)
-          .catch(() => display(undefined));
+        call(
+          "connections/preview",
+          "POST",
+          {
+            name: "Preview",
+            url: d.url,
+            protocol: d.protocol,
+            routes: d.routes,
+          },
+          request.signal,
+        )
+          .then((v) => {
+            if (!request.signal.aborted) display(v);
+          })
+          .catch(() => {
+            if (!request.signal.aborted) display(undefined);
+          });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
   }, [d.url, d.protocol, d.routes]);
   return (
     <Modal
@@ -237,12 +295,32 @@ export function ConnectionForm({
         autoComplete="off"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (
+            !personal &&
+            o?.id &&
+            (o.meta.restricted ||
+              o.meta.allowedGroups?.length ||
+              o.meta.allowedUsers?.length) &&
+            !d.restricted &&
+            !d.allowedGroups?.length &&
+            !d.allowedUsers?.length &&
+            !confirm(
+              t(
+                "Damit entfällt die letzte Zugangsbeschränkung der Verbindung. Alle mit passenden Modell- oder Dienstrechten können dieses Ziel nutzen. Fortfahren?",
+                "This removes the last connection restriction. Everyone with matching model or service permissions may use this destination. Continue?",
+              ),
+            )
+          )
+            return;
           wait(true);
           err("");
           try {
-            const r = await put("connections/" + (o?.id || "new"), d);
-            await invalidate("connections", "catalog");
-            after(r.id);
+            const r = await put("connections/" + (o?.id || "new"), {
+              ...d,
+              expectedRev: o?.id ? o.rev : undefined,
+            });
+            await invalidate("connections", "catalog", "admin/state");
+            after(r, !!(discover && d.active && r.canProbe !== false));
           } catch (x) {
             err((x as Error).message);
           } finally {
@@ -291,13 +369,7 @@ export function ConnectionForm({
             onChange={(e) => f("url", e.target.value)}
           />
         </Field>
-        {routes && (
-          <code className="route">
-            {routes.chat}
-            <br />
-            {routes.models}
-          </code>
-        )}
+        {routes && <ProviderRoutes routes={routes} />}
         <div className="cols">
           <Field label={t("Anmeldung", "Authentication")}>
             <select
@@ -438,7 +510,10 @@ export function ConnectionForm({
               label={t("Relative Routen", "Relative routes")}
               value={d.routes || {}}
               update={(v) => f("routes", v)}
-              hint="models, chat, stt, tts, embedding, rerank, image"
+              hint={t(
+                "models, chat, chatOnce (Einzelantwort), stt, tts, embedding, rerank, image",
+                "models, chat, chatOnce (single response), stt, tts, embedding, rerank, image",
+              )}
             />
             <JsonField
               label={t("Zusätzliche Header", "Extra headers")}
@@ -489,12 +564,12 @@ export function ConnectionForm({
                   </small>
                 )}
                 <Multi
-                  items={admin?.groups || []}
+                  items={audience(admin?.groups || [], d.allowedGroups)}
                   value={d.allowedGroups || []}
                   change={(v) => f("allowedGroups", v)}
                 />
                 <Multi
-                  items={admin?.users || []}
+                  items={audience(admin?.users || [], d.allowedUsers)}
                   value={d.allowedUsers || []}
                   change={(v) => f("allowedUsers", v)}
                 />
@@ -505,12 +580,34 @@ export function ConnectionForm({
         <Limits v={d.limits || {}} change={(v) => f("limits", v)} />
         {error && <Issue error={error} />}
         {!o?.id && (
-          <small>
-            {t(
-              "Beim Speichern wird die Modellliste abgerufen. Gemeldete Chatmodelle werden automatisch hinzugefügt.",
-              "Saving fetches the catalog and adds reported chat models.",
+          <>
+            <CheckBox
+              label={t("Verbindung aktivieren", "Enable connection")}
+              value={d.active}
+              onChange={(v) => f("active", v)}
+            />
+            {d.active && (
+              <CheckBox
+                label={t(
+                  "Beim Speichern Modellliste abrufen und gemeldete Chatmodelle hinzufügen",
+                  "Fetch the model list and add reported chat models when saving",
+                )}
+                value={discover}
+                onChange={setDiscover}
+              />
             )}
-          </small>
+            <small>
+              {d.active && discover
+                ? t(
+                    "Bei freigegebenem Ziel erfolgt eine Listenanfrage mit deinen Zugangsdaten. Die Antwortprobe startest du separat.",
+                    "If access is allowed, one list request uses your credentials. Start the response check separately.",
+                  )
+                : t(
+                    "Die Adresse wird geprüft. Es erfolgt kein Listenabruf. Du kannst Modell-IDs manuell eintragen.",
+                    "The address is checked. No model list is requested. Enter model IDs manually as needed.",
+                  )}
+            </small>
+          </>
         )}
         {!personal && (
           <CheckBox
@@ -582,7 +679,10 @@ function ModelForm({
           e.preventDefault();
           run(async () => {
             try {
-              const r = await put("models/" + (o.id || "new"), d);
+              const r = await put("models/" + (o.id || "new"), {
+                ...d,
+                expectedRev: o.id ? o.rev : undefined,
+              });
               await invalidate("connections", "catalog", "admin/state");
               after(r.id);
             } catch (ex) {
@@ -593,7 +693,7 @@ function ModelForm({
       >
         <div className="cols">
           {Object.entries({
-            exact: "Modell-ID",
+            exact: t("Modell-ID", "Model ID"),
             name: t("Anzeigename", "Display name"),
           }).map(([k, l]) => (
             <Field key={k} label={l}>
@@ -612,48 +712,24 @@ function ModelForm({
             onChange={(e) => update("description", e.target.value)}
           />
         </Field>
-        {d.reported?.id && (
-          <div className="block">
-            <strong>
-              {t("Vom Anbieter gemeldet", "Reported by provider")}
-            </strong>
-            <p>{limitsLabel(d.reported)}</p>
-            <small>
-              {Object.entries(d.reported.caps || {})
-                .filter(([, v]) => v)
-                .map(([k]) => (capNames() as Obj)[k] || k)
-                .join(" · ")}
-            </small>
-          </div>
-        )}
-        {d.effectiveLimits && (
-          <small>
-            {t("Wirksame Grenzen", "Effective limits")} · {limitsLabel(d)}
-          </small>
-        )}
-        {Object.keys(d.documentedLimits || {}).length > 0 && (
-          <small>
-            {t("Laut AI-Router-Dokumentation", "AI Router documentation")} ·{" "}
-            {limitsLabel(d.documentedLimits)}
-          </small>
-        )}
+        <ProfileLimits draft={d} revision={o.rev} />
         <details className="expand">
           <summary>{t("Grenzen anpassen", "Adjust limits")}</summary>
           <div className="cols">
             {Object.entries({
-              ...(d.separateLimits
-                ? {}
-                : { context: t("Kontext (Tokens)", "Context (tokens)") }),
+              context: t("Kontext (Tokens)", "Context (tokens)"),
               input: t("Max. Eingabe", "Max input"),
               output: t("Max. Ausgabe", "Max output"),
+              runtime: t("Laufzeitkontext", "Runtime context"),
             }).map(([k, l]) => (
               <Field key={k} label={l}>
                 <input
-                  required={k !== "input"}
-                  min="1"
+                  required={["context", "output"].includes(k)}
+                  min={["context", "runtime"].includes(k) ? 256 : 1}
+                  max={1000000000}
                   type="number"
                   step="1"
-                  value={d[k] || ""}
+                  value={d[k] ?? ""}
                   onChange={(e) =>
                     update(k, e.target.value ? Number(e.target.value) : null)
                   }
@@ -661,7 +737,13 @@ function ModelForm({
               </Field>
             ))}
           </div>
-          {d.manualLimits?.length > 0 && d.reported?.id && (
+          <small>
+            {t(
+              "Unveränderte Felder folgen neuen Anbietermeldungen. Eine Laufzeitgrenze gilt zusätzlich.",
+              "Unchanged fields follow new reports. A runtime cap applies independently.",
+            )}
+          </small>
+          {d.manualLimits?.length > 0 && (
             <button
               type="button"
               onClick={() =>
@@ -669,16 +751,21 @@ function ModelForm({
                   ...d,
                   manualLimits: [],
                   context:
-                    d.reported.context ||
-                    (d.reported.input && d.reported.output
-                      ? d.reported.input + d.reported.output
-                      : d.context),
-                  input: d.reported.input || null,
-                  output: d.reported.output || d.output,
+                    d.reported?.context ||
+                    (d.reported?.input
+                      ? Math.min(
+                          1e9,
+                          d.reported.input + (d.reported.output || 1024),
+                        )
+                      : 8192),
+                  input: d.reported?.input || null,
+                  output: d.reported?.output || 1024,
                 })
               }
             >
-              {t("Anbieterwerte übernehmen", "Use provider limits")}
+              {d.reported?.id
+                ? t("Anbieterwerte übernehmen", "Use provider limits")
+                : t("Manuelle Grenzen zurücksetzen", "Reset manual limits")}
             </button>
           )}
         </details>
@@ -776,6 +863,30 @@ function ModelForm({
                 </Field>
               ))}
             </div>
+            {Object.entries(capNames())
+              .filter(
+                ([k]) =>
+                  ["manual", "unsupported"].includes(d.caps?.[k]?.state) &&
+                  d.caps[k].source !== "reported",
+              )
+              .map(([k, label]) => (
+                <Field
+                  key={k}
+                  label={label + " · " + t("Begründung", "Reason")}
+                >
+                  <input
+                    required
+                    maxLength={160}
+                    value={d.caps[k].reason || ""}
+                    onChange={(e) =>
+                      update("caps", {
+                        ...d.caps,
+                        [k]: { ...d.caps[k], reason: e.target.value },
+                      })
+                    }
+                  />
+                </Field>
+              ))}
             <JsonField
               label={t(
                 "Freigegebene Parameter mit Standardwerten",
@@ -784,12 +895,18 @@ function ModelForm({
               value={d.params || {}}
               update={(v) => update("params", v)}
               hint={
-                "temperature, top_p, top_k, seed, stop, reasoning_effort, response_format"
+                t(
+                  "Nicht gesetzt übernimmt den Anbieterstandard, 0 ist ein eigener Wert.",
+                  "Unset uses the provider default. Zero is an explicit value.",
+                ) +
+                " " +
+                (d.reported?.params?.length
+                  ? d.reported.params.join(", ")
+                  : "temperature, top_p, top_k, seed, frequency_penalty, presence_penalty, stop, reasoning_effort, response_format")
               }
             />
             <div className="cols">
               {Object.entries({
-                runtime: t("Laufzeitkontext", "Runtime context"),
                 priceIn: t("Preis je 1 Mio. Eingabetokens", "Cost / 1M input"),
                 priceOut: t(
                   "Preis je 1 Mio. Ausgabetokens",
@@ -800,6 +917,7 @@ function ModelForm({
                   <input
                     type="number"
                     step="any"
+                    min={0}
                     value={d[k] ?? ""}
                     onChange={(e) =>
                       update(
@@ -813,8 +931,13 @@ function ModelForm({
             </div>
             <Field label={t("Währung", "Currency")}>
               <input
-                value={d.currency || "EUR"}
-                onChange={(e) => update("currency", e.target.value)}
+                value={d.currency ?? "EUR"}
+                required
+                pattern="[A-Z]{3}"
+                maxLength={3}
+                onChange={(e) =>
+                  update("currency", e.target.value.toUpperCase())
+                }
               />
             </Field>
             <Field label={t("Lizenzhinweis", "License")}>
@@ -854,10 +977,10 @@ function limitsLabel(profile: Obj) {
     profile.runtime;
   return [
     m.context && showContext
-      ? t("Kontext ", "Context ") + m.context.toLocaleString(lang)
+      ? t("Kontext ", "Context ") + m.context.toLocaleString(region)
       : "",
-    m.input ? t("Eingabe ", "Input ") + m.input.toLocaleString(lang) : "",
-    m.output ? t("Ausgabe ", "Output ") + m.output.toLocaleString(lang) : "",
+    m.input ? t("Eingabe ", "Input ") + m.input.toLocaleString(region) : "",
+    m.output ? t("Ausgabe ", "Output ") + m.output.toLocaleString(region) : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -866,17 +989,26 @@ export function Connections({
   personal = false,
   admin,
   setup = false,
+  permissions,
 }: {
   personal?: boolean;
   admin?: Obj;
   setup?: boolean;
+  permissions?: () => void;
 }) {
   const h = useHub(),
     query = useData<Obj>("connections"),
     [editing, edit] = useState<Obj>(),
     [selected, pick] = useState<string>(),
     [adding, add] = useState<Obj>(),
-    [found, results] = useState<Obj[]>([]),
+    [looking, setLooking] = useState(false),
+    [usage, inspect] = useState<{ path: string; name: string }>(),
+    occupied = useRef(false),
+    [removing, remove] = useState<{
+      path: string;
+      name: string;
+      revision: number;
+    }>(),
     [report, set] = useState<Obj>(),
     [term, search] = useState(""),
     [probing, probe] = useState<Obj>();
@@ -884,91 +1016,101 @@ export function Connections({
     (o: Obj) => !!o.meta.personal === personal,
   ) as Obj[];
   const co = items.find((c) => c.id === selected);
-  async function test(o: Obj, action = "models", exact = "") {
-    set(undefined);
-    if (action === "models") results([]);
-    const res = await post("connections/" + o.id + "/probe", {
-      action,
-      exact,
-      confirmed: true,
-    });
-    set({ id: o.id, ...res });
-    results(res.models || []);
-    probe(undefined);
-    await invalidate("connections", "catalog", "admin/state");
-  }
-  async function importChat(connection: string, exact: string) {
+  async function importChat(
+    connection: string,
+    exact: string,
+    catalogAt: number,
+  ) {
     await put("models/new", {
-      name: exact,
+      name: Array.from(exact).slice(0, 150).join(""),
       exact,
       connection,
       manualLimits: [],
+      catalogAt,
     });
-    await invalidate("connections", "catalog");
   }
-  async function initialLoad(id: string) {
-    const res = await post("connections/" + id + "/probe", {
-      action: "models",
-    });
-    set({ id, ...res });
-    results(res.models || []);
-    for (const m of (res.models || [])
-      .filter((m: Obj) => m.kind === "chat")
-      .slice(0, 32))
-      await importChat(id, m.id);
-    await invalidate("connections", "catalog", "admin/state");
+  async function test(o: Obj, action = "models", model?: Obj, initial = false) {
+    if (occupied.current) return;
+    occupied.current = true;
+    setLooking(true);
+    set(undefined);
+    try {
+      const res = await post("connections/" + o.id + "/probe", {
+        action,
+        exact: model?.meta.exact,
+        confirmed: !!model,
+        connectionRev: o.rev,
+        modelRev: model?.rev,
+      });
+      set({ id: o.id, ...res });
+      probe(undefined);
+      if (initial && res.ok) {
+        for (const m of res.models
+          .filter((m: Obj) => m.kind === "chat")
+          .slice(0, 32)) {
+          await importChat(o.id, m.id, res.at);
+        }
+      }
+    } finally {
+      try {
+        await invalidate("connections", "catalog", "admin/state");
+      } finally {
+        occupied.current = false;
+        setLooking(false);
+      }
+    }
   }
   const clear = () => {
     set(undefined);
-    results([]);
+    probe(undefined);
+    add(undefined);
   };
-  const remove = async (path: string) => {
+  function startTest(id: string) {
+    if (!co || !co.meta.active || co.canProbe === false) return;
+    const target = co.models.find((m: Obj) => m.id === id);
     if (
-      window.confirm(
-        t(
-          "Eintrag und zugehörige Freigaben entfernen?",
-          "Remove this entry and related grants?",
-        ),
+      !target?.meta.active ||
+      !h.catalog.models.some(
+        (m) =>
+          m.id === id &&
+          m.rev === target.rev &&
+          m.connection === co.id &&
+          m.connectionRev === co.rev,
       )
-    ) {
-      await del(path);
-      await invalidate("connections", "catalog", "admin/state");
-    }
-  };
+    )
+      return;
+    if (h.fresh() === false) return;
+    h.choose([id]);
+    h.insert(t("Wie viel ist 2 + 3?", "What is 2 + 3?"));
+  }
+  async function disable(path: string, revision: number) {
+    await post(path + "/disable", { revision });
+    clear();
+    await invalidate("connections", "catalog", "admin/state", "boot");
+  }
   if (query.error) return <Issue error={query.error} retry={query.refetch} />;
   if (!query.data) return <Busy />;
   return (
     <div className="stack wide">
-      {setup && !personal && (
-        <div className="stepNotice">
-          <div className="steps">
-            <Check />
-            {t("Konto", "Account")}
-            <i />
-            <strong>2</strong>
-            {t("Anbieter", "Provider")}
-            <i />3 {t("Testchat", "Test chat")}
-          </div>
-          {h.catalog.models.length ? (
-            <div className="formbar">
-              <span>
-                {t("Bereit für einen Test mit ", "Ready to test with ")}
-                {h.catalog.models[0].name} · {h.catalog.models[0].provider}
-              </span>
-              <button className="primary" onClick={() => h.fresh()}>
-                {t("Testchat starten", "Start test chat")}
-                <ChevronRight />
-              </button>
-            </div>
-          ) : (
-            <p>
-              {t(
-                "Verbinde einen Dienst, trage die Modell-ID ein und prüfe eine Antwort.",
-                "Connect a service, enter a model ID, then test a response.",
-              )}
-            </p>
-          )}
-        </div>
+      {!personal && permissions && (
+        <ProviderSetup
+          initial={setup}
+          items={items}
+          groups={admin?.groups || []}
+          selected={selected}
+          busy={looking}
+          select={(id) => {
+            pick(id);
+            search("");
+            clear();
+          }}
+          create={() => edit({})}
+          add={() => add({})}
+          test={probe}
+          share={add}
+          permissions={permissions}
+          start={startTest}
+        />
       )}
       <div className="formbar">
         <Find
@@ -1021,7 +1163,10 @@ export function Connections({
                     <small>{o.meta.url}</small>
                     <small>
                       {o.meta.protocol} · {o.models.length}{" "}
-                      {t("Modelle", "models")} ·{" "}
+                      {o.models.length === 1
+                        ? t("Modell", "model")
+                        : t("Modelle", "models")}{" "}
+                      ·{" "}
                       {o.external
                         ? t("Extern", "External")
                         : t("Lokal", "Local")}
@@ -1036,14 +1181,23 @@ export function Connections({
                     </small>
                   </span>
                 </button>
-                <span className={"tag " + (latest?.ok ? "ok" : "")}>
+                <span
+                  className={
+                    "tag " +
+                    (o.meta.active && o.canProbe !== false && latest?.ok
+                      ? "ok"
+                      : "")
+                  }
+                >
                   {!o.meta.active
                     ? t("Inaktiv", "Disabled")
-                    : latest
-                      ? latest.ok
-                        ? latest.ms + " ms"
-                        : t("Fehler", "Error")
-                      : t("Ungeprüft", "Untested")}
+                    : o.canProbe === false
+                      ? t("Gesperrt", "Blocked")
+                      : latest
+                        ? latest.ok
+                          ? latest.ms + " ms"
+                          : t("Fehler", "Error")
+                        : t("Ungeprüft", "Untested")}
                 </span>
                 <Icon label={t("Bearbeiten", "Edit")} onClick={() => edit(o)}>
                   <Pencil />
@@ -1063,12 +1217,24 @@ export function Connections({
                         }),
                     },
                     {
+                      icon: Gauge,
+                      label: t(
+                        "Verbrauch und Warteschlange",
+                        "Usage and queue",
+                      ),
+                      click: () =>
+                        inspect({ path: "connections/" + o.id, name: o.name }),
+                    },
+                    {
                       icon: Power,
                       label: o.meta.active
                         ? t("Deaktivieren", "Disable")
                         : t("Aktivieren", "Enable"),
                       click: async () => {
+                        if (o.meta.active)
+                          return disable("connections/" + o.id, o.rev);
                         await put("connections/" + o.id, {
+                          expectedRev: o.rev,
                           ...o.meta,
                           name: o.name,
                           approved: true,
@@ -1081,7 +1247,12 @@ export function Connections({
                       icon: Trash2,
                       danger: true,
                       label: t("Entfernen", "Remove"),
-                      click: () => remove("connections/" + o.id),
+                      click: () =>
+                        remove({
+                          path: "connections/" + o.id,
+                          name: o.name,
+                          revision: o.rev,
+                        }),
                     },
                   ]}
                 />
@@ -1103,7 +1274,10 @@ export function Connections({
           <div className="subheading">
             <h2>{co.name}</h2>
             <div className="row wrap">
-              <Action onRun={() => test(co)}>
+              <Action
+                disabled={looking || !co.meta.active || co.canProbe === false}
+                onRun={() => test(co)}
+              >
                 <RefreshCw />
                 {t("Modellliste prüfen", "Check model list")}
               </Action>
@@ -1113,14 +1287,44 @@ export function Connections({
               </button>
             </div>
           </div>
-          <code className="route">
-            {co.effective.models}
-            <br />
-            {co.effective.chat}
-          </code>
+          <ProviderRoutes routes={co.effective} />
+          {co.meta.active && co.canProbe === false && (
+            <small>
+              {t(
+                "Für dieses Konto ist die Verbindung nicht freigegeben. Prüfe Zielrichtlinie, Gruppen und Kontofreigabe.",
+                "This account cannot use the connection. Check the destination policy, groups and account permissions.",
+              )}
+            </small>
+          )}
+          {co.meta.tests?.models?.ok === false &&
+            co.meta.active &&
+            co.canProbe !== false && (
+              <small>
+                {t(
+                  "Eine gesperrte Listenroute schließt Chat nicht aus. Füge eine bekannte Modell-ID manuell hinzu und prüfe die Antwort.",
+                  "Chat may still work when discovery is blocked. Add a known model ID manually and check the response.",
+                )}
+              </small>
+            )}
           {Object.entries(co.meta.tests || {}).map(([k, v]: [string, any]) => (
             <div key={k} className="row wrap caption">
-              <b>{k}</b> {date(v.at)} · {v.ms} ms · {v.ok ? "OK" : v.error}
+              <b>
+                {k === "models"
+                  ? t("Modellliste", "Model list")
+                  : k === "cancel"
+                    ? t("Abbruch am Client", "Client cancellation")
+                    : k === "stream"
+                      ? "Streaming"
+                      : "Chat"}
+              </b>{" "}
+              {v.exact && v.exact + " · "}
+              {date(v.at)} · {v.ms} ms · {v.ok ? "OK" : v.error}
+              {v.supportCode && (
+                <span>
+                  {t("Supportcode", "Support code")} ·{" "}
+                  <code>{v.supportCode}</code>
+                </span>
+              )}
             </div>
           ))}
           {report &&
@@ -1135,34 +1339,52 @@ export function Connections({
                     t("Modelle gefunden", "models found")}
               </p>
             ))}
-          {found.length > 0 && (
-            <div className="choiceList">
-              {found.map((m) => (
-                <div key={m.id} className="entry">
-                  <span className="entryName">
-                    <strong>{m.id}</strong>
-                    <small>
-                      {[
-                        (serviceLabels() as Obj)[m.kind] ||
-                          (m.kind === "chat" ? "Chat" : ""),
-                        limitsLabel(m),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </small>
-                  </span>
-                  {["chat", "unknown"].includes(m.kind) &&
-                    (!co.models.some((x: Obj) => x.meta.exact === m.id) ? (
-                      <Action onRun={() => importChat(co.id, m.id)}>
-                        <Plus />
-                        {t("Übernehmen", "Add")}
-                      </Action>
-                    ) : (
-                      <Check />
-                    ))}
-                </div>
-              ))}
-            </div>
+          {report?.id === co.id && report?.usage && (
+            <small>
+              {report.usage.sent === false
+                ? t(
+                    "Nicht gesendet, keine Buchung",
+                    "Not sent, no charge recorded",
+                  )
+                : report.usage.measured
+                  ? t("Gemessen", "Measured")
+                  : t("Geschätzt", "Estimated")}{" "}
+              · {spendLabel(report.usage)}
+            </small>
+          )}
+          {report?.id === co.id && report?.failure && (
+            <small>
+              {report.failure === "ProviderAuth"
+                ? t(
+                    "Anmeldung und Schlüssel unter Bearbeiten prüfen. Nach einem Schlüsselwechsel die Vorschau neu öffnen.",
+                    "Check authentication and credentials under Edit. Reopen the preview after rotating a key.",
+                  )
+                : report.failure === "ProviderBusy"
+                  ? t(
+                      "Das Zeitfenster des Anbieters abwarten. Die Probe wird nicht automatisch wiederholt.",
+                      "Wait for the provider’s rate window to reset. The check is not retried automatically.",
+                    )
+                  : report.usage?.sent
+                    ? t(
+                        "Die Anfrage kann bereits Kosten verursacht haben. Vor einer erneuten Probe den Anbieterstatus prüfen.",
+                        "The request may already have incurred charges. Check provider status before repeating it.",
+                      )
+                    : t(
+                        "Ziel, Route und Berechtigungen prüfen. Die Probe wird nicht automatisch wiederholt.",
+                        "Check the destination, route and permissions. The check is not retried automatically.",
+                      )}
+            </small>
+          )}
+          {co.meta.modelCatalog && (
+            <Catalog
+              key={co.id + ":" + co.meta.modelCatalog.at}
+              co={co}
+              disabled={looking}
+              onAdd={async (exact) => {
+                await importChat(co.id, exact, co.meta.modelCatalog.at);
+                await invalidate("connections", "catalog", "admin/state");
+              }}
+            />
           )}
           <div className="dataList">
             {co.models.map((m: Obj) => (
@@ -1172,7 +1394,16 @@ export function Connections({
                   <div className="entryName">
                     <strong>{m.name}</strong>
                     <small>
+                      {!m.meta.active && t("Deaktiviert · ", "Disabled · ")}
                       {m.meta.exact} · {limitsLabel(m.meta)}
+                      {co.meta.modelCatalog &&
+                        !co.meta.modelCatalog.models.some(
+                          (r: Obj) => r.id === m.meta.exact,
+                        ) &&
+                        t(
+                          " · In letzter Liste nicht enthalten",
+                          " · Missing from the latest list",
+                        )}
                     </small>
                     <small>
                       {m.meta.allowedGroups
@@ -1185,7 +1416,17 @@ export function Connections({
                     </small>
                   </div>
                 </button>
-                <button className="longButton" onClick={() => probe(m)}>
+                <button
+                  className="longButton"
+                  disabled={
+                    looking ||
+                    !co.meta.active ||
+                    co.canProbe === false ||
+                    !m.meta.active ||
+                    !h.catalog.models.some((item) => item.id === m.id)
+                  }
+                  onClick={() => probe(m)}
+                >
                   <Play />
                   Test
                 </button>
@@ -1200,18 +1441,41 @@ export function Connections({
                   items={[
                     {
                       label: t("Testchat starten", "Start test chat"),
+                      disabled:
+                        !co.meta.active ||
+                        !m.meta.active ||
+                        !h.catalog.models.some((item: Obj) => item.id === m.id),
                       icon: Play,
-                      click: () => {
-                        h.fresh();
-                        h.choose([m.id]);
-                        h.insert(t("Wie viel ist 2 + 3?", "What is 2 + 3?"));
-                      },
+                      click: () => startTest(m.id),
+                    },
+                    ...(m.meta.active
+                      ? [
+                          {
+                            label: t("Deaktivieren", "Disable"),
+                            icon: Power,
+                            click: () => disable("models/" + m.id, m.rev),
+                          },
+                        ]
+                      : []),
+                    {
+                      icon: Gauge,
+                      label: t(
+                        "Verbrauch und Warteschlange",
+                        "Usage and queue",
+                      ),
+                      click: () =>
+                        inspect({ path: "models/" + m.id, name: m.name }),
                     },
                     {
                       label: t("Modell entfernen", "Remove model"),
                       icon: Trash2,
                       danger: true,
-                      click: () => remove("models/" + m.id),
+                      click: () =>
+                        remove({
+                          path: "models/" + m.id,
+                          name: m.name,
+                          revision: m.rev,
+                        }),
                     },
                   ]}
                 />
@@ -1226,11 +1490,12 @@ export function Connections({
           personal={personal}
           admin={admin}
           close={() => edit(undefined)}
-          after={(id) => {
-            pick(id);
+          after={(saved, discover) => {
+            pick(saved.id);
             edit(undefined);
             clear();
-            if (!editing.id) run(() => initialLoad(id));
+            if (!editing.id && discover)
+              run(() => test(saved, "models", undefined, true));
           }}
         />
       )}
@@ -1247,31 +1512,114 @@ export function Connections({
         />
       )}
       {co && probing && (
-        <Modal
-          title={t("Modell prüfen", "Check model")}
+        <TestModel
+          co={co}
+          model={probing}
+          busy={looking}
           close={() => probe(undefined)}
-        >
-          <div className="stack">
-            <p>
-              {co.name} · {probing.meta.exact}
-            </p>
-            <p>
-              {t(
-                "Je Test eine neutrale Frage mit maximal 256 Ausgabetokens. Je nach Anbieter können Kosten entstehen.",
-                "One neutral question per test, up to 256 output tokens. Your provider may charge for usage.",
-              )}
-            </p>
-            <div className="row wrap">
-              {["chat", "stream", "cancel"].map((k, i) => (
-                <Action key={k} onRun={() => test(co, k, probing.meta.exact)}>
-                  {["Chat", "Streaming", t("Abbruch", "Cancellation")][i]}
-                </Action>
-              ))}
-            </div>
-          </div>
-        </Modal>
+          test={(action) => test(co, action, probing)}
+        />
+      )}
+      {usage && <Capacity entry={usage} close={() => inspect(undefined)} />}
+      {removing && (
+        <RemoveProvider
+          entry={removing}
+          close={() => remove(undefined)}
+          labels={serviceLabels()}
+        />
       )}
     </div>
+  );
+}
+
+function Catalog({
+  co,
+  onAdd,
+  disabled,
+}: {
+  co: Obj;
+  onAdd: (id: string) => Promise<void>;
+  disabled: boolean;
+}) {
+  const [term, filter] = useState(""),
+    [max, show] = useState(40);
+  const cache = co.meta.modelCatalog;
+  const labels = serviceLabels() as Obj;
+  const kind = (k: string) =>
+    labels[k] ||
+    (k === "chat" ? "Chat" : k === "unknown" ? t("Unbekannt", "Unknown") : k);
+  const entries: Obj[] = cache.models;
+  const imported = new Set(co.models.map((m: Obj) => m.meta.exact));
+  const results = entries.filter((row) =>
+    [row.id, kind(row.kind), row.kind]
+      .join(" ")
+      .toLowerCase()
+      .includes(term.trim().toLowerCase()),
+  );
+  return (
+    <section
+      className="stack tight providerCatalog"
+      aria-label={t("Gespeicherte Modellliste", "Saved catalogue")}
+    >
+      <div className="row wrap">
+        <b>
+          {t("Modellliste", "Model list")} · {entries.length}
+        </b>
+        <small>
+          {cache.source === "offline"
+            ? t("Importiert", "Imported")
+            : t("Abgerufen", "Fetched")}{" "}
+          · {date(cache.at)}
+        </small>
+      </div>
+      <small>
+        {t(
+          "Die Liste bestätigt keine Chatfunktion. Fehlende Modelle kannst du über ihre exakte ID hinzufügen.",
+          "A listing does not verify chat. You can add missing models using their exact ID.",
+        )}
+      </small>
+      {entries.length > 0 && (
+        <Find
+          value={term}
+          onChange={(value) => {
+            filter(value);
+            show(40);
+          }}
+          placeholder={t("Modell-ID oder Typ suchen", "Find model ID or type")}
+        />
+      )}
+      {results.length === 0 ? (
+        <small>{t("Keine passenden Einträge.", "No matching entries.")}</small>
+      ) : (
+        <div className="choiceList">
+          {results.slice(0, max).map((m) => (
+            <div key={m.id} className="entry">
+              <span className="entryName">
+                <strong>{m.id}</strong>
+                <small>
+                  {[kind(m.kind), limitsLabel(m)].filter(Boolean).join(" · ")}
+                </small>
+              </span>
+              {imported.has(m.id) ? (
+                <Check aria-label={t("Übernommen", "Added")} />
+              ) : (
+                ["chat", "unknown"].includes(m.kind) && (
+                  <Action disabled={disabled} onRun={() => onAdd(m.id)}>
+                    <Plus />
+                    {t("Übernehmen", "Add")}
+                  </Action>
+                )
+              )}
+            </div>
+          ))}
+          {results.length > max && (
+            <button type="button" onClick={() => show((n) => n + 40)}>
+              {t("Weitere anzeigen", "Show more")} · {max}/{results.length}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 export function Services({ admin }: { admin: Obj }) {

@@ -83,6 +83,10 @@ def test_T05_privacy_after_file_grant_withdrawal():
         with b:
             slot = "/api/drafts/home:new:base"
             ok(b.put(slot, json={"text": "Entwurf", "files": [{"id": fid}]}))
+            verify = f"/api/files/{fid}/access?rev=1&actor={uid}"
+            assert ok(b.get(verify))["id"] == fid
+            assert b.get(f"/api/files/{fid}/access?rev=1&actor=stale").status_code == 409
+            assert b.get(f"/api/files/{fid}/access?rev=2&actor={uid}").status_code == 404
             search = {"query": "Morgenstern274", "files": [{"id": fid}]}
             assert ok(b.post("/api/knowledge/query", json=search))
             data, response = chat(b, mid, "Wie lautet der Betrag?", files=[{"id": fid}])
@@ -90,6 +94,7 @@ def test_T05_privacy_after_file_grant_withdrawal():
             with db(True) as cur:
                 grant(cur, resource(cur, fid), "user", uid, [])
             assert ok(b.get(slot)) == {"text": "Entwurf", "files": []}
+            assert b.get(verify).status_code == 404
             assert not ok(b.get("/api/search?q=Morgenstern274"))
             assert not ok(b.get("/api/search?q=Vertraulich742"))
             assert ok(b.get("/api/items?kind=file")) == {"count": 0, "items": []}
@@ -393,3 +398,21 @@ def test_T28_two_answers_with_independent_charges_one_reviewed_write():
             "assistant",
             "user",
         ]
+
+
+def test_chat_draft_newer_tab_wins_until_explicit_resolution():
+    with start() as api:
+        slot = "/api/drafts/home:new:base"
+        a = {"text": "Erster Entwurf", "_ifMatch": None}
+        b = {"text": "Zweiter Entwurf", "_ifMatch": None}
+        saved = ok(api.put(slot, json=a))["_etag"]
+        assert ok(api.put(slot, json=a))["_etag"] == saved
+        assert api.put(slot, json=b).status_code == 409
+        assert api.put(slot, json={"_ifMatch": None}).status_code == 409
+        assert ok(api.get(slot)) == {"text": a["text"]}
+        newer = ok(api.put(slot, json={**b, "_ifMatch": saved}))["_etag"]
+        assert newer != saved
+        assert api.put(slot, json={"_ifMatch": saved}).status_code == 409
+        assert ok(api.get(slot)) == {"text": b["text"]}
+        assert not ok(api.put(slot, json={"_ifMatch": newer}))["_etag"]
+        assert not ok(api.get(slot))

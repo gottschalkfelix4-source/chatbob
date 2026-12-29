@@ -16,7 +16,8 @@ import {
   post,
   invalidate,
   useData,
-  lang,
+  region,
+  decimalMark,
   t,
   good,
   run,
@@ -64,7 +65,7 @@ const reasons = (): Obj => ({
   invalid: t("Ohne gültigen Messwert", "No valid measurement"),
 });
 function number(n: number) {
-  return n.toLocaleString(lang, { maximumSignificantDigits: 12 });
+  return n.toLocaleString(region, { maximumSignificantDigits: 12 });
 }
 function source(file: Obj): Source {
   const options = file.options || file.meta?.options;
@@ -74,7 +75,7 @@ function source(file: Obj): Source {
     sheet: "",
     header: 1,
     labels: options?.headers ?? true,
-    decimal: options?.decimal || (lang === "de" ? "," : "."),
+    decimal: options?.decimal || decimalMark(),
   };
 }
 function useProfile(input: Source | null) {
@@ -293,7 +294,15 @@ function Pick({
   );
 }
 
-function Chart({ data, kind }: { data: Obj; kind: string }) {
+function Chart({
+  data,
+  kind,
+  inspect,
+}: {
+  data: Obj;
+  kind: string;
+  inspect: (point: number) => void;
+}) {
   const points = data.groups as Point[];
   const [start, move] = useState(0),
     [index, pick] = useState(0);
@@ -319,19 +328,23 @@ function Chart({ data, kind }: { data: Obj; kind: string }) {
     move(next);
     pick(next);
   };
+  function drill(i: number) {
+    pick(start + i);
+    inspect(start + i);
+  }
   function props(point: Point, i: number) {
     return {
       tabIndex: 0,
       role: "button",
       "aria-label": point.label + " · " + number(point.value),
       "aria-pressed": index === start + i,
-      onClick: () => pick(start + i),
+      onClick: () => drill(i),
       onMouseEnter: () => pick(start + i),
       onFocus: () => pick(start + i),
       onKeyDown: (e: React.KeyboardEvent) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          pick(start + i);
+          drill(i);
         }
       },
     };
@@ -431,6 +444,9 @@ function Chart({ data, kind }: { data: Obj; kind: string }) {
               " %)"
             : ""}
         </p>
+        <button onClick={() => inspect(index)}>
+          {t("Einzelwerte prüfen", "Inspect values")} · {current.count}
+        </button>
       </div>
       <div className="stack tight">
         <div
@@ -452,7 +468,7 @@ function Chart({ data, kind }: { data: Obj; kind: string }) {
               {shown.map((p, i) => (
                 <tr key={i} className={index === start + i ? "chosen" : ""}>
                   <th scope="row">
-                    <button onClick={() => pick(start + i)}>
+                    <button onClick={() => drill(i)}>
                       {start + i + 1}. {p.label}
                     </button>
                   </th>
@@ -489,6 +505,224 @@ function Chart({ data, kind }: { data: Obj; kind: string }) {
   );
 }
 
+function DrillDown({
+  data,
+  plan,
+  point,
+  close,
+}: {
+  data: Obj;
+  plan: Obj;
+  point: number | null;
+  close: () => void;
+}) {
+  const h = useHub();
+  const [offset, move] = useState(0);
+  const [reason, filter] = useState("");
+  const [state, set] = useState<{ key: string; page?: Obj; error?: unknown }>({
+    key: "",
+  });
+  const title = useRef<HTMLHeadingElement>(null);
+  const key = JSON.stringify([data.signature, point, offset, reason]);
+  const group: Point | undefined =
+    point === null ? undefined : data.groups[point];
+  const page = state.key === key ? state.page : undefined;
+  const name = group
+    ? t("Einzelwerte", "Individual values")
+    : t("Ausgeschlossene Zeilen", "Excluded rows");
+  useEffect(() => {
+    const c = new AbortController();
+    call<Obj>(
+      "analysis/details",
+      "POST",
+      { plan, signature: data.signature, point, offset, reason },
+      c.signal,
+    )
+      .then((page) => {
+        if (!c.signal.aborted) set({ key, page });
+      })
+      .catch((error) => {
+        if (!c.signal.aborted) set({ key, error });
+      });
+    return () => c.abort();
+  }, [key]);
+  useEffect(() => {
+    title.current?.focus({ preventScroll: true });
+    title.current?.scrollIntoView({ block: "nearest" });
+  }, [point, data.signature]);
+
+  function location(row: Obj, right = false) {
+    const file = data.files[Number(right)];
+    const line = right ? row.right : row.row;
+    if (!line) return "–";
+    const prefix = right ? "R." : "";
+    const relevant = row.column || plan.metric;
+    const candidates = [
+      relevant,
+      ...(relevant === "result"
+        ? [plan.calculation?.left, plan.calculation?.right]
+        : []),
+      plan.group,
+      plan.join?.[right ? "right" : "left"] &&
+        prefix + plan.join[right ? "right" : "left"],
+    ];
+    const id =
+      candidates.find((c) =>
+        right ? /^R\.[A-Z]+$/.test(c) : /^[A-Z]+$/.test(c),
+      ) || "A";
+    const coord = id.replace(/^R\./, "") + line;
+    const anchor = file.sheet + "!" + coord;
+    const label = file.name + " · v" + file.rev + " · " + anchor;
+    if (!file.canView)
+      return (
+        <span
+          title={t("Keine Ansichtsberechtigung", "View permission required")}
+        >
+          {coord}
+        </span>
+      );
+    return (
+      <button
+        aria-label={label}
+        title={label}
+        onClick={() => {
+          h.close();
+          h.show({
+            name: file.name,
+            id: file.id,
+            rev: file.rev,
+            source: true,
+            anchor,
+          });
+        }}
+      >
+        {coord}
+      </button>
+    );
+  }
+
+  return (
+    <section className="analysisDrill stack tight" aria-label={name}>
+      <div className="spread wrap">
+        <h4 ref={title} tabIndex={-1}>
+          {name}
+          {group ? " · " + group.label + " · " + number(group.value) : ""}
+        </h4>
+        <button onClick={close}>
+          {t("Details schließen", "Close details")}
+        </button>
+      </div>
+      {group ? (
+        <small>
+          {data.measure} · {group.count}{" "}
+          {t("Zeilen im Diagrammpunkt", "rows in this chart point")}
+        </small>
+      ) : (
+        <Field label={t("Ausschlussgrund", "Exclusion reason")}>
+          <select
+            value={reason}
+            onChange={(e) => {
+              filter(e.target.value);
+              move(0);
+            }}
+          >
+            <option value="">
+              {t("Alle Gründe", "All reasons")} ({data.counts.excluded})
+            </option>
+            {Object.entries(reasons()).map(([k, v]) =>
+              data.counts[k] ? (
+                <option value={k} key={k}>
+                  {v} ({data.counts[k]})
+                </option>
+              ) : null,
+            )}
+          </select>
+        </Field>
+      )}
+      <small>
+        {t(
+          "Eine Zelladresse öffnet die gespeicherte Quelle. Die Analyse schließt sich dabei. Lange Texte erscheinen hier gekürzt.",
+          "A cell address opens the saved source and closes this analysis. Long text is truncated here.",
+        )}
+      </small>
+      {state.key === key && state.error ? (
+        <Issue error={state.error} />
+      ) : !page ? (
+        <Busy />
+      ) : (
+        <>
+          <div
+            key={key}
+            className="analysisScroll"
+            tabIndex={0}
+            role="region"
+            aria-label={t("Belegzeilen", "Source rows")}
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{t("Quelle", "Source")}</th>
+                  {plan.join && (
+                    <th scope="col">{t("Quelle 2", "Source 2")}</th>
+                  )}
+                  <th scope="col">
+                    {group ? t("Einzelwert", "Value") : t("Grund", "Reason")}
+                  </th>
+                  {data.columns.map((c: Column) => (
+                    <th key={c.id} scope="col">
+                      {c.id} · {c.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {page.rows.map((r: Obj) => (
+                  <tr key={r.row}>
+                    <th scope="row">{location(r)}</th>
+                    {plan.join && <td>{location(r, true)}</td>}
+                    <td>
+                      {group
+                        ? number(r.measure)
+                        : reasons()[r.reason] +
+                          (r.column ? " · " + r.column : "")}
+                    </td>
+                    {r.values.map((v: string, i: number) => (
+                      <td
+                        key={i}
+                        className={
+                          data.columns[i].id === (r.column || plan.metric)
+                            ? "inFocus"
+                            : ""
+                        }
+                      >
+                        {v || "–"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="spread">
+            <button disabled={!offset} onClick={() => move(offset - page.page)}>
+              {t("Zurück", "Previous")}
+            </button>
+            <small role="status">
+              {offset + 1}–{offset + page.rows.length} / {page.count}
+            </small>
+            <button
+              disabled={offset + page.page >= page.count}
+              onClick={() => move(offset + page.page)}
+            >
+              {t("Weiter", "Next")}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function Result({
   data,
   plan,
@@ -506,6 +740,7 @@ function Result({
       data.files[0].name.replace(/\.[^.]+$/, ""),
   );
   const n = data.counts;
+  const [detail, inspect] = useState<number | null>();
   useEffect(() => {
     title.current?.focus({ preventScroll: true });
     title.current?.scrollIntoView({ block: "nearest" });
@@ -547,7 +782,23 @@ function Result({
           }
         />
       )}
-      <Chart data={data} kind={plan.chart} />
+      <Chart data={data} kind={plan.chart} inspect={inspect} />
+      {n.excluded > 0 && (
+        <div className="row wrap">
+          <button onClick={() => inspect(null)}>
+            {t("Ausschlüsse prüfen", "Review exclusions")} · {n.excluded}
+          </button>
+        </div>
+      )}
+      {detail !== undefined && (
+        <DrillDown
+          key={detail ?? "excluded"}
+          data={data}
+          plan={plan}
+          point={detail}
+          close={() => inspect(undefined)}
+        />
+      )}
       <details className="expand">
         <summary>
           {t("Berechnungsweg und Ausschlüsse", "Calculation and exclusions")}
@@ -712,8 +963,8 @@ function Result({
         n.cleaned > 0 && (
           <small>
             {t(
-              "Zum Speichern benötigst du Upload, Export und die Downloadrechte der Quellen.",
-              "Saving requires upload, export and download rights on the sources.",
+              "Zum Speichern benötigst du Upload, Export, Downloadrechte der Quellen und in Projekten das Bearbeitungsrecht.",
+              "Saving requires upload, export and download rights on the sources, plus editing rights in projects.",
             )}
           </small>
         )
@@ -1093,7 +1344,12 @@ function Options({
         </Action>
       </div>
       {state?.key === key && (
-        <Result data={state.data} plan={plan} offset={calculate} />
+        <Result
+          key={state.data.signature}
+          data={state.data}
+          plan={plan}
+          offset={calculate}
+        />
       )}
     </div>
   );
@@ -1101,19 +1357,32 @@ function Options({
 
 export default function Analysis({ d }: { d: Obj }) {
   const h = useHub();
-  const files = useData<Obj[]>("analysis/files");
+  return (
+    <ScopedAnalysis key={JSON.stringify([h.user.id, h.project?.id])} d={d} />
+  );
+}
+
+function ScopedAnalysis({ d }: { d: Obj }) {
+  const h = useHub();
+  const files = useData<Obj[]>(
+    "analysis/files" +
+      (h.project ? "?project=" + encodeURIComponent(h.project.id) : ""),
+  );
   const [choice, select] = useState<Source | null>(null),
     [second, join] = useState<Source | null>(null);
   const [csv, queue] = useState<File>();
   const input = useRef<HTMLInputElement>(null);
   const list = files.data || [];
-  const main =
-    choice ||
-    (d.file && files.data
-      ? source({ ...list.find((f) => f.id === d.file.id), ...d.file })
-      : list.length
-        ? source(list[0])
-        : null);
+  const missing =
+    !choice && d.file && files.data && !list.some((f) => f.id === d.file.id);
+  const main = missing
+    ? null
+    : choice ||
+      (d.file && files.data
+        ? source({ ...list.find((f) => f.id === d.file.id), ...d.file })
+        : list.length
+          ? source(list[0])
+          : null);
   const a = useProfile(main),
     b = useProfile(second);
   const similar = list.filter((x) => x.project === a.info?.file.project);
@@ -1178,6 +1447,13 @@ export default function Analysis({ d }: { d: Obj }) {
           <Issue error={files.error} retry={files.refetch} />
         ) : !files.data ? (
           <Busy />
+        ) : missing ? (
+          <Issue
+            error={t(
+              "Die gewählte Datei ist in diesem Arbeitsbereich nicht verfügbar.",
+              "This file is unavailable in this workspace.",
+            )}
+          />
         ) : !main ? (
           <Empty
             icon={FileSpreadsheet}

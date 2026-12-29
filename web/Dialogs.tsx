@@ -44,7 +44,7 @@ import {
   type Ref,
   call,
   t,
-  lang,
+  region,
   date,
   run,
   good,
@@ -59,6 +59,8 @@ import {
   put,
 } from "./api";
 import { useHub, lineage } from "./state";
+import { ShortcutList } from "./WorkspaceAccess";
+import { ShareVisibility, useRecipients, useShareReview } from "./ShareReview";
 import OfficeStatus from "./OfficeStatus";
 import {
   Modal,
@@ -76,9 +78,11 @@ import {
 } from "./ui";
 import { FilePicker, Resources } from "./Pages";
 import { Multi, JsonField } from "./Connections";
+import { ParameterValues, useParameterPreview } from "./ProviderControls";
 import Links from "./Links";
 import { HelperDialog } from "./Helper";
 import { MemoryModal, TaskModal } from "./Personal";
+import { MemoryReason } from "./MemoryPreview";
 import { ResearchDialog, SourcesDialog } from "./Research";
 import { Rich, copy } from "./Answer";
 const Analysis = lazy(() => import("./Analysis"));
@@ -178,14 +182,14 @@ function ModelDialog() {
                             m.input ||
                             m.effectiveLimits?.context ||
                             m.context
-                          ).toLocaleString(lang)}{" "}
+                          ).toLocaleString(region)}{" "}
                           {m.input
                             ? t("Eingabe", "input")
                             : t("Kontext", "context")}{" "}
                           ·{" "}
                           {(
                             m.effectiveLimits?.output ?? m.output
-                          ).toLocaleString(lang)}{" "}
+                          ).toLocaleString(region)}{" "}
                           {t("Ausgabe", "output")}
                           {m.input &&
                             m.effectiveLimits?.context &&
@@ -193,7 +197,7 @@ function ModelDialog() {
                               m.documentedLimits?.context ||
                               m.runtime) &&
                             " · " +
-                              m.effectiveLimits.context.toLocaleString(lang) +
+                              m.effectiveLimits.context.toLocaleString(region) +
                               " " +
                               t("Kontext", "context")}
                         </small>
@@ -584,17 +588,42 @@ function NewFile({ d }: { d: Obj }) {
 }
 function Permissions({ d }: { d: Obj }) {
   const h = useHub(),
-    o = d.o as Item,
-    impact = useData<Obj>("items/" + o.id + "/impact");
-  const recipients = useData<Obj[]>(d.name === "share" ? "recipients" : "");
-  const [dest, target] = useState(""),
+    o = d.o as Item;
+  const recipients = useRecipients(d.name === "share");
+  const [dest, target] = useState<string>(
+      d.name === "move" ? d.targetProject || "" : "",
+    ),
     [role, access] = useState("use"),
     [expires, until] = useState(""),
+    [copyOnly, copy] = useState(false),
+    [selection, selectQuestions] = useState<string[]>([]),
     [agreed, agree] = useState(false);
-  const r = recipients.data?.find((x) => x.id === dest),
+  const moving = d.name === "move";
+  const impact = useData<Obj>(
+    "items/" +
+      o.id +
+      "/impact" +
+      (moving ? "?destination=" + encodeURIComponent(dest) : ""),
+  );
+  const r =
+      d.name === "share"
+        ? recipients.options?.find((x) => x.id === dest)
+        : undefined,
     v = impact.data;
-  useEffect(() => agree(false), [v?.version]);
-  const project = h.projects.find((x) => x.id === dest);
+  const leaf = h.cid === o.id ? h.leaf || o.meta.leaf : o.meta.leaf;
+  const share = useShareReview(o, v?.version, r, role, expires, leaf);
+  const refreshShare = async () => {
+    agree(false);
+    recipients.retry();
+    await impact.refetch();
+    if (r) await share.review.refetch();
+  };
+  useEffect(() => agree(false), [share.result?.version]);
+  useEffect(() => {
+    agree(false);
+    copy(!!d.clean);
+    selectQuestions([]);
+  }, [v?.version, leaf, d.clean]);
   const titles: Obj = {
     share: t("Teilen", "Share"),
     move: t("Verschieben", "Move"),
@@ -602,39 +631,40 @@ function Permissions({ d }: { d: Obj }) {
     remove: t("In den Papierkorb legen", "Move to trash"),
   };
   const snap = d.name === "share" && o.kind === "chat";
-  const leaf = h.cid === o.id ? h.leaf || o.meta.leaf : o.meta.leaf;
-  const rows =
-    snap && v
-      ? lineage(
-          v.linked.map((x: Obj) => ({ ...x, parent: x.parent })),
-          leaf,
-        )
-      : v?.linked;
+  const branch =
+    v && (snap || (moving && o.kind === "chat")) ? lineage(v.linked, leaf) : [];
+  const prompts = branch.filter((x: Obj) => x.canCopy);
+  const rows = copyOnly ? prompts : snap ? branch : v?.linked;
+  const reasons: Record<string, string> = {
+    busy: t("Eine Antwort läuft noch.", "A reply is still in progress."),
+    personal: t(
+      "Der Chat verwendet persönliche Angaben.",
+      "This chat uses personal context.",
+    ),
+    files: t(
+      "Anhänge oder erzeugte Dateien liegen außerhalb des Ziels. Verschiebe diese Dateien zuerst.",
+      "Move the attachments or generated files to the destination first.",
+    ),
+    source: t(
+      "Mindestens eine Quelle kann im Ziel nicht verwendet werden.",
+      "At least one source is unavailable at the destination.",
+    ),
+    other: t(
+      "Der Chat enthält Beiträge anderer Personen.",
+      "This chat contains other people's posts.",
+    ),
+  };
   const send = async () => {
     if (!v) return;
     if (d.name === "share") {
-      const actions =
-        role === "edit"
-          ? ["view", "use", "edit", "download"]
-          : role === "download"
-            ? ["view", "use", "download"]
-            : role === "use"
-              ? ["view", "use"]
-              : role === "comment" && o.kind === "project"
-                ? ["view", "comment"]
-                : ["view"];
+      if (!share.ready) return;
       try {
         await post("items/" + o.id + "/share", {
-          target: dest,
-          audience: r?.audience,
-          impact: v.version,
-          actions,
-          leaf,
-          expires: expires ? new Date(expires).getTime() : null,
+          ...share.payload,
+          impact: share.result?.version,
         });
       } catch (error) {
-        agree(false);
-        await impact.refetch();
+        await refreshShare();
         throw error;
       }
       good(
@@ -646,11 +676,28 @@ function Permissions({ d }: { d: Obj }) {
           : t("Freigabe gespeichert", "Sharing saved"),
       );
     }
-    if (d.name === "move")
-      await patch("items/" + o.id, {
-        project: dest || null,
-        impact: v.version,
-      });
+    if (moving) {
+      try {
+        const request = { project: dest || null, impact: v.version };
+        if (copyOnly) {
+          const item = await post("chats/" + o.id + "/copy", {
+            ...request,
+            clean: true,
+            selection,
+            leaf,
+          });
+          h.select(item.id);
+          good(t("Bereinigte Kopie erstellt", "Selected prompts copied"));
+        } else {
+          await patch("items/" + o.id, request);
+          if (h.cid === o.id) h.select(o.id);
+        }
+      } catch (error) {
+        agree(false);
+        await impact.refetch();
+        throw error;
+      }
+    }
     if (d.name === "keep")
       await post("chats/" + o.id + "/keep", { impact: v.version });
     if (d.name === "remove") {
@@ -664,7 +711,14 @@ function Permissions({ d }: { d: Obj }) {
   return (
     <Modal title={titles[d.name]} close={h.close} size="medium">
       {impact.error ? (
-        <Issue error={impact.error} />
+        <>
+          <Issue error={impact.error} retry={impact.refetch} />
+          {moving && !!dest && (
+            <button onClick={() => target("")}>
+              {t("Ziel ändern", "Change destination")}
+            </button>
+          )}
+        </>
       ) : !v ? (
         <Busy />
       ) : (
@@ -675,8 +729,8 @@ function Permissions({ d }: { d: Obj }) {
               {snap && (
                 <p>
                   {t(
-                    "Du teilst eine unveränderliche Textkopie dieses Zweigs. Dateien werden nicht mitfreigegeben.",
-                    "You share an immutable text snapshot of this branch. Attached files are excluded.",
+                    "Du teilst eine feste Textkopie dieses Zweigs ohne Dateianhänge.",
+                    "Share a fixed text snapshot of this branch without attachments.",
                   )}
                 </p>
               )}
@@ -694,8 +748,8 @@ function Permissions({ d }: { d: Obj }) {
               {v.shares.map((s: Obj) => (
                 <div className="entry" key={s.target}>
                   <span className="grow">
-                    {recipients.data?.find((x) => x.id === s.target)?.name ||
-                      s.target}{" "}
+                    {recipients.directory?.find((x) => x.id === s.target)
+                      ?.name || s.target}{" "}
                     · {s.actions.join(", ")}
                   </span>
                   <Action
@@ -711,6 +765,37 @@ function Permissions({ d }: { d: Obj }) {
                   </Action>
                 </div>
               ))}
+              <input
+                type="search"
+                autoComplete="off"
+                maxLength={320}
+                aria-label={t(
+                  "Konto oder Gruppe suchen",
+                  "Find account or group",
+                )}
+                placeholder={t(
+                  "Name oder E-Mail-Adresse",
+                  "Name or exact email address",
+                )}
+                value={recipients.query}
+                onChange={(event) => {
+                  recipients.search(event.target.value);
+                  target("");
+                  agree(false);
+                }}
+              />
+              {recipients.error ? (
+                <Issue error={recipients.error} retry={recipients.retry} />
+              ) : !recipients.options ? (
+                <Busy />
+              ) : recipients.options.length === 0 ? (
+                <small>
+                  {t(
+                    "Kein passendes Konto oder Gruppe gefunden.",
+                    "No matching account or group found.",
+                  )}
+                </small>
+              ) : null}
               <Field label={t("Empfänger", "Recipient")}>
                 <select
                   value={dest}
@@ -720,16 +805,25 @@ function Permissions({ d }: { d: Obj }) {
                   }}
                 >
                   <option value="">–</option>
-                  {recipients.data?.map((x) => (
+                  {recipients.options?.map((x) => (
                     <option value={x.id} key={x.id}>
                       {x.audience === "group"
                         ? t("Gruppe", "Group")
                         : t("Konto", "Account")}{" "}
                       · {x.name}
+                      {x.ambiguous ? " · " + x.id.slice(0, 8) : ""}
                     </option>
                   ))}
                 </select>
               </Field>
+              {r?.ambiguous && !r.exact && r.audience === "user" && (
+                <small>
+                  {t(
+                    "Mehrere Konten haben diesen Namen. Suche mit der vollständigen E-Mail-Adresse.",
+                    "Several accounts have this name. Enter the exact email address.",
+                  )}
+                </small>
+              )}
               <div className="cols">
                 <Field label={t("Berechtigung", "Permission")}>
                   <select
@@ -765,6 +859,15 @@ function Permissions({ d }: { d: Obj }) {
                   />
                 </Field>
               </div>
+              {r && (
+                <ShareVisibility
+                  state={share}
+                  refresh={refreshShare}
+                  clean={
+                    snap ? () => h.open("move", { o, clean: true }) : undefined
+                  }
+                />
+              )}
             </>
           )}
           {d.name === "move" && (
@@ -777,23 +880,137 @@ function Permissions({ d }: { d: Obj }) {
                     agree(false);
                   }}
                 >
-                  <option value="">{t("Privat", "Private")}</option>
-                  {h.projects
-                    .filter((p) => p.editable)
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
+                  <option value="">
+                    {o.project
+                      ? t(
+                          "Aus Projekt lösen · Privat",
+                          "Detach from project · Private",
+                        )
+                      : t("Privat", "Private")}
+                  </option>
+                  {v.destinations.map((p: Obj) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
                 </select>
               </Field>
-              <p>
-                {project?.meta.instructions}{" "}
-                {t(
-                  "Direkte Freigaben werden aufgehoben. Die Mitglieder des Zielprojekts erhalten dessen Zugriffsrechte.",
-                  "Direct grants are removed. Members of the destination project inherit access.",
+              {[v.before, v.after].map((s: Obj, i: number) => (
+                <div className="stack tight" key={i}>
+                  <strong>
+                    {i ? t("Danach", "After") : t("Bisher", "Before")} ·{" "}
+                    {s.name || t("Privat", "Private")}
+                  </strong>
+                  <small>
+                    {s.id || s.readers > 1
+                      ? t("Berechtigte Konten", "Accounts with access") +
+                        " · " +
+                        s.readers +
+                        " · " +
+                        t("Bearbeiten", "Edit") +
+                        " " +
+                        s.editors +
+                        " · " +
+                        t("Download", "Download") +
+                        " " +
+                        s.downloaders
+                      : t("Eigener Bereich", "Your workspace")}
+                    {s.isolated
+                      ? " · " + t("Nur Projektwissen", "Project knowledge only")
+                      : s.knowledge
+                        ? " · " +
+                          t("Automatische Dateisuche", "Automatic file search")
+                        : ""}
+                  </small>
+                  {o.kind === "chat" && (
+                    <div style={{ whiteSpace: "pre-wrap" }}>
+                      {s.instructions ||
+                        t(
+                          "Keine Projektanweisungen",
+                          "No project instructions",
+                        )}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {v.local && (
+                <strong>
+                  {t(
+                    "Nur lokal bleibt verbindlich.",
+                    "Local processing remains required.",
+                  )}
+                </strong>
+              )}
+              {!copyOnly &&
+                (dest || o.project) &&
+                dest !== o.project &&
+                (v.blocked?.length ? (
+                  <div className="stack tight" role="status">
+                    <strong>{t("Verschieben gesperrt", "Move blocked")}</strong>
+                    {v.blocked.map((b: string) => (
+                      <span key={b}>{reasons[b]}</span>
+                    ))}
+                  </div>
+                ) : (
+                  <>
+                    {(v.shares.length > 0 || v.publicLinks > 0) && (
+                      <p>
+                        {t(
+                          "Diese Zugänge entfallen",
+                          "Access that will be revoked",
+                        )}{" "}
+                        · {v.shares.length}{" "}
+                        {t("direkte Freigaben", "direct grants")} ·{" "}
+                        {v.publicLinks} {t("öffentliche Links", "public links")}
+                      </p>
+                    )}
+                    {dest && (
+                      <p>
+                        {o.kind === "chat"
+                          ? t(
+                              "Alle Zweige ziehen mit um. Für verknüpfte Quellen gelten weiterhin deren eigene Rechte.",
+                              "All branches move with the chat. Linked sources keep their own access requirements.",
+                            )
+                          : t(
+                              "Im Zielprojekt erben alle Mitglieder Zugriff auf die vorhandenen Versionen.",
+                              "All members of the destination project inherit access to existing versions.",
+                            )}
+                      </p>
+                    )}
+                  </>
+                ))}
+              {prompts.length > 0 &&
+                !d.clean &&
+                ((dest || null) !== o.project || !dest) && (
+                  <CheckBox
+                    label={t(
+                      "Bereinigte Kopie erstellen",
+                      "Create a redacted copy",
+                    )}
+                    value={copyOnly}
+                    onChange={(next) => {
+                      copy(next);
+                      selectQuestions([]);
+                      agree(false);
+                    }}
+                  />
                 )}
-              </p>
+              {copyOnly && !prompts.length && (
+                <span>
+                  {t(
+                    "In diesem Zweig gibt es keine unabhängigen eigenen Fragen.",
+                    "This branch has no independent prompts of your own.",
+                  )}
+                </span>
+              )}
+              {copyOnly && !!prompts.length && (
+                <p>
+                  {t(
+                    "Nur die ausgewählten Fragen werden kopiert. Prüfe sie auf persönliche Angaben. Antworten, Dateien und Freigaben bleiben beim Original.",
+                    "Only the selected prompts are copied. Check them for private details. Answers, files and grants stay with the original.",
+                  )}
+                </p>
+              )}
             </>
           )}
           {d.name === "keep" && (
@@ -814,38 +1031,104 @@ function Permissions({ d }: { d: Obj }) {
           )}
           <details className="expand" open={rows.length > 0}>
             <summary>
-              {t("Betroffene Inhalte", "Affected items")} · {rows.length}
+              {copyOnly
+                ? t("Eigene Fragen", "Your prompts") +
+                  " · " +
+                  selection.length +
+                  " / "
+                : snap && r
+                  ? t("Vorschau der Momentaufnahme", "Snapshot preview") + " · "
+                  : d.name === "share" && o.kind === "file"
+                    ? t(
+                        "Verknüpfungen bleiben unverändert",
+                        "References stay unchanged",
+                      ) + " · "
+                    : t("Betroffene Inhalte", "Affected items") + " · "}
+              {rows.length}
             </summary>
             <div className="scroll" style={{ maxHeight: 210 }}>
-              {rows.map((x: Obj) => (
-                <p
-                  key={x.id}
-                  className="caption break"
-                  style={{ whiteSpace: "pre-wrap" }}
-                >
-                  {x.kind} · {x.name}{" "}
-                  {!snap &&
-                    x.files?.map((f: Ref) => f.name + " v" + f.rev).join(", ")}
-                </p>
-              ))}
+              {rows.map((x: Obj) =>
+                copyOnly ? (
+                  <CheckBox
+                    key={x.id}
+                    label={
+                      <span
+                        className="break"
+                        style={{ whiteSpace: "pre-wrap" }}
+                      >
+                        {x.name}
+                      </span>
+                    }
+                    value={selection.includes(x.id)}
+                    onChange={(next) => {
+                      selectQuestions((prev) =>
+                        next
+                          ? [...prev, x.id]
+                          : prev.filter((id) => id !== x.id),
+                      );
+                      agree(false);
+                    }}
+                  />
+                ) : (
+                  <p
+                    key={x.kind + x.id}
+                    className="caption break"
+                    style={{ whiteSpace: "pre-wrap" }}
+                  >
+                    {x.kind === "user"
+                      ? t("Frage", "Prompt")
+                      : x.kind === "assistant" && o.kind === "chat"
+                        ? t("Antwort", "Answer")
+                        : x.kind}{" "}
+                    ·{" "}
+                    {x.state === "restricted" ||
+                    (snap && share.counts.get(x.id) === 0)
+                      ? t("Kein Zugriff", "Access restricted")
+                      : x.name}{" "}
+                    {snap && share.result && share.result.active > 1 && (
+                      <small>
+                        {" "}
+                        · {share.counts.get(x.id)} / {share.result.active}{" "}
+                        {t("können lesen", "can read")}
+                      </small>
+                    )}
+                    {!snap &&
+                      x.files
+                        ?.map((f: Ref) => f.name + " v" + f.rev)
+                        .join(", ")}
+                  </p>
+                ),
+              )}
             </div>
           </details>
-          <CheckBox
-            label={t(
-              "Inhalt und Auswirkungen geprüft",
-              "I have reviewed the content and consequences",
-            )}
-            value={agreed}
-            onChange={agree}
-          />
+          {(d.name !== "share" || share.ready) && (
+            <CheckBox
+              label={t(
+                "Inhalt und Auswirkungen geprüft",
+                "I have reviewed the content and consequences",
+              )}
+              value={agreed}
+              onChange={agree}
+            />
+          )}
           <div className="formbuttons">
             <button onClick={h.close}>{t("Abbrechen", "Cancel")}</button>
             <Action
               className={d.name === "remove" ? "danger" : "primary"}
-              disabled={!agreed || (d.name === "share" && !dest)}
+              disabled={
+                !agreed ||
+                (moving &&
+                  (copyOnly ? !selection.length : !!v.blocked?.length)) ||
+                (d.name === "share" && !share.ready) ||
+                (moving &&
+                  !copyOnly &&
+                  ((!dest && !o.project) || dest === o.project))
+              }
               onRun={send}
             >
-              {titles[d.name]}
+              {copyOnly
+                ? t("Auswahl kopieren", "Copy selection")
+                : titles[d.name]}
             </Action>
           </div>
         </div>
@@ -873,7 +1156,20 @@ function BasicResource({ d }: { d: Obj }) {
     });
   const [local, only] = useState(!!o?.local);
   const f = (k: string, v: any) => update({ ...meta, [k]: v });
-  const list = useData<List>("items?kind=file");
+  const projectId = o?.project || d.project;
+  const list = useData<List>(
+    kind === "collection"
+      ? "items?kind=file&limit=500" + (projectId ? "&project=" + projectId : "")
+      : "",
+  );
+  const manage =
+    !o?.id ||
+    o.owner === h.user.id ||
+    o.manageable ||
+    o.actions?.includes("manage");
+  const tools = useData<Obj[]>(
+    kind === "project" && manage && h.can("tools") ? "tools" : "",
+  );
   const label = (
     {
       project: t("Projekt", "Project"),
@@ -887,7 +1183,21 @@ function BasicResource({ d }: { d: Obj }) {
         onSubmit={(e) => {
           e.preventDefault();
           run(async () => {
-            const body = { kind, name, meta, local, rev: o?.rev };
+            const changes = { ...meta };
+            if (
+              kind === "project" &&
+              o?.id &&
+              JSON.stringify(meta.tools) === JSON.stringify(o.meta.tools)
+            )
+              delete changes.tools;
+            const body = {
+              kind,
+              name,
+              meta: changes,
+              local,
+              rev: o?.rev,
+              project: kind === "collection" ? projectId : undefined,
+            };
             const item = o?.id
               ? await patch("items/" + o.id, body)
               : await post("items", body);
@@ -902,6 +1212,14 @@ function BasicResource({ d }: { d: Obj }) {
         <Field label="Name">
           <input value={name} onChange={(e) => set(e.target.value)} required />
         </Field>
+        {d.fromTemplate && (
+          <small>
+            {t(
+              "Übernimmt die Anweisungen und Datenschutzeinstellungen. Dateien, Chats, Berechtigungen und Zugänge bleiben im Original.",
+              "Copies instructions and privacy settings. Files, chats, grants and connections stay in the original.",
+            )}
+          </small>
+        )}
         {kind !== "project" && (
           <Field label={t("Beschreibung", "Description")}>
             <input
@@ -953,28 +1271,84 @@ function BasicResource({ d }: { d: Obj }) {
                 "Projektdateien automatisch als Wissen verwenden",
                 "Use project files automatically",
               )}
-              value={meta.knowledge}
+              value={!!meta.knowledge || !!meta.isolated}
+              disabled={!manage || !h.can("knowledge") || !!meta.isolated}
               onChange={(v) => f("knowledge", v)}
             />
+            <CheckBox
+              label={t("Nur Projektwissen", "Project knowledge only")}
+              value={!!meta.isolated}
+              disabled={!manage || (!h.can("knowledge") && !meta.isolated)}
+              onChange={(v) => f("isolated", v)}
+            />
+            {meta.isolated && (
+              <small>
+                {t(
+                  "Nutzt die Projektdateien und den aktuellen Verlauf. Websuche, Assistenten und Werkzeuge sind ausgeschaltet. Das gewählte Modell kann extern laufen.",
+                  "Uses project files and this conversation. Web search, assistants and tools are off. The selected model can still run externally.",
+                )}
+              </small>
+            )}
             <small>
               {t(
                 "Im Projekt wird kein persönliches Gedächtnis verwendet.",
                 "Personal memory is excluded in project chats.",
               )}
             </small>
+            {!meta.isolated && manage && h.can("tools") && (
+              <details className="expand">
+                <summary>{t("Werkzeuge im Projekt", "Project tools")}</summary>
+                <div className="stack tight">
+                  <CheckBox
+                    label={t("Auswahl einschränken", "Restrict allowed tools")}
+                    value={Array.isArray(meta.tools)}
+                    onChange={(v) => f("tools", v ? [] : null)}
+                  />
+                  {Array.isArray(meta.tools) && (
+                    <>
+                      <small>
+                        {t(
+                          "Nur ausgewählte Werkzeuge mit persönlicher Freigabe sind nutzbar. Eine leere Auswahl sperrt alle.",
+                          "Only the selected tools are available to users with access. Leave empty to block all tools.",
+                        )}
+                      </small>
+                      {tools.error ? (
+                        <Issue error={tools.error} />
+                      ) : (
+                        <Multi
+                          items={(tools.data || []).filter(
+                            (tool) => tool.active && (!local || !tool.external),
+                          )}
+                          value={meta.tools}
+                          change={(v) => f("tools", v)}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              </details>
+            )}
           </>
         ) : (
           <>
             <h3>{t("Referenzdateien", "Reference files")}</h3>
             <Multi
-              items={list.data?.items || []}
+              items={[
+                ...new Map<string, Item>(
+                  [...(d.selected || []), ...(list.data?.items || [])].map(
+                    (item) => [item.id, item],
+                  ),
+                ).values(),
+              ]}
               value={meta.files.map((x: Ref) => x.id)}
               change={(ids) =>
                 f(
                   "files",
                   ids.map((id) => ({
                     id,
-                    rev: list.data?.items.find((i) => i.id === id)?.rev,
+                    rev:
+                      list.data?.items.find((i) => i.id === id)?.rev ||
+                      d.selected?.find((i: Item) => i.id === id)?.rev,
                   })),
                 )
               }
@@ -1071,6 +1445,9 @@ const SearchCollection = lazy(() => import("./Knowledge"));
 function Template({ o }: { o: Item }) {
   return <TemplateForm o={o} />;
 }
+const ReferenceTool = lazy(() =>
+  import("./Tools").then((m) => ({ default: m.ToolRun })),
+);
 function References({ type }: { type: string }) {
   const h = useHub(),
     [tab, show] = useState(
@@ -1080,6 +1457,8 @@ function References({ type }: { type: string }) {
           ? "collection"
           : "assistant",
     );
+  if (type === "tool" && h.dialog?.tool)
+    return <ReferenceTool tool={h.dialog.tool} close={h.close} />;
   return (
     <Modal title={t("Einfügen", "Insert")} close={h.close} size="medium">
       <div className="stack">
@@ -1109,13 +1488,23 @@ function Parameters({ d }: { d: Obj }) {
   const [noPersonal, privacy] = useState<boolean>(!!d.params.noPersonal);
   const [values, set] = useState<Obj>(d.params.settings || {}),
     [out, change] = useState(d.params.output || "");
+  const [reset, redo] = useState(0);
+  const preview = useParameterPreview(
+    h.models.length ? h.models : [m.id],
+    values,
+    d.mode,
+    h.local,
+    out ? Number(out) : undefined,
+  );
   return (
     <Modal title={t("Modellparameter", "Model parameters")} close={h.close}>
       <form
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!preview?.value) return;
           d.options({
+            ...d.params,
             noPersonal,
             settings: values,
             output: out ? Number(out) : undefined,
@@ -1127,11 +1516,11 @@ function Parameters({ d }: { d: Obj }) {
           {m.name} · {m.provider}
         </strong>
         <small>
-          {available.context.toLocaleString(lang)}{" "}
+          {available.context.toLocaleString(region)}{" "}
           {m.separateLimits && !m.documentedLimits?.context && !m.runtime
             ? t("Planungsgrenze", "Planning ceiling")
             : t("Kontext", "context")}{" "}
-          / {available.output.toLocaleString(lang)} {t("Ausgabe", "output")}
+          / {available.output.toLocaleString(region)} {t("Ausgabe", "output")}
         </small>
         <Field label={t("Ausgabelimit", "Output limit")}>
           <input
@@ -1139,7 +1528,7 @@ function Parameters({ d }: { d: Obj }) {
             placeholder={
               t("Automatisch", "Automatic") +
               " · " +
-              available.output.toLocaleString(lang)
+              available.output.toLocaleString(region)
             }
             type="number"
             min={1}
@@ -1163,15 +1552,30 @@ function Parameters({ d }: { d: Obj }) {
             onChange={privacy}
           />
         )}
-        {Object.keys(m.params).length > 0 && (
+        {(Object.keys(m.params).length > 0 ||
+          Object.keys(values).length > 0) && (
           <JsonField
+            key={reset}
             label={t("Abweichende Werte", "Overrides")}
             hint={JSON.stringify(m.params)}
             value={values}
             update={set}
           />
         )}
-        <button className="primary">
+        <ParameterValues preview={preview} />
+        {(out !== "" || Object.keys(values).length > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              set({});
+              change("");
+              redo((n) => n + 1);
+            }}
+          >
+            {t("Chatwerte zurücksetzen", "Reset chat overrides")}
+          </button>
+        )}
+        <button className="primary" disabled={!preview?.value}>
           {t("Für diesen Chat übernehmen", "Apply to this chat")}
         </button>
       </form>
@@ -1266,22 +1670,7 @@ export function Dialogs() {
   if (n === "shortcuts")
     return (
       <Modal title={t("Tastenkürzel", "Shortcuts")} close={h.close}>
-        {Object.entries({
-          "Ctrl / Cmd K": t("Suchen", "Search"),
-          "Ctrl / Cmd ⇧ O": t("Neuer Chat", "New chat"),
-          "Ctrl / Cmd /": t("Tastenkürzel", "Shortcuts"),
-          Enter: t("Senden", "Send"),
-          "⇧ Enter": t("Neue Zeile", "New line"),
-          "@": t("Referenz einfügen", "Insert reference"),
-          "/": t("Vorlagen", "Templates"),
-          Esc: t("Schließen", "Close"),
-          F2: t("Zelle bearbeiten", "Edit cell"),
-        }).map(([key, v]) => (
-          <div className="entry" key={key}>
-            <span className="grow">{v}</span>
-            <kbd className="kbd">{key}</kbd>
-          </div>
-        ))}
+        <ShortcutList />
       </Modal>
     );
   if (n === "export")
@@ -1335,11 +1724,24 @@ export function Dialogs() {
                     ? t("Persönliche Erinnerung", "Personal memory")
                     : [x.kind, x.name].filter(Boolean).join(" · ")}
                 {x.count && " · " + x.count + "/" + x.total}
+                {x.kind === "project" && x.search && (
+                  <small className="block">
+                    {x.search.scanned} / {x.search.files}{" "}
+                    {t(
+                      "zusätzliche Projektdateien durchsucht",
+                      "additional project files searched",
+                    )}{" "}
+                    · {x.search.included} {t("verwendet", "used")}
+                  </small>
+                )}
               </span>
               {x.kind === "memory" && (
-                <button onClick={() => h.open("memory", { focus: x.id })}>
-                  {t("Eintrag ansehen", "View memory")}
-                </button>
+                <>
+                  <MemoryReason reason={x.reason} />
+                  <button onClick={() => h.open("memory", { focus: x.id })}>
+                    {t("Eintrag ansehen", "View memory")}
+                  </button>
+                </>
               )}
               {x.kind === "history" && (
                 <button

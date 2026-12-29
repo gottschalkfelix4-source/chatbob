@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
-import { Captions, Camera, Check, Clock, Download, X } from "lucide-react";
+import {
+  Captions,
+  Camera,
+  Check,
+  Clock,
+  Download,
+  ScanText,
+  X,
+} from "lucide-react";
+import { Markers, MediaTrack, time, useVideoCaptions } from "./MediaTrack";
 import {
   type Item,
   type Obj,
@@ -9,6 +18,7 @@ import {
   invalidate,
   save,
   size,
+  region,
   t,
   url,
   useData,
@@ -16,13 +26,6 @@ import {
 import { useHub } from "./state";
 import { Action, Busy, Field, Icon, Issue } from "./ui";
 import "./timeline.css";
-
-function time(value: number) {
-  const n = Math.floor(value);
-  return [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
-    .map((v) => String(v).padStart(2, "0"))
-    .join(":");
-}
 
 function Review({
   plan,
@@ -34,18 +37,24 @@ function Review({
   back: () => void;
 }) {
   const audio = plan.mode === "audio";
+  const ocr = plan.mode === "ocr";
+  const title = ocr
+    ? t("Erkannten Bildtext prüfen", "Review recognized text")
+    : t("Übermittlung prüfen", "Review transfer");
   const cost = plan.budget.cost;
   return (
-    <section
-      className="avReview"
-      aria-label={t("Übermittlung prüfen", "Review transfer")}
-    >
-      <strong>{t("Übermittlung prüfen", "Review transfer")}</strong>
+    <section className="avReview" aria-label={title}>
+      <strong>{title}</strong>
       <p>
         {plan.file} · v{plan.rev} ·{" "}
-        {audio
-          ? t("Nur Tonspur als WAV", "Audio track as WAV only")
-          : t("Nur Standbilder und Frage", "Selected frames and question only")}
+        {ocr
+          ? t("Nur lokale Texterkennung", "Local text recognition only")
+          : audio
+            ? t("Nur Tonspur als WAV", "Audio track as WAV only")
+            : t(
+                "Nur Standbilder und Frage",
+                "Selected frames and question only",
+              )}
       </p>
       <p>
         {plan.provider} · {plan.model} ·{" "}
@@ -53,10 +62,10 @@ function Review({
           {plan.external ? t("Extern", "External") : t("Intern", "Internal")}
         </strong>
       </p>
-      <code>{plan.endpoint}</code>
+      {!!plan.endpoint && <code>{plan.endpoint}</code>}
       {!audio && (
         <>
-          <p>{plan.question}</p>
+          {!!plan.question && <p>{plan.question}</p>}
           <div className="avFrames">
             {plan.parts.map((a: Obj) => (
               <figure key={a.start}>
@@ -67,15 +76,18 @@ function Review({
                 <figcaption>
                   {time(a.start)} · {size(a.bytes)}
                 </figcaption>
+                {ocr && <p className="avOcrText">{a.text}</p>}
               </figure>
             ))}
           </div>
-          <details>
-            <summary>
-              {t("Anweisung an das Modell", "Model instructions")}
-            </summary>
-            <p>{plan.instruction}</p>
-          </details>
+          {!ocr && (
+            <details>
+              <summary>
+                {t("Anweisung an das Modell", "Model instructions")}
+              </summary>
+              <p>{plan.instruction}</p>
+            </details>
+          )}
         </>
       )}
       {audio && (
@@ -96,19 +108,28 @@ function Review({
           </details>
         </>
       )}
-      <p>
-        {plan.calls}{" "}
-        {plan.calls === 1
-          ? t("Anfrage", "request")
-          : t("Anfragen nacheinander", "sequential requests")}{" "}
-        ·{" "}
-        {cost == null
-          ? t("Preis unbekannt", "Price unknown")
-          : t("Geschätzt ", "Estimated ") +
-            Number(cost.toFixed(7)) +
-            " " +
-            plan.currency}
-      </p>
+      {ocr ? (
+        <p>
+          {t(
+            "Die erkannten Texte liegen zur Prüfung vor. Erst mit dem Speichern werden sie Teil der Datei und ihrer Suchergebnisse.",
+            "Review the text. Saving adds it to the file and search results.",
+          )}
+        </p>
+      ) : (
+        <p>
+          {plan.calls}{" "}
+          {plan.calls === 1
+            ? t("Anfrage", "request")
+            : t("Anfragen nacheinander", "sequential requests")}{" "}
+          ·{" "}
+          {cost == null
+            ? t("Preis unbekannt", "Price unknown")
+            : t("Geschätzt ", "Estimated ") +
+              cost.toLocaleString(region, { maximumFractionDigits: 7 }) +
+              " " +
+              plan.currency}
+        </p>
+      )}
       {plan.warnings.length > 0 && (
         <p className="callout">
           {t("Kontingent fast erreicht", "Quota nearly reached")} ·{" "}
@@ -134,7 +155,9 @@ function Review({
         <button onClick={back}>{t("Zurück", "Back")}</button>
         <button className="primary" onClick={accept}>
           <Check />
-          {t("Senden und speichern", "Send and save")}
+          {ocr
+            ? t("Bildtext speichern", "Save on-screen text")
+            : t("Senden und speichern", "Send and save")}
         </button>
       </div>
     </section>
@@ -159,10 +182,11 @@ export default function Timeline({
   const timeline = useData<Obj>(path + version);
   const video = obj.meta.type === "video",
     src = url(path + "/media" + version);
-  const activeRow = useRef<HTMLLIElement | null>(null),
-    media = useRef<HTMLMediaElement | null>(null),
+  const media = useRef<HTMLMediaElement | null>(null),
     request = useRef<AbortController | null>(null);
   const [position, setPosition] = useState(0),
+    [duration, setDuration] = useState(0),
+    [showCaptions, setCaptions] = useState(true),
     [loaded, setLoaded] = useState(false),
     [playbackError, setPlaybackError] = useState(false);
   const [selected, setSelected] = useState(file.anchor || "");
@@ -189,32 +213,39 @@ export default function Timeline({
   const chosen = models.find((m) => m.id === model) || models[0];
   const canEdit = editable && obj.actions.includes("use");
   const canHear = h.can("voice") && service && !(local && service.external);
-  const canSee = video && !!chosen;
+  const canSee = video && !!chosen && h.can("chat");
+  const canOcr = video && h.can("knowledge");
+  const ocr = mode === "ocr";
+  useVideoCaptions(media, showCaptions, timeline.data?.entries);
   const caption = entries.find(
     (a) => a.origin === "audio" && a.start <= position && a.end > position,
   );
   const current = Math.floor(position);
-  const activeLabel =
-    plan?.mode === "audio"
+  const activeLabel = ocr
+    ? t("Bildtext wird gespeichert …", "Saving on-screen text…")
+    : plan?.mode === "audio"
       ? t("Transkription läuft …", "Transcribing…")
       : t("Bilder werden ausgewertet …", "Analyzing frames…");
-  const pending = t(
-    "Ausschnitte lokal vorbereiten …",
-    "Preparing excerpts locally…",
-  );
+  const pending = ocr
+    ? t("Text wird lokal erkannt …", "Recognizing text locally…")
+    : t("Ausschnitte lokal vorbereiten …", "Preparing excerpts locally…");
   const data = {
     rev: file.rev,
     mode,
     local,
     chat: h.cid,
     project: h.project?.id,
-    ...(mode === "frames"
-      ? { model: chosen?.id, points, question }
-      : { language }),
+    ...(ocr
+      ? { points }
+      : mode === "frames"
+        ? { model: chosen?.id, points, question }
+        : { language }),
   };
   const spec = JSON.stringify(data);
   const canSubmit =
-    mode === "audio" ? canHear : canSee && !!points.length && !!question.trim();
+    mode === "audio"
+      ? canHear
+      : !!points.length && (ocr ? canOcr : canSee && !!question.trim());
   const download =
     h.can("export") &&
     obj.actions.includes("download") &&
@@ -241,16 +272,32 @@ export default function Timeline({
       media.current.currentTime = mark.start;
       setPosition(mark.start);
     }
-  }, [file.anchor, loaded, !!timeline.data]);
+  }, [file, loaded, !!timeline.data]);
   useEffect(() => {
-    if (file.anchor && file.anchor === selected && timeline.data)
-      activeRow.current?.scrollIntoView({ block: "nearest" });
-  }, [file.anchor, selected, !!timeline.data]);
+    const node = media.current;
+    function stop() {
+      node?.pause();
+      request.current?.abort();
+      review(undefined);
+    }
+    const visibility = () => {
+      if (document.hidden) stop();
+    };
+    if (h.page !== "chat" || node?.closest("[hidden]")) stop();
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", stop);
+    return () => {
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", stop);
+      node?.pause();
+      request.current?.abort();
+    };
+  }, [h.page, h.docView, h.doc?.id, h.cid, h.mobile]);
   useEffect(() => {
     review(undefined);
     report("");
     return () => request.current?.abort();
-  }, [spec, canEdit, canHear, canSee]);
+  }, [spec, canEdit, canHear, canSee, canOcr]);
   function toggle(next: string) {
     setMode(mode === next ? "" : next);
     review(undefined);
@@ -266,14 +313,22 @@ export default function Timeline({
         const result = await call<Obj>(
           path + "/run",
           "POST",
-          { ...data, approval: plan?.approval, consent: true },
+          {
+            ...data,
+            approval: plan?.approval,
+            consent: true,
+            ...(ocr
+              ? { readings: plan?.parts.map((part: Obj) => part.text) }
+              : {}),
+          },
           abort.signal,
         );
         if (abort.signal.aborted) return;
         review(undefined);
+        await invalidate(base, "items", "knowledge");
+        if (abort.signal.aborted) return;
         setMode("");
         setPoints([]);
-        await invalidate(base, "items", "knowledge");
         const mark = result.entries.find(
           (a: Obj) =>
             a.origin === mode && (mode === "audio" || points.includes(a.start)),
@@ -303,19 +358,28 @@ export default function Timeline({
     request.current?.abort();
     review(undefined);
     report(
-      busy === "run"
+      ocr
         ? t(
-            "Abgebrochen. Bereits übertragene Ausschnitte können Kosten verursacht haben.",
-            "Stopped. Excerpts already sent may incur charges.",
+            "Lokale Texterkennung abgebrochen.",
+            "Local text recognition cancelled.",
           )
-        : t("Vorschau abgebrochen.", "Preview cancelled."),
+        : busy === "run"
+          ? t(
+              "Abgebrochen. Bereits übertragene Ausschnitte können Kosten verursacht haben.",
+              "Stopped. Excerpts already sent may incur charges.",
+            )
+          : t("Vorschau abgebrochen.", "Preview cancelled."),
     );
   }
   const props = {
     controls: true,
     preload: "metadata",
     src,
-    onLoadedMetadata: () => setLoaded(true),
+    onLoadedMetadata: () => {
+      setLoaded(true);
+      setDuration(media.current?.duration || 0);
+    },
+    onDurationChange: () => setDuration(media.current?.duration || 0),
     onTimeUpdate: update,
     onSeeked: update,
     onError: () => setPlaybackError(true),
@@ -339,7 +403,22 @@ export default function Timeline({
             )}
           />
         )}
-        {caption && <p className="avCurrent">{caption.text}</p>}
+        {loaded && !playbackError && (
+          <MediaTrack
+            entries={entries}
+            media={media}
+            position={position}
+            duration={duration}
+            jump={jump}
+            showCaptions={showCaptions}
+            toggleCaptions={() => setCaptions(!showCaptions)}
+          />
+        )}
+        {caption &&
+          showCaptions &&
+          (!video || typeof VTTCue !== "function") && (
+            <p className="avCurrent">{caption.text}</p>
+          )}
       </div>
       {timeline.isLoading && <Busy />}
       {timeline.error && (
@@ -365,6 +444,12 @@ export default function Timeline({
                 >
                   <Camera />
                   {t("Standbilder untersuchen", "Analyze frames")}
+                </button>
+              )}
+              {canOcr && (
+                <button aria-pressed={ocr} onClick={() => toggle("ocr")}>
+                  <ScanText />
+                  {t("Bildtext erkennen", "Read on-screen text")}
                 </button>
               )}
             </div>
@@ -416,10 +501,15 @@ export default function Timeline({
               ) : (
                 <>
                   <p>
-                    {t(
-                      "Im Video zur gewünschten Stelle springen. Bis zu sechs Standbilder einzeln beschreiben lassen.",
-                      "Seek to a position in the video. Analyze up to six still frames individually.",
-                    )}
+                    {ocr
+                      ? t(
+                          "Zur gewünschten Stelle springen und bis zu sechs Standbilder markieren. Der lokale Dokumentendienst erkennt deutschen und englischen Text. Die Ergebnisse vor dem Speichern prüfen.",
+                          "Seek to a position and mark up to six still frames. The local document worker recognizes German and English text. Review the results before saving.",
+                        )
+                      : t(
+                          "Im Video zur gewünschten Stelle springen. Bis zu sechs Standbilder einzeln beschreiben lassen.",
+                          "Seek to a position in the video. Analyze up to six still frames individually.",
+                        )}
                   </p>
                   <div className="avRow">
                     <button
@@ -450,32 +540,41 @@ export default function Timeline({
                       </span>
                     ))}
                   </div>
-                  <Field label={t("Bildmodell", "Vision model")}>
-                    <select
-                      value={chosen?.id || ""}
-                      onChange={(e) => setModel(e.target.value)}
-                    >
-                      {models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name} · {m.provider}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                  <Field
-                    label={t("Frage pro Standbild", "Question for each frame")}
-                  >
-                    <textarea
-                      rows={2}
-                      maxLength={320}
-                      value={question}
-                      onChange={(e) => setQuestion(e.target.value)}
-                    />
-                  </Field>
+                  {!ocr && (
+                    <>
+                      <Field label={t("Bildmodell", "Vision model")}>
+                        <select
+                          value={chosen?.id || ""}
+                          onChange={(e) => setModel(e.target.value)}
+                        >
+                          {models.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} · {m.provider}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field
+                        label={t(
+                          "Frage pro Standbild",
+                          "Question for each frame",
+                        )}
+                      >
+                        <textarea
+                          rows={2}
+                          maxLength={320}
+                          value={question}
+                          onChange={(e) => setQuestion(e.target.value)}
+                        />
+                      </Field>
+                    </>
+                  )}
                 </>
               )}
               <button disabled={!canSubmit} onClick={() => void submit()}>
-                {t("Versand prüfen", "Review transfer")}
+                {ocr
+                  ? t("Text lokal erkennen", "Recognize text locally")
+                  : t("Versand prüfen", "Review transfer")}
               </button>
             </div>
           )}
@@ -517,27 +616,24 @@ export default function Timeline({
               "Automatically generated. Speech timestamps identify the corresponding segment.",
             )}
           </small>
-          <ol className="avMarks">
-            {entries.map((a) => (
-              <li
-                key={a.anchor}
-                ref={a.anchor === selected ? activeRow : undefined}
-                className={a.anchor === selected ? "chosen" : ""}
-              >
-                <button
-                  onClick={() => jump(a)}
-                  aria-current={a.anchor === selected ? "true" : undefined}
-                >
-                  {a.origin === "audio" ? <Captions /> : <Camera />}
-                  {time(a.start)}
-                  {a.origin === "audio" && a.end != null
-                    ? " – " + time(a.end)
-                    : ""}
-                </button>
-                <p>{a.text}</p>
-              </li>
-            ))}
-          </ol>
+          <Markers
+            key={file.anchor}
+            entries={entries}
+            position={position}
+            selected={selected}
+            jump={jump}
+            attach={
+              h.can("chat") && obj.actions.includes("use")
+                ? () =>
+                    h.attach({
+                      id: file.id,
+                      name: file.name,
+                      rev: file.rev,
+                      anchor: selected,
+                    })
+                : undefined
+            }
+          />
         </>
       )}
     </section>

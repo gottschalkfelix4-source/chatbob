@@ -177,6 +177,20 @@ def _cells(line):
     return [_plain(item.strip().replace("\\|", "|")) for item in re.split(r"(?<!\\)\|", s)]
 
 
+def _looks_like_prose(line, delim):
+    # A model often appends several explanatory bullets containing commas.
+    # They are notes, not a second implicit CSV table. Preserve negative
+    # numbers and explicitly quoted fields.
+    if re.match(r"^\s*(?:[-*+•>]|#{1,6}|\d{1,4}[.)])\s+", line):
+        return True
+    return (
+        delim == ","
+        and '"' not in line
+        and len(line.split()) >= 7
+        and (line.rstrip().endswith((".", "!", "?")) or len(line.split(",", 1)[0].split()) >= 6)
+    )
+
+
 def _table(lines, index, ext):
     if index + 1 >= len(lines):
         return None
@@ -195,6 +209,8 @@ def _table(lines, index, ext):
         delim = next(d for d in ("\t", ";", ",") if d in line and d in after)
         rows = []
         while index < len(lines) and delim in lines[index]:
+            if _looks_like_prose(lines[index], delim):
+                break
             row = next(csv.reader([lines[index]], delimiter=delim, skipinitialspace=True))
             if rows and len(row) != len(rows[0]):
                 break

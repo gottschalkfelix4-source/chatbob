@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import User
 from .db import check, db, decode, digest, encode, ident, now
+from .document_ocr import recognition
 from .fileguard import MIME, picture
 from .formats import bridge
 from .model_catalog import effective_limits
@@ -47,8 +48,11 @@ Revision = Annotated[int, Query(ge=1, le=2**53)]
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     rev: int = Field(ge=1, le=2**53)
-    mode: Literal["audio", "frames"]
+    mode: Literal["audio", "frames", "ocr"]
     points: list[Point] = Field(default_factory=list, max_length=MAX_FRAMES)
+    readings: list[Annotated[str, Field(min_length=1, max_length=16000)]] = Field(
+        default_factory=list, max_length=MAX_FRAMES
+    )
     language: Literal["auto", "de", "en"] = "auto"
     model: str = Field("", max_length=64)
     question: str = Field("", max_length=320)
@@ -63,7 +67,7 @@ class Input(BaseModel):
 class Source:
     signature: str
     public: dict
-    connection: dict
+    connection: dict | None
     model: dict | None
     service: dict | None
     ext: str
@@ -205,24 +209,33 @@ def scope(c, session, oid, b):
         if rid:
             ref = require(c, p, rid, kind)
             local = local or policy_local(c, ref)
-    model = service = None
+    model = service = co = None
+    if b.mode != "audio":
+        check(f["meta"]["type"] == "video" and ext in ("mp4", "webm"), "Video erforderlich", 422)
+        check(
+            b.language == "auto" and b.points and len(set(b.points)) == len(b.points),
+            "Zeitmarken prüfen",
+            422,
+        )
+        check(
+            len(anchors) - sum(changing(a, b) for a in anchors) + len(b.points) <= 100,
+            "Höchstens 100 Zeitmarken",
+            413,
+        )
     if b.mode == "audio":
         check(not b.model and not b.points and not b.question, "Nur Ton auswählen", 422)
         co, service, _ = service_for(c, p, "stt", local, True)
         name = service["model"]
         endpoint = route(co["meta"], "stt")
         prices = {"unitPrice": service.get("unitPrice"), "currency": "EUR"}
+    elif b.mode == "ocr":
+        p.need("knowledge")
+        check(not b.model and not b.question, "Für lokale OCR nur Standbilder auswählen", 422)
+        local = True
+        name, endpoint, prices = "Tesseract · de + en", "", {"currency": "EUR"}
     else:
-        check(f["meta"]["type"] == "video" and ext in ("mp4", "webm"), "Video erforderlich", 422)
         check(
-            b.model
-            and b.question.strip()
-            and "\x00" not in b.question
-            and b.language == "auto"
-            and b.points
-            and len(set(b.points)) == len(b.points),
-            "Zeitmarken und Frage prüfen",
-            422,
+            b.model and b.question.strip() and "\x00" not in b.question, "Bildmodell und Frage prüfen", 422
         )
         model, co = get_model(c, p, b.model, local)
         cfg = model["meta"]
@@ -235,22 +248,17 @@ def scope(c, session, oid, b):
         name = cfg["exact"]
         endpoint = route(co["meta"], "chat", name)
         prices = {"priceIn": cfg["priceIn"], "priceOut": cfg["priceOut"], "currency": cfg["currency"]}
-        check(
-            len(anchors) - sum(changing(a, b) for a in anchors) + len(b.points) <= 100,
-            "Höchstens 100 Zeitmarken",
-            413,
-        )
     public = {
         "mode": b.mode,
         "file": f["name"],
         "rev": b.rev,
-        "provider": co["name"],
-        "external": external(co),
+        "provider": co["name"] if co else "OCR",
+        "external": external(co) if co else False,
         "endpoint": endpoint,
         "model": name,
         "local": local,
-        "connection": co["id"],
-        "connectionRev": co["rev"],
+        "connection": co["id"] if co else None,
+        "connectionRev": co["rev"] if co else None,
         "replace": sum(changing(a, b) for a in anchors),
         "temporary": bool(f["expires"]),
         "language": b.language,
@@ -268,7 +276,7 @@ def scope(c, session, oid, b):
                 digest(row["anchors"]),
                 ext,
                 public,
-                b.model_dump(exclude={"consent", "approval"}),
+                b.model_dump(exclude={"consent", "approval", "readings"}),
                 model and model["rev"],
                 service,
             ]
@@ -378,7 +386,7 @@ def counts(source, part):
 
 
 def aggregate(source, parts):
-    retained = sum(a["origin"] == "frames" for a in source.anchors)
+    retained = sum(a["origin"] != "audio" for a in source.anchors)
     if source.service:
         check(retained + len(parts) <= 100, "Höchstens 100 Zeitmarken", 413)
     budgets = [counts(source, part) for part in parts]
@@ -386,12 +394,17 @@ def aggregate(source, parts):
 
 
 def load(p, oid, b, executing):
+    check(not b.readings or (executing and b.mode == "ocr"), "Nur geprüfte OCR-Ausgabe übernehmen", 422)
     with db() as c:
         if executing:
             check(b.consent and b.approval, "Übermittlung bestätigen", 428)
             check(ticket(c, p, b), "Freigabe fehlt oder ist abgelaufen", 428)
         source = scope(c, p.session, oid, b)
-        data = c.one("SELECT data FROM versions WHERE object=? AND rev=?", oid, b.rev)["data"]
+        data = (
+            b""
+            if executing and b.mode == "ocr"
+            else c.one("SELECT data FROM versions WHERE object=? AND rev=?", oid, b.rev)["data"]
+        )
 
     def verify(c):
         fresh = scope(c, p.session, oid, b)
@@ -417,25 +430,51 @@ def fingerprint(source, parts, budget):
     return digest(encode([source.signature, budget, [(v.start, v.end, digest(v.data)) for v in parts]]))
 
 
+def frame_text(part):
+    png = picture(part.data, "jpg", thumb=2400)
+    try:
+        text = recognition(bridge(png, "png"))
+    except HTTPException as e:
+        if e.status_code == 422:
+            raise HTTPException(422, timestamp(part.start) + " · Kein lesbarer Text im Standbild") from None
+        raise
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text).strip()
+    check(len(text) <= 16000, "Zu viel Text im Standbild", 413)
+    return text
+
+
+def ocr_signature(source, texts):
+    # Keep neither the images nor the reviewed words in an approval ticket.
+    # The source signature binds the session, exact file bytes, revision,
+    # timestamps and existing timeline. Save only the identical preview.
+    return digest(encode([source.signature, texts]))
+
+
 @router.post("/files/{oid}/timeline/preview", dependencies=[Depends(media_slot)])
 async def preview(oid: str, p: User, body: Input, req: Request):
     source, data, verify, guard = load(p, oid, body, False)
     parts = await excerpts(data, source, body, req, guard)
     del data
-    budget = aggregate(source, parts)
+    ocr = body.mode == "ocr"
+    budget = {"cost": 0} if ocr else aggregate(source, parts)
     details = []
     for v in parts:
         detail = {"start": v.start, "end": v.end, "bytes": len(v.data)}
-        if body.mode == "frames":
+        if body.mode != "audio":
             thumb = picture(v.data, "jpg", thumb=200)
             detail["image"] = "data:image/png;base64," + b64encode(thumb).decode()
+        if ocr:
+            await active(req, guard)
+            detail["text"] = await asyncio.to_thread(frame_text, v)
         details.append(detail)
     await active(req, guard)
     approval = ident()
     with db(True) as c:
         verify(c)
         user = current(c, p.session)
-        _, warnings = reserve(c, user, budget, source.model, source.connection)
+        warnings = []
+        if not ocr:
+            _, warnings = reserve(c, user, budget, source.model, source.connection)
         c.run(
             "DELETE FROM tickets WHERE kind='timeline' AND email=? AND expires<=?",
             user.account["email"],
@@ -446,11 +485,13 @@ async def preview(oid: str, p: User, body: Input, req: Request):
             digest(approval),
             user.account["email"],
             now() + 300000,
-            fingerprint(source, parts, budget),
+            ocr_signature(source, [d["text"] for d in details])
+            if ocr
+            else fingerprint(source, parts, budget),
         )
     return {
         **source.public,
-        "calls": len(parts),
+        "calls": 0 if ocr else len(parts),
         "parts": details,
         "approval": approval,
         "budget": budget,
@@ -520,9 +561,47 @@ async def describe(source, part, key, before):
     return text
 
 
+def store_markers(c, p, source, oid, body, results):
+    updated = [a for a in source.anchors if not changing(a, body)] + results
+    updated.sort(key=lambda a: (a["start"], a["origin"]))
+    check(len(updated) <= 100, "Höchstens 100 Zeitmarken", 413)
+    check(sum(len(a["text"]) for a in updated) <= 1_000_000, "Zu viel Text in der Zeitleiste", 413)
+    c.run("UPDATE versions SET anchors=? WHERE object=? AND rev=?", encode(updated), oid, body.rev)
+    c.run("DELETE FROM knowledge_index WHERE file=? AND rev=?", oid, body.rev)
+    c.run("UPDATE resources SET meta=json_set(meta,'$.searchable',1),updated=? WHERE id=?", now(), oid)
+    if not source.public["temporary"]:
+        c.audit(p.id, "timeline." + body.mode, oid)
+    return {"entries": updated, "rev": body.rev, "changed": len(results)}
+
+
+def save_ocr(p, oid, body, source, verify):
+    check(len(body.readings) == len(body.points), STALE, 409)
+    with db(True) as c:
+        verify(c)
+        row = ticket(c, p, body)
+        check(row, "Freigabe fehlt oder ist abgelaufen", 428)
+        check(row["data"] == ocr_signature(source, body.readings), STALE, 409)
+        results = [
+            {
+                "anchor": timestamp(at) + " · OCR",
+                "start": at,
+                "end": at + 1,
+                "origin": "ocr",
+                "ocr": True,
+                "text": text,
+            }
+            for at, text in zip(sorted(body.points), body.readings, strict=True)
+        ]
+        c.run("DELETE FROM tickets WHERE kind='timeline' AND token=?", digest(body.approval))
+        return store_markers(c, p, source, oid, body, results)
+
+
 @router.post("/files/{oid}/timeline/run", dependencies=[Depends(media_slot)])
 async def analyze(oid: str, p: User, body: Input, req: Request):
     source, data, verify, guard = load(p, oid, body, True)
+    if body.mode == "ocr":
+        await active(req, guard)
+        return save_ocr(p, oid, body, source, verify)
     parts = await excerpts(data, source, body, req, guard)
     del data
     budget = aggregate(source, parts)
@@ -577,14 +656,6 @@ async def analyze(oid: str, p: User, body: Input, req: Request):
         check(sum(len(a["text"]) for a in results) <= 100000, "Ergebnis zu lang", 413)
     await active(req, guard)
     check(results, "Kein auswertbarer Text erkannt · bestehende Zeitmarken bleiben erhalten", 422)
-    updated = [a for a in source.anchors if not changing(a, body)] + results
-    updated.sort(key=lambda a: (a["start"], a["origin"]))
-    check(len(updated) <= 100, "Höchstens 100 Zeitmarken", 413)
     with db(True) as c:
         verify(c)
-        c.run("UPDATE versions SET anchors=? WHERE object=? AND rev=?", encode(updated), oid, body.rev)
-        c.run("DELETE FROM knowledge_index WHERE file=? AND rev=?", oid, body.rev)
-        c.run("UPDATE resources SET meta=json_set(meta,'$.searchable',1),updated=? WHERE id=?", now(), oid)
-        if not source.public["temporary"]:
-            c.audit(p.id, "timeline." + body.mode, oid)
-    return {"entries": updated, "rev": body.rev, "changed": len(results)}
+        return store_markers(c, p, source, oid, body, results)

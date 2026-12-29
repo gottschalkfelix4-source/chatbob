@@ -1,5 +1,11 @@
-import { useId, useState } from "react";
-import { Activity as Pulse, ChevronDown } from "lucide-react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { ChevronRight } from "lucide-react";
 import { type Obj, t } from "./api";
 import "./answerActivity.css";
 
@@ -50,15 +56,7 @@ function hostLabel(value: unknown) {
     return labels.join(".");
 }
 
-export function codeFenceOpen(text: string) {
-  let fence = "";
-  for (const match of text.matchAll(/^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)/gm)) {
-    if (fence) {
-      if (match[1].startsWith(fence) && !match[2].trim()) fence = "";
-    } else if (match[1][0] !== "`" || !match[2].includes("`")) fence = match[1];
-  }
-  return !!fence;
-}
+export { codeFenceOpen } from "./markdownBlocks";
 
 // Older answers used research events. Never render event text or packets:
 // even a public search label can contain a private query or page title.
@@ -140,7 +138,7 @@ export function activityOf(meta: Obj, code = false, last?: Step): Activity {
   );
 }
 
-function duration(ms: number) {
+export function duration(ms: number) {
   if (ms < 1000) return ms + " ms";
   if (ms < 59950)
     return (
@@ -282,18 +280,87 @@ function Detail({ phase, host, ext }: Activity) {
   return null;
 }
 
-export function AnswerActivity({ phase, host, ext }: Activity) {
+// Providers can alternate a one-line example and a sentence every 60–80ms.
+// Coalesce only those two writing labels. The activity log still receives
+// each transition. Retrieval, document and terminal states are immediate.
+function useWritingLabel(phase: Phase, since?: number) {
+  const [held, setHeld] = useState(phase);
+  const writing =
+    (phase === "code" || phase === "writing") &&
+    (held === "code" || held === "writing");
+  useLayoutEffect(() => {
+    if (phase === held) return;
+    if (!writing) {
+      setHeld(phase);
+      return;
+    }
+    // Two snapshots may both end in "code" even if a writing step occurred
+    // between them. The last recorded step must itself have been stable.
+    const timer = setTimeout(() => setHeld(phase), 220);
+    return () => clearTimeout(timer);
+  }, [phase, held, writing, since]);
+  return writing ? held : phase;
+}
+
+export function AnswerActivity({
+  phase: reported,
+  host,
+  ext,
+  dock,
+  since,
+}: Activity & { dock?: boolean; since?: number }) {
+  const phase = useWritingLabel(reported, since);
+  const status = useRef<HTMLSpanElement>(null);
+  const origin = useRef<DOMRect | undefined>(undefined);
+  useLayoutEffect(() => {
+    // Both the receipt and the authorized message follow the document clock.
+    // A replacement node must not rewind the shimmer or the spinner.
+    for (const a of status.current?.getAnimations?.({ subtree: true }) ?? []) {
+      if (a.effect?.getTiming().iterations === Infinity) a.startTime = 0;
+    }
+  }, []);
+  useLayoutEffect(() => {
+    // Only the first automatic split moves the live row. Reader scrolling,
+    // subsequent text and ordinary window resizes never start another tween.
+    const row = status.current?.parentElement;
+    if (
+      dock === undefined ||
+      !row?.offsetWidth ||
+      !row.animate ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const next = row.getBoundingClientRect();
+    if (!dock) {
+      origin.current = next;
+      return;
+    }
+    const prev = origin.current;
+    origin.current = undefined;
+    if (!prev || prev.width <= next.width || Math.abs(next.y - prev.y) > 120)
+      return;
+    const x = prev.x - next.x,
+      y = prev.y - next.y;
+    if (Math.abs(x) < 8) return;
+    const shift = row.animate(
+      [
+        { transform: "translate(" + x + "px," + y + "px)" },
+        { transform: "translate(0,0)" },
+      ],
+      { duration: 210, easing: "cubic-bezier(.27,.12,.17,1)" },
+    );
+    return () => shift.cancel();
+  }, [dock]);
   return (
     <span
+      ref={status}
       className="answerActivity"
       role="status"
       aria-atomic="true"
       data-phase={phase}
     >
-      <Glyph key={phase} phase={phase} />
-      <span className="answerActivityLabel" key={phase + "-label"}>
-        {label(phase)}
-      </span>
+      <Glyph phase={phase} />
+      <span className="answerActivityLabel">{label(phase)}</span>
       <Detail phase={phase} host={host} ext={ext} />
     </span>
   );
@@ -347,14 +414,54 @@ export function ActivitySteps({
   );
 }
 
+function finishedLabel(meta: Obj, steps: Step[], total?: number) {
+  // Only successive, explicitly reported offsets delimit a measured thinking
+  // interval. The last row may have a duration inferred from the overall job.
+  // At the 96-step server cap an intervening transition may have been dropped.
+  if (
+    Array.isArray(meta.steps) &&
+    meta.steps.length === steps.length &&
+    steps.length < 96 &&
+    (meta.durationMs === undefined || total !== undefined)
+  ) {
+    let ms = 0;
+    for (let i = 0; i < steps.length - 1; i++)
+      if (steps[i].phase === "thinking") ms += steps[i + 1].ms - steps[i].ms;
+    if (ms >= 1000) {
+      const seconds = Math.round(ms / 1000) + "s";
+      return t(seconds + " nachgedacht", "Thought for " + seconds);
+    }
+  }
+  if (meta.generated || meta.outputs?.length) {
+    return meta.outputs?.length > 1
+      ? t("Dateien erstellt", "Created files")
+      : t("Datei erstellt", "Created file");
+  }
+  if (steps.some((step) => step.phase === "edit"))
+    return t("Dateibearbeitung", "File editing");
+  if (
+    steps.some((step) =>
+      ["compose", "build", "save", "preview"].includes(step.phase),
+    )
+  )
+    return t("Dateierstellung", "File creation");
+  if (steps.some((step) => ["search", "fetch", "analyze"].includes(step.phase)))
+    return t("Im Web gesucht", "Searched the web");
+  return t("Antwortdetails", "Reply details");
+}
+
 export function AnswerProgress({
   meta,
   active,
   code = false,
+  dock,
+  children,
 }: {
   meta: Obj;
   active: boolean;
   code?: boolean;
+  dock?: boolean;
+  children?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
@@ -362,20 +469,20 @@ export function AnswerProgress({
   if (!active && !steps.length) return null;
   const current = active ? activityOf(meta, code, steps.at(-1)) : undefined;
   const title = t("Aktivität", "Activity") + " · " + steps.length;
+  const summary = active ? "" : finishedLabel(meta, steps, total);
   return (
     <div className="answerProgress">
       <div className="answerProgressRow">
-        {current && <AnswerActivity {...current} />}
+        {current && (
+          <AnswerActivity {...current} dock={dock} since={steps.at(-1)?.ms} />
+        )}
         {!!steps.length && (
           <button
             type="button"
             className="answerHistoryToggle"
             aria-expanded={expanded}
-            aria-label={title}
+            aria-label={active ? title : summary + ", " + title}
             aria-controls={id}
-            aria-describedby={
-              !active && total !== undefined ? id + "-total" : undefined
-            }
             title={
               expanded
                 ? t("Aktivität ausblenden", "Hide activity")
@@ -383,30 +490,29 @@ export function AnswerProgress({
             }
             onClick={() => setExpanded(!expanded)}
           >
-            {!active && (
-              <>
-                <Pulse aria-hidden="true" />
-                {title}
-              </>
-            )}
-            {!active && total !== undefined && (
-              <span id={id + "-total"} className="answerTotal">
-                {duration(total)}
-              </span>
-            )}
-            <ChevronDown className="answerHistoryChevron" aria-hidden="true" />
+            {summary}
+            <ChevronRight className="answerHistoryChevron" aria-hidden="true" />
           </button>
         )}
       </div>
       {!!steps.length && (
-        <ol
-          className="answerTimeline"
-          id={id}
-          aria-label={title}
-          hidden={!expanded}
-        >
-          {expanded && <ActivitySteps steps={steps} current={current} />}
-        </ol>
+        <div className="activityDetails" id={id} hidden={!expanded}>
+          <div className="activitySummary">
+            <span>{title}</span>
+            {total !== undefined && (
+              <span>
+                {t("Gesamt ", "Total ")}
+                <time dateTime={"PT" + total / 1000 + "S"}>
+                  {duration(total)}
+                </time>
+              </span>
+            )}
+          </div>
+          <ol className="answerTimeline" aria-label={title}>
+            {expanded && <ActivitySteps steps={steps} current={current} />}
+          </ol>
+          {expanded && children}
+        </div>
       )}
     </div>
   );

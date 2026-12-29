@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Plus,
   Pencil,
@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import { useHub } from "./state";
 import {
+  ApiError,
   type Obj,
+  call,
   invalidate,
   post,
   patch,
@@ -38,9 +40,11 @@ import {
   Issue,
 } from "./ui";
 import { Connections, Services, Limits, Multi } from "./Connections";
-import Operations, { QuotaView, SettingsSearch } from "./Operations";
+import Operations, { QuotaView } from "./Operations";
+import SettingsFinder from "./SettingsFinder";
 import { Page } from "./Page";
 import Backup from "./Backup";
+import Retention, { retentionDays, removalWarning } from "./Retention";
 import Accounts from "./Accounts";
 import OidcAdmin from "./Oidc";
 export const featureLabels = (): Obj => ({
@@ -63,9 +67,74 @@ export const featureLabels = (): Obj => ({
   export: "Export",
   delete: t("Löschen", "Delete"),
 });
+function grantPath(entries: Obj[]) {
+  return entries
+    .map((item) => {
+      if (item.kind === "admin") return t("Administrator", "Administrator");
+      if (item.kind === "direct") return t("Direkte Freigabe", "Direct grant");
+      if (item.kind === "workspace") return t("Arbeitsbereich", "Workspace");
+      return t("Gruppe", "Group") + " " + item.path.join(" → ");
+    })
+    .join(", ");
+}
+
+function RightsDelta({ before, after }: { before: Obj; after: Obj }) {
+  const changes = (one: Obj, other: Obj) => [
+    ...Object.keys(one.rights)
+      .filter((k) => !(k in other.rights))
+      .map((k) => featureLabels()[k]),
+    ...one.models
+      .filter((m: Obj) => !other.models.some((x: Obj) => x.id === m.id))
+      .map((m: Obj) => m.name + " · " + m.connectionName),
+  ];
+  const added = changes(after, before),
+    removed = changes(before, after);
+  const label = (view: Obj) =>
+    view.models.find((m: Obj) => m.id === view.defaults.model)?.name ||
+    t("Keine Vorgabe", "None");
+  return (
+    <section role="status" className="stack tight">
+      {!!added.length && (
+        <p>
+          <b>{t("Neu verfügbar", "Added")}</b> · {added.join(", ")}
+        </p>
+      )}
+      {!!removed.length && (
+        <p>
+          <b>{t("Entfällt", "Removed")}</b> · {removed.join(", ")}
+        </p>
+      )}
+      {before.defaults.model !== after.defaults.model && (
+        <p>
+          {t("Gruppenstandard", "Group default")} · {label(before)} →{" "}
+          {label(after)}
+        </p>
+      )}
+      {!added.length &&
+        !removed.length &&
+        before.defaults.model === after.defaults.model && (
+          <small>
+            {t(
+              "Funktionsrechte und verfügbare Modelle bleiben unverändert.",
+              "Feature access and available models are unchanged.",
+            )}
+          </small>
+        )}
+    </section>
+  );
+}
+
 function Rights({ data }: { data: Obj }) {
+  const preferred = data.models.find((m: Obj) => m.id === data.defaults?.model);
   return (
     <div className="rights">
+      <div>
+        <span>{t("Wirksame Gruppenvorgabe", "Effective group default")}</span>
+        <span>
+          {preferred?.name ||
+            t("Kein freigegebenes Gruppenmodell", "No available group model")}
+        </span>
+      </div>
       {Object.entries(data.rights).map(([k, v]: [string, any]) => (
         <div key={k}>
           <span>{featureLabels()[k]}</span>
@@ -74,24 +143,107 @@ function Rights({ data }: { data: Obj }) {
       ))}
       {data.models.map((m: Obj) => (
         <div key={m.id}>
-          <b>{m.name}</b>
-          <span>{m.via.join(", ")}</span>
+          <div className="stack tight">
+            <b>{m.name}</b>
+            <small>
+              {m.connectionName} ·{" "}
+              {m.external ? t("Extern", "External") : t("Lokal", "Local")}
+            </small>
+          </div>
+          <details>
+            <summary>{m.via.join(", ")}</summary>
+            <div className="stack tight">
+              <span>
+                {t("Modell", "Model")} · {grantPath(m.modelPath)}
+              </span>
+              <span>
+                {t("Verbindung", "Connection")} · {grantPath(m.connectionPath)}
+              </span>
+              {m.external && (
+                <small>
+                  {t(
+                    "In lokalen Projekten gesperrt.",
+                    "Blocked in local-only projects.",
+                  )}
+                </small>
+              )}
+            </div>
+          </details>
         </div>
       ))}
     </div>
   );
 }
+async function reviewChange<T>(request: Promise<T>) {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ApiError && [409, 412].includes(error.status))
+      await invalidate("admin/state", "catalog", "boot");
+    throw error;
+  }
+}
+
+function useAccessDraft(data: Obj) {
+  const [d, write] = useState<Obj>();
+  const active = useRef<Obj | undefined>(undefined);
+  const [basis, stamp] = useState("");
+  function set(value: Obj | undefined) {
+    active.current = value;
+    if (value && !d) stamp(data.policyRevision);
+    write(value);
+  }
+  const changed = !!d && basis !== data.policyRevision;
+  const query = "?expected=" + basis;
+  const notice = changed && (
+    <p role="alert">
+      {t(
+        "Rechte oder Konten wurden geändert. Schließe das Fenster und prüfe den aktuellen Stand.",
+        "Accounts or permissions changed. Close this window and review the current settings.",
+      )}
+    </p>
+  );
+  return {
+    d,
+    set,
+    changed,
+    query,
+    notice,
+    sameDraft: () => active.current === d,
+  };
+}
+
 function Groups({ data }: { data: Obj }) {
   const h = useHub(),
-    [d, set] = useState<Obj>(),
+    { d, set, changed, query, notice, sameDraft } = useAccessDraft(data),
+    [deletion, remove] = useState<Obj>(),
     [preview, view] = useState<Obj[]>();
   const f = (k: string, v: any) => {
+    remove(undefined);
     view(undefined);
     set({ ...d, [k]: v });
   };
   const close = () => {
+    remove(undefined);
     set(undefined);
     view(undefined);
+  };
+  const groupModels = h.catalog.models.filter((m) => !m.personal);
+  const previous = data.groups.find((g: Obj) => g.id === d?.id);
+  const modelChanged = d && previous?.defaults.model !== d.defaults.model;
+  const selected = groupModels.find((m) => m.id === d?.defaults.model);
+  const changeLabel = (before: Obj, after: Obj) => {
+    if (before.defaults.model === after.defaults.model) return "";
+    const name = (row: Obj) =>
+      row.models.find((m: Obj) => m.id === row.defaults.model)?.name ||
+      t("ohne Gruppenmodell", "no group model");
+    return (
+      t("Gruppenstandard", "Group default") +
+      " · " +
+      name(before) +
+      " → " +
+      name(after)
+    );
   };
   return (
     <div className="stack">
@@ -156,12 +308,34 @@ function Groups({ data }: { data: Obj }) {
             className="stack"
             onSubmit={(e) => {
               e.preventDefault();
+              if (changed || deletion) return;
               run(async () => {
                 if (!preview) {
-                  view(await post("admin/groups?preview=true", d));
+                  const result = await reviewChange(
+                    post("admin/groups" + query + "&preview=true", d),
+                  );
+                  if (sameDraft()) view(result);
                   return;
                 }
-                await post("admin/groups", d);
+                if (
+                  ((modelChanged && selected?.external) ||
+                    preview.some(
+                      (a) =>
+                        a.before.defaults.model !== a.after.defaults.model &&
+                        (!a.after.defaults.model ||
+                          groupModels.find(
+                            (m) => m.id === a.after.defaults.model,
+                          )?.external !== false),
+                    )) &&
+                  !confirm(
+                    t(
+                      "Die Modellvorgabe kann sich zu einem externen Ziel ändern. Gruppenvorgaben übernehmen?",
+                      "The model default could change to an external destination. Apply group settings?",
+                    ),
+                  )
+                )
+                  return;
+                await reviewChange(post("admin/groups" + query, d));
                 await invalidate("admin", "boot", "catalog");
                 close();
               });
@@ -171,6 +345,7 @@ function Groups({ data }: { data: Obj }) {
               <Field label={t("Name", "Name")}>
                 <input
                   required
+                  maxLength={100}
                   value={d.name}
                   onChange={(e) => f("name", e.target.value)}
                 />
@@ -178,6 +353,9 @@ function Groups({ data }: { data: Obj }) {
               <Field label={t("Priorität", "Priority")}>
                 <input
                   type="number"
+                  required
+                  min={-10000}
+                  max={10000}
                   value={d.priority}
                   onChange={(e) => f("priority", Number(e.target.value))}
                 />
@@ -219,21 +397,68 @@ function Groups({ data }: { data: Obj }) {
               )}
             >
               <select
-                value={d.defaults.model || ""}
-                onChange={(e) =>
-                  f("defaults", { ...d.defaults, model: e.target.value })
-                }
+                value={d.defaults.model ?? "inherit"}
+                onChange={(e) => {
+                  const defaults = { ...d.defaults };
+                  if (e.target.value === "inherit") delete defaults.model;
+                  else defaults.model = e.target.value;
+                  f("defaults", defaults);
+                }}
               >
-                <option value="">–</option>
-                {h.catalog.models.map((m) => (
+                <option value="inherit">
+                  {t(
+                    "Vorgabe anderen Gruppen überlassen",
+                    "Inherit from other groups",
+                  )}
+                </option>
+                <option value="">
+                  {t(
+                    "Keine Modellvorgabe aus nachrangigen Gruppen",
+                    "Ignore lower-priority group defaults",
+                  )}
+                </option>
+                {d.defaults.model && !selected && (
+                  <option disabled value={d.defaults.model}>
+                    {t(
+                      "Gespeicherte Wahl nicht verfügbar",
+                      "Saved choice unavailable",
+                    )}
+                  </option>
+                )}
+                {groupModels.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} · {m.provider}
+                    {m.name} · {m.provider} ·{" "}
+                    {m.external ? t("Extern", "External") : t("Lokal", "Local")}
                   </option>
                 ))}
               </select>
             </Field>
+            {selected && <small className="break">{selected.target}</small>}
+            <small>
+              {t(
+                "Die erste Gruppe mit einer Vorgabe entscheidet, nach Priorität und dann Gruppenname. Eine persönliche Wahl bleibt vorrangig.",
+                "The first group with a default wins, ordered by priority then by name. A personal choice takes precedence.",
+              )}
+            </small>
             <Limits v={d.limits} change={(v) => f("limits", v)} />
             {d.id && <QuotaView id={d.id} kind="group" inline />}
+            {notice}
+            {deletion && (
+              <div role="status" className="block">
+                <h3>{t("Gruppe löschen", "Delete group")}</h3>
+                <p>
+                  {t("Mitgliedschaften", "Memberships")} · {deletion.members} ·{" "}
+                  {t("Freigaben", "Grants")} · {deletion.grants} ·{" "}
+                  {t("Einladungen", "Invitations")} · {deletion.invitations}
+                </p>
+                <small>
+                  {t(
+                    "Die Löschung widerruft diese Freigaben und Einladungen. Verbleibende Gruppen können andere Modellvorgaben bestimmen. Nicht gespeicherte Änderungen gehen verloren.",
+                    "Deletion revokes these grants and invitations. Other groups may determine a different model default. Unsaved edits are discarded.",
+                  )}
+                </small>
+              </div>
+            )}
             {preview && (
               <div className="block">
                 <h3>
@@ -260,7 +485,10 @@ function Groups({ data }: { data: Obj }) {
                         ),
                         ...added.map((m: Obj) => "+ " + m.name),
                         ...lost.map((m: Obj) => "− " + m.name),
-                      ].join(", ") ||
+                        changeLabel(a.before, a.after),
+                      ]
+                        .filter(Boolean)
+                        .join(", ") ||
                         t("Zugriff unverändert", "Access unchanged")}
                     </p>
                   );
@@ -271,7 +499,19 @@ function Groups({ data }: { data: Obj }) {
               {d.id && d.id !== "all" && (
                 <Action
                   className="danger"
+                  disabled={changed}
                   onRun={async () => {
+                    if (!deletion) {
+                      const result = await reviewChange(
+                        post(
+                          "admin/groups/" + d.id + "/deletion-preview" + query,
+                        ),
+                      );
+                      if (!sameDraft()) return;
+                      remove(result);
+                      view(result.changes);
+                      return;
+                    }
                     if (
                       confirm(
                         t(
@@ -280,21 +520,43 @@ function Groups({ data }: { data: Obj }) {
                         ),
                       )
                     ) {
-                      await del("admin/groups/" + d.id);
-                      await invalidate("admin", "catalog");
+                      await reviewChange(
+                        del(
+                          "admin/groups/" +
+                            d.id +
+                            query +
+                            "&impact=" +
+                            deletion.impact,
+                        ),
+                      );
+                      await invalidate("admin", "catalog", "boot");
                       close();
                     }
                   }}
                 >
                   <Trash2 />
-                  {t("Löschen", "Delete")}
+                  {deletion
+                    ? t("Gruppe endgültig löschen", "Delete group permanently")
+                    : t("Löschen", "Delete")}
                 </Action>
               )}
-              <button className="primary">
-                {preview
-                  ? t("Speichern", "Save")
-                  : t("Auswirkungen prüfen", "Preview impact")}
-              </button>
+              {deletion ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    remove(undefined);
+                    view(undefined);
+                  }}
+                >
+                  {t("Abbrechen", "Cancel")}
+                </button>
+              ) : (
+                <button className="primary" disabled={changed}>
+                  {preview
+                    ? t("Speichern", "Save")
+                    : t("Auswirkungen prüfen", "Preview impact")}
+                </button>
+              )}
             </div>
           </form>
         </Modal>
@@ -304,13 +566,16 @@ function Groups({ data }: { data: Obj }) {
 }
 function Users({ data }: { data: Obj }) {
   const [sort, order] = useState("name"),
+    [method, authMethod] = useState(""),
+    [role, filterRole] = useState(""),
     [group, filterGroup] = useState("");
   const [q, search] = useState(""),
-    [d, set] = useState<Obj>(),
+    { d, set, changed, query, notice, sameDraft } = useAccessDraft(data),
     [filter, state] = useState(""),
     [preview, view] = useState<Obj>(),
     [ticket, code] = useState<Obj>(),
-    [page, move] = useState(0);
+    [position, move] = useState(0);
+  const currentQuery = "?expected=" + data.policyRevision;
   const options = ["pending", "active", "blocked", "archived"];
   const close = () => {
     set(undefined);
@@ -326,6 +591,8 @@ function Users({ data }: { data: Obj }) {
       (x: Obj) =>
         (x.name + " " + x.email).toLowerCase().includes(q.toLowerCase()) &&
         (!filter || x.state === filter) &&
+        (!role || x.role === role) &&
+        (!method || !!x.sso === (method === "sso")) &&
         (!group || x.groups.some((g: Obj) => g.id === group)),
     )
     .sort((a: Obj, b: Obj) =>
@@ -335,6 +602,10 @@ function Users({ data }: { data: Obj }) {
           ? b.usage.tokens - a.usage.tokens
           : a[sort].localeCompare(b[sort]),
     );
+  const page = Math.min(
+    position,
+    Math.max(Math.ceil(visible.length / 30) - 1, 0),
+  );
   return (
     <div className="stack">
       <div className="formbar">
@@ -378,6 +649,34 @@ function Users({ data }: { data: Obj }) {
           ))}
         </select>
         <select
+          aria-label={t("Rolle", "Role")}
+          style={{ width: "auto" }}
+          value={role}
+          onChange={(e) => {
+            filterRole(e.target.value);
+            move(0);
+          }}
+        >
+          <option value="">{t("Alle Rollen", "All roles")}</option>
+          <option value="admin">Admin</option>
+          <option value="user">{t("Nutzer", "User")}</option>
+        </select>
+        <select
+          aria-label={t("Anmeldung", "Sign-in method")}
+          style={{ width: "auto" }}
+          value={method}
+          onChange={(e) => {
+            authMethod(e.target.value);
+            move(0);
+          }}
+        >
+          <option value="">
+            {t("Alle Anmeldearten", "All sign-in methods")}
+          </option>
+          <option value="local">{t("Lokal", "Local")}</option>
+          <option value="sso">SSO</option>
+        </select>
+        <select
           aria-label={t("Sortierung", "Order by")}
           style={{ width: "auto" }}
           value={sort}
@@ -387,7 +686,7 @@ function Users({ data }: { data: Obj }) {
           }}
         >
           <option value="name">Name</option>
-          <option value="email">E-Mail</option>
+          <option value="email">{t("E-Mail", "Email")}</option>
           <option value="seen">{t("Letzte Anmeldung", "Last sign-in")}</option>
           <option value="usage">{t("Verbrauch", "Usage")}</option>
         </select>
@@ -436,7 +735,11 @@ function Users({ data }: { data: Obj }) {
             {u.state === "pending" && (
               <Action
                 onRun={async () => {
-                  await patch("admin/accounts/" + u.id, { state: "active" });
+                  await reviewChange(
+                    patch("admin/accounts/" + u.id + currentQuery, {
+                      state: "active",
+                    }),
+                  );
                   await invalidate("admin/state");
                 }}
               >
@@ -462,13 +765,18 @@ function Users({ data }: { data: Obj }) {
                   icon: LogOut,
                   label: t("Sitzungen beenden", "Revoke sessions"),
                   click: async () => {
-                    await patch("admin/accounts/" + u.id, { revoke: true });
+                    await reviewChange(
+                      patch("admin/accounts/" + u.id + currentQuery, {
+                        revoke: true,
+                      }),
+                    );
                     good(t("Sitzungen beendet", "Sessions revoked"));
                   },
                 },
                 {
                   icon: KeyRound,
                   label: t("Wiederherstellungscode", "Recovery code"),
+                  disabled: !!u.sso || !["active", "pending"].includes(u.state),
                   click: () =>
                     set({ kind: "reset", email: u.email, groups: [] }),
                 },
@@ -485,9 +793,11 @@ function Users({ data }: { data: Obj }) {
                         u.name + " · " + t("Status ändern?", "Change status?"),
                       )
                     ) {
-                      await patch("admin/accounts/" + u.id, {
-                        state: u.state === "blocked" ? "active" : "blocked",
-                      });
+                      await reviewChange(
+                        patch("admin/accounts/" + u.id + currentQuery, {
+                          state: u.state === "blocked" ? "active" : "blocked",
+                        }),
+                      );
                       await invalidate("admin/state");
                     }
                   },
@@ -543,9 +853,14 @@ function Users({ data }: { data: Obj }) {
               className="stack"
               onSubmit={(e) => {
                 e.preventDefault();
+                if (changed) return;
                 run(async () => {
                   if (d.kind === "invite" || d.kind === "reset") {
-                    code(await post("admin/tickets/" + d.kind, d));
+                    code(
+                      await reviewChange(
+                        post("admin/tickets/" + d.kind + query, d),
+                      ),
+                    );
                     return;
                   }
                   if (d.id) {
@@ -556,16 +871,19 @@ function Users({ data }: { data: Obj }) {
                       limits: d.limits,
                     };
                     if (!preview) {
-                      view(
-                        await patch(
-                          "admin/accounts/" + d.id + "?preview=true",
+                      const result = await reviewChange(
+                        patch(
+                          "admin/accounts/" + d.id + query + "&preview=true",
                           body,
                         ),
                       );
+                      if (sameDraft()) view(result);
                       return;
                     }
-                    await patch("admin/accounts/" + d.id, body);
-                  } else await post("admin/accounts", d);
+                    await reviewChange(
+                      patch("admin/accounts/" + d.id + query, body),
+                    );
+                  } else await reviewChange(post("admin/accounts" + query, d));
                   await invalidate("admin", "catalog", "boot");
                   close();
                 });
@@ -614,6 +932,14 @@ function Users({ data }: { data: Obj }) {
                   </Field>
                 </div>
               )}
+              {d.kind === "invite" && data.registration === "closed" && (
+                <p role="status">
+                  {t(
+                    "Registrierung geschlossen. Vor Einlösung unter Richtlinien den Einladungsmodus aktivieren.",
+                    "Registration is closed. Enable invitation mode under Policies before redemption.",
+                  )}
+                </p>
+              )}
               {d.kind === "add" && (
                 <Field label={t("Passwort", "Password")}>
                   <input
@@ -650,10 +976,23 @@ function Users({ data }: { data: Obj }) {
                           "Effective access and origin",
                         )}
                   </h3>
+                  {preview && (
+                    <RightsDelta
+                      before={preview.before}
+                      after={preview.after}
+                    />
+                  )}
                   <Rights data={preview?.after || d.effective} />
+                  <small>
+                    {t(
+                      "Modellfreigaben lassen sich für den genauen Vererbungsweg aufklappen. Kontingente und Datenziel werden je Auftrag geprüft. Persönliche Verbindungen bleiben privat.",
+                      "Expand model grants for the inheritance path. Quotas and destinations are checked per job. Personal connections remain private.",
+                    )}
+                  </small>
                 </>
               )}
-              <button className="primary">
+              {notice}
+              <button className="primary" disabled={changed}>
                 {d.id && !preview
                   ? t("Vorschau", "Preview")
                   : d.kind === "invite" || d.kind === "reset"
@@ -667,33 +1006,54 @@ function Users({ data }: { data: Obj }) {
     </div>
   );
 }
-function Rules({ data }: { data: Obj }) {
-  const [d, set] = useState<Obj>({
+function policies(data: Obj) {
+  return {
     name: data.name,
     registration: data.registration,
     allowInternal: data.internal,
     allowCode: data.allowCode,
     allowPublic: data.allowPublic,
-    retention: data.retention,
-  });
+    retention: data.retention as Obj,
+  };
+}
+function Rules({ data }: { data: Obj }) {
+  const [baseline, load] = useState<Obj>(() => policies(data));
+  const [d, set] = useState<Obj>(baseline);
+  const [submitting, wait] = useState(false);
   const defaults = {
     name: "Chatbob",
     registration: "closed",
     allowInternal: false,
     allowCode: false,
     allowPublic: false,
-    retention: {
-      trash: 30,
-      drafts: 14,
-      edits: 14,
-      audit: 90,
-      notifications: 90,
-    },
+    retention: retentionDays,
   };
-  const shorter = Object.entries(defaults.retention).some(
-    ([k, fallback]) =>
-      (d.retention[k] ?? fallback) < (data.retention[k] ?? fallback),
+  const delta = Object.fromEntries(
+    Object.entries(d).filter(
+      ([k, v]) => k !== "retention" && v !== baseline[k],
+    ),
   );
+  const retention = Object.fromEntries(
+    Object.entries(defaults.retention)
+      .filter(
+        ([k, n]) => (d.retention[k] ?? n) !== (baseline.retention[k] ?? n),
+      )
+      .map(([k, n]) => [k, d.retention[k] ?? n]),
+  );
+  const changed =
+    Object.keys(delta).length > 0 || Object.keys(retention).length > 0;
+  const shorter = Object.entries(defaults.retention).some(([k, fallback]) => {
+    const current = baseline.retention[k] ?? fallback;
+    const proposed = d.retention[k] ?? fallback;
+    return proposed > 0 && (current === 0 || proposed < current);
+  });
+  const [impact, showImpact] = useState<Obj>();
+  const impactKey = JSON.stringify([baseline.retention, d.retention]);
+  const preview = async () => {
+    const report = await post("admin/retention/preview", retention);
+    showImpact({ key: impactKey, report });
+    return report;
+  };
   return (
     <form
       className="stack"
@@ -701,7 +1061,7 @@ function Rules({ data }: { data: Obj }) {
         e.preventDefault();
         run(async () => {
           if (
-            data.allowPublic &&
+            baseline.allowPublic &&
             !d.allowPublic &&
             !confirm(
               t(
@@ -711,24 +1071,52 @@ function Rules({ data }: { data: Obj }) {
             )
           )
             return;
-          if (
-            shorter &&
-            !confirm(
-              t(
-                "Kürzere Fristen können bereits gespeicherte Daten bei der nächsten Bereinigung entfernen. Fortfahren?",
-                "Shorter retention can remove existing data on the next cleanup. Continue?",
+          if (submitting || !changed) return;
+          wait(true);
+          try {
+            if (shorter && !confirm(removalWarning(await preview()))) return;
+            const state = await call<Obj>("admin/state");
+            const current: Obj = policies(state);
+            if (
+              Object.keys(delta).some((k) => current[k] !== baseline[k]) ||
+              Object.keys(retention).some(
+                (k) => current.retention[k] !== baseline.retention[k],
+              )
+            ) {
+              await invalidate("admin");
+              throw Error(
+                t(
+                  "Die Richtlinien wurden zwischenzeitlich geändert. Verwirf deine Änderungen und prüfe den aktuellen Stand.",
+                  "Policies changed since you opened this page. Discard these edits and review the current settings.",
+                ),
+              );
+            }
+            if (Object.keys(retention).length)
+              delta.retention = { ...current.retention, ...retention };
+            await reviewChange(
+              call(
+                "admin/settings",
+                "PATCH",
+                delta,
+                undefined,
+                false,
+                state.settingsRevision,
               ),
-            )
-          )
-            return;
-          await patch("admin/settings", d);
-          await invalidate("boot", "admin", "links");
-          good(t("Gespeichert", "Saved"));
+            );
+            await invalidate("boot", "admin", "links", "catalog");
+            const saved = { ...current, ...delta };
+            load(saved);
+            set(saved);
+            good(t("Gespeichert", "Saved"));
+          } finally {
+            wait(false);
+          }
         });
       }}
     >
       <Field label={t("Name des Arbeitsbereichs", "Workspace name")}>
         <input
+          data-setting="name"
           required
           maxLength={70}
           value={d.name}
@@ -737,6 +1125,7 @@ function Rules({ data }: { data: Obj }) {
       </Field>
       <Field label={t("Registrierung", "Registration")}>
         <select
+          data-setting="registration"
           value={d.registration}
           onChange={(e) => set({ ...d, registration: e.target.value })}
         >
@@ -747,34 +1136,43 @@ function Rules({ data }: { data: Obj }) {
           <option value="invite">{t("Einladung", "Invitation")}</option>
         </select>
       </Field>
-      <CheckBox
-        label={t(
-          "Einzeln bestätigte interne Endpunkte erlauben",
-          "Allow explicitly approved internal endpoints",
-        )}
-        value={d.allowInternal}
-        onChange={(v) => set({ ...d, allowInternal: v })}
-      />
-      <CheckBox
-        label={t(
-          "Python und JavaScript im isolierten Code-Dienst erlauben",
-          "Allow Python and JavaScript in the isolated code service",
-        )}
-        value={d.allowCode}
-        onChange={(v) => set({ ...d, allowCode: v })}
-      />
+      <div data-setting="internal">
+        {" "}
+        <CheckBox
+          label={t(
+            "Einzeln bestätigte interne Endpunkte erlauben",
+            "Allow explicitly approved internal endpoints",
+          )}
+          value={d.allowInternal}
+          onChange={(v) => set({ ...d, allowInternal: v })}
+        />
+      </div>
+      <div data-setting="code">
+        {" "}
+        <CheckBox
+          label={t(
+            "Python und JavaScript im isolierten Code-Dienst erlauben",
+            "Allow Python and JavaScript in the isolated code service",
+          )}
+          value={d.allowCode}
+          onChange={(v) => set({ ...d, allowCode: v })}
+        />
+      </div>
       <small>
         {t(
           "Erfordert Docker-Profil code und das Gruppenrecht Code. Programme laufen ohne Netzwerk.",
           "Requires the code Docker profile and code permission. Programs have no network access.",
         )}
       </small>
-      <CheckBox
-        label={t("Öffentliche Textlinks erlauben", "Allow public text links")}
-        value={d.allowPublic}
-        disabled={!data.canPublish && !d.allowPublic}
-        onChange={(v) => set({ ...d, allowPublic: v })}
-      />
+      <div data-setting="public">
+        {" "}
+        <CheckBox
+          label={t("Öffentliche Textlinks erlauben", "Allow public text links")}
+          value={d.allowPublic}
+          disabled={!data.canPublish && !d.allowPublic}
+          onChange={(v) => set({ ...d, allowPublic: v })}
+        />
+      </div>
       <small>
         {data.canPublish
           ? t(
@@ -786,39 +1184,12 @@ function Rules({ data }: { data: Obj }) {
               "Configure HTTPS with CHATBOB_ORIGIN and CHATBOB_HTTPS first.",
             )}
       </small>
-      <h3>{t("Aufbewahrung in Tagen", "Retention in days")}</h3>
-      <div className="cols">
-        {Object.entries({
-          trash: t("Papierkorb", "Trash"),
-          drafts: t("Chatentwürfe", "Chat drafts"),
-          edits: t("Änderungsvorschläge", "Proposals"),
-          audit: "Audit",
-          notifications: t("Benachrichtigungen", "Notifications"),
-        }).map(([k, l]) => (
-          <Field key={k} label={l}>
-            <input
-              type="number"
-              required
-              min={1}
-              max={3650}
-              value={
-                d.retention[k] ??
-                (k === "trash"
-                  ? 30
-                  : k === "audit" || k === "notifications"
-                    ? 90
-                    : 14)
-              }
-              onChange={(e) =>
-                set({
-                  ...d,
-                  retention: { ...d.retention, [k]: Number(e.target.value) },
-                })
-              }
-            />
-          </Field>
-        ))}
-      </div>
+      <Retention
+        value={d.retention}
+        impact={impact?.key === impactKey ? impact.report : null}
+        edit={(k, n) => set({ ...d, retention: { ...d.retention, [k]: n } })}
+        preview={preview}
+      />
       <small>
         {t(
           "Standardwerte schließen die Registrierung, deaktivieren interne Ziele, öffentliche Links und Code und setzen Name und Aufbewahrung zurück. Änderungen gelten nach dem Speichern.",
@@ -826,10 +1197,27 @@ function Rules({ data }: { data: Obj }) {
         )}
       </small>
       <div className="formbuttons">
-        <button type="button" onClick={() => set(defaults)}>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => set(defaults)}
+        >
           {t("Standardwerte einsetzen", "Load defaults")}
         </button>
-        <button className="primary">{t("Speichern", "Save")}</button>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => {
+            const latest = policies(data);
+            load(latest);
+            set(latest);
+          }}
+        >
+          {t("Verwerfen", "Discard")}
+        </button>
+        <button className="primary" disabled={!changed || submitting}>
+          {t("Speichern", "Save")}
+        </button>
       </div>
     </form>
   );
@@ -853,7 +1241,7 @@ export default function Admin({ setup }: { setup: boolean }) {
   return (
     <Page
       title={t("Verwaltung", "Administration")}
-      tools={<SettingsSearch tabs={tabs} change={change} />}
+      tools={<SettingsFinder admin tabs={tabs} change={change} />}
       tabs={tabs}
       value={tab}
       change={change}
@@ -863,7 +1251,11 @@ export default function Admin({ setup }: { setup: boolean }) {
       ) : !data ? (
         <Busy />
       ) : tab === "connections" ? (
-        <Connections setup={setup} admin={data} />
+        <Connections
+          setup={setup}
+          admin={data}
+          permissions={() => change("groups")}
+        />
       ) : tab === "users" ? (
         <Users data={data} />
       ) : tab === "groups" ? (

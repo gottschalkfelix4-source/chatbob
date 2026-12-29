@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Paperclip,
@@ -33,8 +33,38 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useHub } from "./state";
-import { type Obj, type Model, t, lang, patch, invalidate, run } from "./api";
+import { type Obj, type Model, t, region, patch, invalidate, run } from "./api";
 import { Icon } from "./ui";
+import { BudgetWarnings } from "./BudgetNotice";
+import { EffortSlider } from "./EffortSlider";
+
+// A close animation can finish after the next control or dialog took focus.
+// Preserve normal focus restoration on Escape without stealing it back.
+function keepNewFocus(event: Event) {
+  const active = document.activeElement;
+  if (
+    active &&
+    active !== document.body &&
+    event.target instanceof Element &&
+    !event.target.contains(active)
+  )
+    event.preventDefault();
+}
+
+// A keyboard reopen can reuse the exiting portal. Radix fires
+// onOpenAutoFocus only when the focus scope is first mounted.
+function usePopupFocus(open: boolean) {
+  const popup = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = popup.current;
+    if (!open || !node || node.contains(document.activeElement)) return;
+    const first =
+      node.querySelector<HTMLInputElement>('input[type="range"]') ??
+      node.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    first?.focus({ preventScroll: true });
+  }, [open]);
+  return popup;
+}
 
 function keys(e: React.KeyboardEvent<HTMLDivElement>) {
   if (
@@ -100,8 +130,7 @@ export function PlusMenu(props: AddOptions) {
   const [open, toggle] = useState(false),
     [search, query] = useState(""),
     [page, view] = useState("main");
-  const ref = useRef<HTMLButtonElement>(null);
-  const [width, measure] = useState(768);
+  const popup = usePopupFocus(open);
   function openTool(act: () => unknown) {
     toggle(false);
     void run(async () => act());
@@ -156,7 +185,11 @@ export function PlusMenu(props: AddOptions) {
         );
         focus();
       },
-      show: h.can("web") && !!searchService && !h.local,
+      show:
+        h.can("web") &&
+        !!searchService &&
+        !h.local &&
+        !h.project?.meta.isolated,
       tick: web === "always",
     },
     {
@@ -171,7 +204,11 @@ export function PlusMenu(props: AddOptions) {
       label: t("Deep Research", "Deep research"),
       hint: t("Mehrere Quellen auswerten", "Explore multiple sources"),
       act: () => selectMode("research"),
-      show: h.can("research") && !!searchService && !h.local,
+      show:
+        h.can("research") &&
+        !!searchService &&
+        !h.local &&
+        !h.project?.meta.isolated,
       tick: mode === "research",
     },
     {
@@ -242,13 +279,16 @@ export function PlusMenu(props: AddOptions) {
       label: t("Werkzeuge", "Tools"),
       hint: t("Verfügbare Dienste öffnen", "Browse available services"),
       act: () => h.go("explore"),
-      show: h.can("tools"),
+      show:
+        h.can("tools") &&
+        !h.project?.meta.isolated &&
+        h.project?.meta.tools?.length !== 0,
     },
     {
       icon: Settings2,
       label: t("Modellparameter", "Model parameters"),
       hint: t("Nur für diesen Chat", "For this chat only"),
-      act: () => h.open("params", { params, options, model }),
+      act: () => h.open("params", { params, options, model, mode }),
       show: !!model,
     },
   ];
@@ -300,7 +340,11 @@ export function PlusMenu(props: AddOptions) {
         setWeb(state);
         focus();
       },
-      show: h.can("web") && !!searchService && !h.local,
+      show:
+        h.can("web") &&
+        !!searchService &&
+        !h.local &&
+        !h.project?.meta.isolated,
       tick: web === state,
     })),
   ];
@@ -315,7 +359,6 @@ export function PlusMenu(props: AddOptions) {
   );
   function change(yes: boolean) {
     if (yes) {
-      measure(ref.current?.closest(".composer")?.clientWidth || 768);
       view("main");
       query("");
     }
@@ -323,9 +366,9 @@ export function PlusMenu(props: AddOptions) {
   }
   return (
     <Popover.Root open={open} onOpenChange={change}>
+      <Popover.Anchor aria-hidden="true" className="plusAnchor" />
       <Popover.Trigger asChild>
         <Icon
-          ref={ref}
           className="addTool"
           label={t("Anhänge und Werkzeuge", "Attachments and tools")}
         >
@@ -335,13 +378,16 @@ export function PlusMenu(props: AddOptions) {
       <Popover.Portal>
         <Popover.Content
           className="composerPopup plusPopup"
+          ref={popup}
+          inert={!open}
+          aria-hidden={!open || undefined}
+          onCloseAutoFocus={keepNewFocus}
           onKeyDown={keys}
           aria-label={t("Anhänge und Werkzeuge", "Attachments and tools")}
-          style={{ width: width + 2 }}
+          data-center={!h.cid || undefined}
           side={h.cid ? "top" : "bottom"}
           align="start"
-          alignOffset={-8}
-          sideOffset={12}
+          sideOffset={4}
           collisionPadding={8}
         >
           {page === "modes" && (
@@ -449,6 +495,9 @@ export function ModelMenu({
   const index = levels.indexOf(value);
   const effortTitle = t("Denkaufwand", "Reasoning effort");
   const slider = useRef<HTMLInputElement>(null);
+  const popup = usePopupFocus(open);
+  const previous = useRef<number | null>(null);
+  const direction = useRef(0);
   const recent: string[] = h.user.prefs.recent || [];
   const label = model
     ? h.models.length > 1
@@ -463,6 +512,8 @@ export function ModelMenu({
       " · " +
       model.target;
   function setEffort(next?: string) {
+    const restored = levels.includes(preset) ? preset : "auto";
+    direction.current = Math.sign(levels.indexOf(next ?? restored) - index);
     const settings = { ...params.settings };
     if (next && !(implicit && next === "auto"))
       settings.reasoning_effort = next;
@@ -482,8 +533,33 @@ export function ModelMenu({
   }
   function shift(yes: boolean) {
     toggle(yes);
-    view(supported ? "effort" : "models");
+    if (yes) {
+      previous.current = null;
+      direction.current = 0;
+      view(supported ? "effort" : "models");
+    }
   }
+  function switchPicker() {
+    previous.current = popup.current?.offsetHeight ?? null;
+    view("models");
+  }
+  useLayoutEffect(() => {
+    const node = popup.current;
+    if (!node || !open || previous.current === null) return;
+    const height = previous.current;
+    previous.current = null;
+    const first = node.querySelector<HTMLButtonElement>(".pickerLine");
+    first?.focus({ preventScroll: true });
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const motion = node.animate(
+      [
+        { height: height + "px", overflow: "hidden" },
+        { height: node.offsetHeight + "px", overflow: "hidden" },
+      ],
+      { duration: 185, easing: "cubic-bezier(.2,.8,.2,1)" },
+    );
+    return () => motion.cancel();
+  }, [page, open]);
   const defaults = [
     h.user.prefs.model,
     h.user.defaults?.model,
@@ -495,25 +571,38 @@ export function ModelMenu({
       <Popover.Trigger asChild>
         <button
           type="button"
-          title={supported ? effortTitle + " · " + dest : dest}
+          title={dest}
           className="quiet modelChoose"
+          data-size={supported && label.length >= 11 ? "long" : undefined}
           aria-label={
             label +
             (supported ? " · " + effortTitle + " " + effortLabel(value) : "") +
             (dest ? " · " + dest : "")
           }
         >
-          <span className="ellipsis">{label}</span>
-          {supported && <em>{effortLabel(value)}</em>}
+          <span className="choiceLabel" key={model?.id}>
+            <span className="ellipsis">{label}</span>
+            {supported && <em key={value}>{effortLabel(value)}</em>}
+          </span>
+          {supported && (
+            <span className="choiceHint" aria-hidden="true">
+              {t("Aufwand auswählen", "Select effort")}
+            </span>
+          )}
         </button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
           side={h.cid ? "top" : "bottom"}
-          align="center"
-          sideOffset={10}
+          ref={popup}
+          align="end"
+          sideOffset={8}
           collisionPadding={9}
           className="composerPopup modelPopup"
+          inert={!open}
+          aria-hidden={!open || undefined}
+          onCloseAutoFocus={keepNewFocus}
+          data-view={page}
           onKeyDown={keys}
           aria-label={
             page === "effort" && supported
@@ -527,54 +616,53 @@ export function ModelMenu({
           }}
         >
           {page === "effort" && supported ? (
-            <div className="effort">
+            <div className="effort" data-direction={direction.current}>
               <div className="effortHeader">
-                <Zap />
+                <Zap aria-hidden="true" />
                 <button
                   className="quiet"
                   aria-label={
                     t("Modell auswählen", "Choose a model") + " · " + label
                   }
-                  onClick={() => view("models")}
+                  onClick={switchPicker}
                 >
-                  <b>{effortLabel(value)}</b>
-                  <span>
-                    {label} <ChevronRight />
+                  <b key={value}>{effortLabel(value)}</b>
+                  <span title={label}>
+                    <span className="ellipsis">{label}</span>
+                    <ChevronRight />
                   </span>
                 </button>
                 <Icon
                   label={t("Aufwand zurücksetzen", "Reset effort")}
-                  onClick={() => setEffort()}
+                  className="effortReset"
+                  onClick={(event) => {
+                    if (
+                      !window.matchMedia("(prefers-reduced-motion: reduce)")
+                        .matches
+                    )
+                      event.currentTarget
+                        .querySelector("svg")
+                        ?.animate(
+                          [
+                            { transform: "rotate(0deg)" },
+                            { transform: "rotate(-360deg)" },
+                          ],
+                          { duration: 350, easing: "ease-out" },
+                        );
+                    setEffort();
+                  }}
                 >
                   <RotateCcw />
                 </Icon>
               </div>
-              <div
-                className="effortTrack"
-                style={
-                  {
-                    "--progress": (100 * index) / (levels.length - 1) + "%",
-                  } as React.CSSProperties
-                }
-              >
-                <div className="effortStops" aria-hidden="true">
-                  {levels.map((level) => (
-                    <i key={level} />
-                  ))}
-                  <span />
-                </div>
-                <input
-                  ref={slider}
-                  type="range"
-                  min="0"
-                  max={levels.length - 1}
-                  aria-label={effortTitle}
-                  aria-valuetext={effortLabel(value)}
-                  step="1"
-                  value={index}
-                  onChange={(e) => setEffort(levels[Number(e.target.value)])}
-                />
-              </div>
+              <EffortSlider
+                key={model?.id}
+                input={slider}
+                name={effortTitle}
+                labels={levels.map(effortLabel)}
+                index={index}
+                onSelect={(i) => setEffort(levels[i])}
+              />
             </div>
           ) : (
             <>
@@ -676,6 +764,7 @@ export function Transfer({
           {destinations} · {plan.turns}{" "}
           {t("frühere Nachrichten", "earlier messages")}
         </small>
+        <BudgetWarnings targets={plan.targets} />
         <details>
           <summary>{t("Details", "Details")}</summary>
           {plan.targets.map((d: Obj) => (
@@ -684,7 +773,7 @@ export function Transfer({
               <br />
               {t("Eingabe etwa", "Input estimate")} {d.budget.input} ·{" "}
               {t("Ausgabe maximal", "Max output")}{" "}
-              {d.budget.output.toLocaleString(lang)} ·{" "}
+              {d.budget.output.toLocaleString(region)} ·{" "}
               {d.budget.cost == null
                 ? t("Preis unbekannt", "Price unknown")
                 : d.budget.cost + " " + d.currency}
@@ -693,6 +782,25 @@ export function Transfer({
           {plan.search && (
             <p>
               {plan.search.target} · {plan.search.queries?.join(" · ")}
+              {plan.search.deep && (
+                <>
+                  <br />
+                  {t(
+                    "Alle Modelle zusammen bis zu",
+                    "All models combined, up to",
+                  )}{" "}
+                  {plan.search.maxCalls} {t("Suchanfragen", "search requests")}{" "}
+                  · {plan.search.maxPages} {t("Seitenabrufe", "page visits")} ·{" "}
+                  {plan.search.options.timeout} s {t("je Modell", "per model")}
+                  {plan.search.retained?.map((s: Obj, i: number) => (
+                    <span key={i}>
+                      <br />
+                      {t("Gespeicherter Beleg", "Saved evidence")} [{i + 1}]{" "}
+                      {s.origin} · {s.title}
+                    </span>
+                  ))}
+                </>
+              )}
             </p>
           )}
           {plan.context.map((c: Obj, i: number) => (

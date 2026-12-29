@@ -98,6 +98,43 @@ def test_only_individually_approved_pages_and_no_persistence(offline):
             assert not c.all("SELECT * FROM resources WHERE kind='chat'")
 
 
+def test_handoff_requires_explicit_same_session_resume_and_fresh_plan(offline):
+    with start() as a:
+        _, other = account(a)
+        policy = allow(a)
+        path = create(a)
+        assert a.post(path + "/resume", json={}).status_code == 409
+        read = plan(a, path)
+        hand = plan(a, path, site.ROOT, "handoff")
+        packet = ok(a.post(path + "/visit", json=hand))
+        assert packet["session"]["paused"] and packet["session"]["steps"] == 1
+        assert ok(a.get(path))["paused"]
+        assert other.post(path + "/resume", json={}).status_code == 404
+        assert a.post(path + "/resume", json={"cookies": "synthetisch"}).status_code == 422
+        assert a.post(path + "/plan", json={"url": site.ROOT}).status_code == 409
+        assert a.post(path + "/visit", json=read).status_code == 409
+        ok(a.post(path + "/cancel", json={}))
+        assert ok(a.get(path))["paused"]
+        resumed = ok(a.post(path + "/resume", json={}))
+        assert not resumed["paused"] and resumed["steps"] == 1
+        assert a.post(path + "/visit", json=read).status_code == 409
+        assert not offline
+        ok(a.post(path + "/visit", json=plan(a, path)))
+        assert offline == [site.ROOT]
+        ok(a.post(path + "/visit", json=plan(a, path, site.ROOT, "handoff")))
+        ok(a.put(TARGETS, json={"rev": policy["rev"], "hosts": []}))
+        assert a.post(path + "/resume", json={}).status_code == 404
+        assert offline == [site.ROOT]
+
+
+def test_inert_text_is_bounded_and_sensitive_lines_are_omitted():
+    raw = ("Seite 1\nPasswort: Beispielwert\nSeite 2\n" + "A" * 40000).encode()
+    parsed = parse(raw, "text/plain", "utf-8", site.ROOT, [site.HOST])
+    assert parsed["limited"] and "Beispielwert" not in str(parsed)
+    assert [b["text"] for b in parsed["blocks"][:2]] == ["Seite 1", "Seite 2"]
+    assert max(len(b["text"]) for b in parsed["blocks"]) == 4000
+
+
 def test_targets_session_context_scope_and_exact_confirmation(offline):
     with start() as a:
         _, other = account(a)
@@ -136,6 +173,22 @@ def test_targets_session_context_scope_and_exact_confirmation(offline):
         ticket = plan(a, path)
         ok(a.put(TARGETS, json={"rev": data["rev"], "hosts": []}))
         assert a.post(path + "/visit", json=ticket).status_code == 404
+        assert not offline
+
+
+def test_isolated_projects_refuse_external_sessions_and_cancel_pending_reads(offline):
+    with start() as a:
+        allow(a)
+        uid = ok(a.get("/api/boot"))["user"]["id"]
+        with db(True) as c:
+            project = make(c, principal(c, uid), "project", "Intern")
+        path = create(a, project=project["id"])
+        pending = plan(a, path)
+        with db(True) as c:
+            c.run("UPDATE resources SET meta=? WHERE id=?", '{"isolated":true}', project["id"])
+        response = a.post(path + "/visit", json=pending)
+        assert response.status_code == 403 and "Nur Projektwissen" in response.text
+        assert a.post(SESSIONS, json={"project": project["id"]}).status_code == 403
         assert not offline
 
 

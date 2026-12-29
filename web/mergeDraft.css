@@ -1,0 +1,55 @@
+.mergeDraft .mergeList {
+  max-height: min(45dvh, 30rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 4px;
+}
+.mergeList fieldset {
+  min-width: 0;
+  padding: 10px 14px;
+  margin: 0 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.mergeList legend {
+  padding: 0 6px;
+  font-weight: 600;
+  max-width: 100%;
+}
+.mergeList small {
+  display: block;
+  margin-bottom: 5px;
+}
+.mergeChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 6px;
+}
+.mergeChoices label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.mergeChoices label:has(input:checked) {
+  border-color: currentColor;
+}
+.mergeChoices input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0;
+}
+.mergeChoices span {
+  min-width: 0;
+}
+.mergeChoices bdi {
+  display: block;
+  font-weight: 600;
+  margin-top: 5px;
+  white-space: pre-wrap;
+}

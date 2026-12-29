@@ -1,6 +1,160 @@
 .answerProgress {
+  width: 100%;
   max-width: 100%;
   min-width: 0;
+}
+.answerProgressRow {
+  min-height: 32px;
+}
+.chat .reading .msg.arrive {
+  animation: none;
+}
+@container (max-width: 570px) {
+  .acceptedTurn .msgActions {
+    min-height: 32px;
+  }
+}
+.chat .reading .revealing .prose p:last-child::after {
+  display: none;
+}
+.chat .reading .revealing .prose > p:last-child::after {
+  display: inline-block;
+  width: 0.46em;
+  height: 0.46em;
+  margin: 0 -0.68em 0 0.22em;
+}
+.submissionMeter {
+  position: absolute;
+  right: 8px;
+  bottom: 7px;
+  width: 28px;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--ink);
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .submissionMeter {
+    background: var(--line);
+  }
+  .submissionMeter::before {
+    content: "";
+    display: block;
+    background: var(--ink);
+    height: 100%;
+    width: 55%;
+    animation: submission 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes submission {
+  to {
+    transform: translateX(82%);
+  }
+}
+@media (max-width: 550px) {
+  .answerProgressRow {
+    min-height: 40px;
+  }
+}
+.responseReconnect {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  padding: 6px 12px;
+  line-height: 1.45;
+  max-width: 100%;
+}
+.responseReconnect svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.activityDetails:not([hidden]) {
+  margin: 4px 0 14px;
+  width: min(100%, 32rem);
+  padding-inline: 4px;
+}
+.activityFacts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+  font-size: 13px;
+  color: var(--icon);
+}
+.activityFacts:empty {
+  display: none;
+}
+.activityFacts svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.activityOutcome,
+.activityFiles > span {
+  display: flex;
+  align-items: center;
+  gap: 4px 7px;
+  flex-wrap: wrap;
+  width: 100%;
+  line-height: 1.45;
+}
+.activityOutcome strong {
+  color: var(--ink);
+  font-weight: 550;
+}
+.activityOutcome[data-state="done"] svg {
+  color: var(--good);
+}
+.activityOutcome span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: auto;
+}
+.activityFiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+.activityFacts button {
+  color: var(--ink);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  gap: 6px;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.activityFile span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+  min-width: 0;
+}
+.activityFacts b {
+  font-size: 12px;
+  color: var(--icon);
+  font-weight: 500;
+}
+@media (max-width: 550px) {
+  .activityFacts button,
+  .answerProgressRow button.answerHistoryToggle {
+    min-height: 40px;
+  }
+  .activityOutcome span {
+    margin-inline-start: 0;
+  }
 }
 .answerProgressRow,
 .answerActivity {
@@ -61,7 +215,8 @@
 .answerProgress button.answerHistoryToggle {
   display: inline-flex;
   flex: 0 1 auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   justify-content: flex-start;
   align-items: center;
   gap: 5px;
@@ -73,8 +228,10 @@
   padding: 2px 5px;
   background: transparent;
   color: var(--muted);
-  font-weight: 500;
-  font-size: 13px;
+  font-weight: 480;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 .answerProgress .answerActivity + button.answerHistoryToggle {
   flex: none;
@@ -83,29 +240,26 @@
 }
 .answerProgress button.answerHistoryToggle:is(:hover, :focus-visible) {
   color: var(--ink);
-  background: var(--hover);
 }
 .answerHistoryToggle svg {
-  width: 15px;
-  height: 15px;
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 .answerHistoryToggle[aria-expanded="true"] .answerHistoryChevron {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
-.answerTotal {
-  display: inline-flex;
+.activitySummary {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 530;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.answerTotal::before {
-  content: "";
-  width: 3px;
-  height: 3px;
-  background: currentColor;
-  border-radius: 50%;
-  opacity: 0.6;
 }
 .answerTimeline {
   margin: 3px 0 10px;
@@ -199,9 +353,7 @@
   .answerHistoryChevron {
     transition: transform 170ms ease-out;
   }
-  .answerActivityIcon,
-  .answerTimeline li,
-  .reply.startingAnswer > .prose {
+  .answerTimeline li {
     animation: answerAppear 165ms ease-out both;
   }
   .activityOrbit {
@@ -245,6 +397,8 @@
           var(--muted) 69%
         )
         100% center / 270% 100% no-repeat;
+      /* Every character must remain visible even between gradient cycles. */
+      background-color: var(--muted);
       background-clip: text;
       color: transparent;
       animation: answerGlint 2.05s ease-in-out infinite -0.36s;
@@ -263,11 +417,11 @@
 }
 @keyframes answerGlint {
   0% {
-    background-position: 110% center;
+    background-position: 100% center;
   }
   88%,
   100% {
-    background-position: -10% center;
+    background-position: 0% center;
   }
 }
 @keyframes answerOrbit {

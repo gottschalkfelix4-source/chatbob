@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import socket
@@ -7,7 +8,6 @@ import textwrap
 import threading
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
 
 from fastapi import HTTPException
 from pypdf import PdfReader, PdfWriter
@@ -47,28 +47,123 @@ def bridge(data, ext):
         raise HTTPException(503, "Konvertierung nicht verfügbar") from None
 
 
+def pdf_box(page):
+    """Visible page in PDF user space, including nonzero origins and cropping."""
+    media, crop = page.mediabox, page.cropbox
+    left = max(float(media.left), float(crop.left))
+    right = min(float(media.right), float(crop.right))
+    bottom = max(float(media.bottom), float(crop.bottom))
+    top = min(float(media.top), float(crop.top))
+    check(
+        all(math.isfinite(x) for x in (left, right, bottom, top)) and left < right and bottom < top,
+        "Ungültiger PDF-Seitenbereich",
+        422,
+    )
+    return left, bottom, right - left, top - bottom
+
+
+def pdf_rectangle(page, rect):
+    """Map the displayed top-left rectangle to the page's unrotated user space."""
+    check(
+        isinstance(rect, list)
+        and len(rect) == 4
+        and all(type(n) in (int, float) and 0 <= n <= 1 for n in rect),
+        "Markierung prüfen",
+        422,
+    )
+    x, y, width, height = rect
+    check(
+        width > 0 and height > 0 and x + width <= 1.000001 and y + height <= 1.000001,
+        "Markierung prüfen",
+        422,
+    )
+    angle = page.rotation % 360
+    check(angle in (0, 90, 180, 270), "Drehung der Seite prüfen", 422)
+    left, bottom, w, h = pdf_box(page)
+
+    def point(u, v):
+        a, b = {0: (u, 1 - v), 90: (v, u), 180: (1 - u, v), 270: (1 - v, 1 - u)}[angle]
+        return left + w * a, bottom + h * b
+
+    a, b = point(x, y)
+    c, d = point(min(1, x + width), min(1, y + height))
+    return min(a, c), min(b, d), max(a, c), max(b, d)
+
+
+def pdf_annotations(page):
+    """Only plain notes and visible highlights, never actions or embedded data."""
+    annots = page.get("/Annots")
+    if not annots:
+        return []
+    records = []
+    for ref in annots.get_object()[:500]:
+        annotation = ref.get_object()
+        if not isinstance(annotation, dict):
+            continue
+        kind = annotation.get("/Subtype")
+        if kind in ("/Text", "/Highlight"):
+            records.append(
+                {
+                    "kind": "note" if kind == "/Text" else "highlight",
+                    "text": str(annotation.get("/Contents") or "")[:4000],
+                }
+            )
+    return records
+
+
+def pdf_content(page):
+    _, _, width, height = pdf_box(page)
+    coverage = {}
+
+    def image_area(operator, args, cm, _tm):
+        if operator in (b"Do", b"INLINE IMAGE"):
+            name = str(args[0]) if operator == b"Do" and args else "INLINE IMAGE"
+            area = abs(cm[0] * cm[3] - cm[1] * cm[2]) / (width * height)
+            coverage[name] = max(area, coverage.get(name, 0))
+
+    content = page.extract_text(visitor_operand_before=image_area) or ""
+    check(len(content) < 500000, "PDF-Seite zu groß", 413)
+    return content, possible_scan(page, content, coverage), width, height
+
+
+class ImportPDF(PdfReader):
+    """Reject protected uploads before pypdf can try a default empty password."""
+
+    def _handle_encryption(self, password):
+        raise HTTPException(422, "PDF geschützt · kein Import. Kurzansicht mit eigenem Passwort möglich.")
+
+
 def render_pdf(raw):
-    doc = PdfReader(BytesIO(raw))
-    check(not doc.is_encrypted, "PDF geschützt · vor dem Import lokal entsperren", 422)
+    doc = ImportPDF(BytesIO(raw))
+    check(not doc.is_encrypted, "PDF geschützt · kein Import", 422)
     check(0 < len(doc.pages) <= 400, "PDF zu groß oder leer", 413)
     pages = []
+    annotation_bytes = 0
+    text_size = 0
     for i, page in enumerate(doc.pages, 1):
-        content = page.extract_text() or ""
-        check(len(content) < 500000, "PDF-Seite zu groß", 413)
+        content, scan, width, height = pdf_content(page)
+        text_size += len(content)
+        check(text_size <= 6_000_000, "Zu viel Text im Dokument", 413)
+        annotations = pdf_annotations(page)
+        annotation_bytes += sum(32 + len(a["text"].encode()) for a in annotations)
+        check(annotation_bytes <= 2_000_000, "Zu viele PDF-Kommentare", 413)
+        angle = page.rotation % 360
         pages.append(
             {
                 "page": i,
                 "text": content,
-                "width": float(page.mediabox.width),
-                "height": float(page.mediabox.height),
-                "rotation": page.rotation,
-                "scan": possible_scan(page, content),
+                "width": height if angle in (90, 270) else width,
+                "height": width if angle in (90, 270) else height,
+                "rotation": angle,
+                "scan": scan,
+                "mixed": bool(scan and content.strip()),
+                "annotations": annotations,
             }
         )
     return apply_ocr({"type": "pdf", "pages": pages, "warnings": []}, ())
 
 
-def page_image(raw, page, scale=1.35):
+def page_image(raw, page, scale=1.35, *, annotations=True):
     import pypdfium2 as pdf
 
     with _pdf_lock, pdf.PdfDocument(raw) as doc:
@@ -76,33 +171,43 @@ def page_image(raw, page, scale=1.35):
         item = doc[page - 1]
         width, height = item.get_size()
         check(0 < width * height * scale**2 < 24000000, "Seitenformat zu groß", 413)
-        bitmap = item.render(scale=scale, draw_annots=True)
-        fh = BytesIO()
-        bitmap.to_pil().save(fh, "PNG")
-        bitmap.close()
-        item.close()
+        try:
+            bitmap = item.render(scale=scale, draw_annots=annotations)
+            fh = BytesIO()
+            try:
+                bitmap.to_pil().save(fh, "PNG")
+            finally:
+                bitmap.close()
+        finally:
+            item.close()
         return fh.getvalue()
 
 
 def edit_pdf(raw, ops):
     w = PdfWriter(clone_from=BytesIO(raw))
     for op in ops:
+        check(re.fullmatch(r"PDF[1-9]\d{0,2}", op["target"]), "PDF-Seite prüfen", 422)
         page = int(op["target"].removeprefix("PDF")) - 1
         check(0 <= page < len(w.pages), "Seite prüfen", 422)
         if op["op"] == "rotate":
+            check(
+                type(op.get("value", 90)) is int and op.get("value", 90) == 90,
+                "Nur Drehungen um 90° möglich",
+                422,
+            )
             w.pages[page].rotate(90)
         elif op["op"] in ("note", "highlight"):
             p = w.pages[page]
-            x, y, width, height = op.get("rect", [0.05, 0.05, 0.35, 0.04])
-            check(
-                0 <= x < 1 and 0 <= y < 1 and 0 < width <= 1 - x + 0.001 and 0 < height <= 1 - y + 0.001,
-                "Markierung prüfen",
-                422,
-            )
-            W, H = float(p.mediabox.width), float(p.mediabox.height)
-            a, b, c, d = x * W, (1 - y - height) * H, (x + width) * W, (1 - y) * H
+            a, b, c, d = pdf_rectangle(p, op.get("rect", [0.05, 0.05, 0.35, 0.04]))
+            notes = p.get("/Annots")
+            check(not notes or len(notes.get_object()) < 500, "Zu viele Anmerkungen auf einer Seite", 413)
             if op["op"] == "note":
-                annotation = Text(rect=(a, b, c, d), text=str(op["value"])[:4000])
+                check(
+                    isinstance(op.get("value"), str) and op["value"].strip() and len(op["value"]) <= 4000,
+                    "Kommentar muss 1 bis 4.000 Zeichen enthalten",
+                    422,
+                )
+                annotation = Text(rect=(a, b, c, d), text=op["value"])
             else:
                 annotation = Highlight(
                     rect=(a, b, c, d),
@@ -167,6 +272,14 @@ def create(ext, title="", text="", example=False):
     raise HTTPException(422, "Format nicht unterstützt")
 
 
+def decode_text(raw, opts):
+    encoding = opts.get("encoding", "utf-8-sig")
+    check(encoding in ("utf-8", "utf-8-sig", "cp1252", "iso-8859-1"), "Zeichensatz prüfen", 422)
+    if encoding in ("utf-8", "utf-8-sig"):
+        encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    return raw.decode(encoding), encoding
+
+
 def _view(raw, ext, opts):
     if ext == "board":
         from .board import render_board
@@ -187,15 +300,13 @@ def _view(raw, ext, opts):
     if ext in ("csv", "tsv"):
         return render_csv(raw, ext, opts)
     if ext in TEXT:
-        enc = opts.get("encoding", "utf-8-sig")
-        check(enc in ("utf-8", "utf-8-sig", "cp1252", "iso-8859-1"), "Zeichensatz prüfen", 422)
-        text = raw.decode(enc)
+        text, _ = decode_text(raw, opts)
         return {
             "type": "text",
             "text": text,
             "anchors": [
                 {"anchor": f"L{i}", "text": line, "raw": line}
-                for i, line in enumerate(text.split("\n"), 1)
+                for i, line in enumerate(re.split(r"\r\n|\r|\n", text), 1)
                 if line.strip()
             ],
             "warnings": [],
@@ -204,6 +315,7 @@ def _view(raw, ext, opts):
         return {
             "type": "conversion",
             "target": CONVERT[ext],
+            "readonly": True,
             "anchors": [],
             "warnings": ["Import als separate Kopie. Original bleibt erhalten."],
         }
@@ -221,7 +333,11 @@ def _view(raw, ext, opts):
 
 
 def render(raw, ext, opts=None):
-    warnings = inspect(raw, ext)
+    return render_inspected(raw, ext, opts, inspect(raw, ext))
+
+
+def render_inspected(raw, ext, opts, warnings):
+    """Render the same immutable bytes immediately after fileguard.inspect."""
     try:
         obj = _view(raw, ext, opts or {})
         obj["warnings"] = list(dict.fromkeys([*warnings, *obj["warnings"]]))
@@ -252,69 +368,43 @@ def change(raw, ext, opts, ops):
     if ext in ("csv", "tsv"):
         return edit_csv(raw, ext, opts, ops)
     if ext in TEXT:
-        text = raw.decode(opts.get("encoding", "utf-8-sig"))
+        text, encoding = decode_text(raw, opts)
         for op in ops:
             if op["target"] == "text":
+                check(isinstance(op["value"], str), "Text erforderlich", 422)
                 text = op["value"]
             else:
-                lines = text.split("\n")
-                idx = int(op["target"][1:]) - 1
+                check(re.fullmatch(r"L[1-9]\d{0,7}", op["target"]), "Zeilenangabe prüfen", 422)
+                lines = re.split(r"(\r\n|\r|\n)", text)
+                idx = 2 * (int(op["target"][1:]) - 1)
                 check(0 <= idx < len(lines), "Zeile fehlt", 422)
-                lines[idx] = str(op["value"])
-                text = "\n".join(lines)
-        return text.encode(opts.get("encoding", "utf-8"))
+                ending = lines[idx + 1] if idx + 1 < len(lines) else lines[1] if len(lines) > 1 else "\n"
+                lines[idx] = re.sub(r"\r\n|\r|\n", ending, str(op["value"]))
+                text = "".join(lines)
+        return text.encode(encoding)
     raise HTTPException(422, "Keine bearbeitbare Datei")
 
 
 def validate(original, updated, ext, before, after, ops):
     check(before["type"] == after["type"], "Dokumenttyp geändert", 422)
     if ext in OFFICE:
-        with ZipFile(BytesIO(original)) as src, ZipFile(BytesIO(updated)) as dest:
+        from .office_checks import verify
 
-            def parts(z):
-                return [
-                    p
-                    for p in z.namelist()
-                    if any(
-                        k in p
-                        for k in (
-                            "/media/",
-                            "/charts/",
-                            "/slideMasters/",
-                            "/slideLayouts/",
-                            "/theme/",
-                            "/pivot",
-                        )
-                    )
-                ]
-
-            check(
-                len(parts(src)) <= len(parts(dest)),
-                "Medien oder Office-Objekte gingen verloren · Speichern abgebrochen",
-                409,
-            )
-    if ext == "xlsx":
-        check(
-            all(
-                a["name"] == b["name"] and len(a["charts"]) <= len(b["charts"])
-                for a, b in zip(before["sheets"], after["sheets"])
-            ),
-            "Blatt oder Diagramm fehlt",
-            409,
-        )
-        direct = {o["target"] for o in ops if o.get("op", "set") == "set"}
-        for s, t in zip(before["sheets"], after["sheets"]):
-            for coord, cell in s["cells"].items():
-                if cell["type"] == "f" and s["name"] + "!" + coord not in direct:
-                    check(t["cells"].get(coord, {}).get("raw") == cell["raw"], "Formelbezug verändert", 409)
-    if ext == "pptx":
-        check(
-            before["width"] == after["width"] and before["height"] == after["height"],
-            "Foliengröße verändert",
-            409,
-        )
-        check({s["id"] for s in before["slides"]} <= {s["id"] for s in after["slides"]}, "Folie fehlt", 409)
+        verify(original, updated, ext, before, after, ops)
     if ext == "pdf":
         check(len(before["pages"]) == len(after["pages"]), "Seitenzahl verändert", 409)
-    if ext == "docx":
-        check(len(before["blocks"]) <= len(after["blocks"]), "Absätze gingen verloren", 409)
+        for a, b in zip(before["pages"], after["pages"], strict=True):
+            changes = [op for op in ops if op["target"] == "PDF" + str(a["page"])]
+            rotation = (a["rotation"] + 90 * sum(op["op"] == "rotate" for op in changes)) % 360
+            notes = [
+                {"kind": op["op"], "text": op["value"] if op["op"] == "note" else ""}
+                for op in changes
+                if op["op"] != "rotate"
+            ]
+            check(
+                b["rotation"] == rotation
+                and a["text"] == b["text"]
+                and b["annotations"] == a["annotations"] + notes,
+                "Seiteninhalt oder Anmerkung konnte nicht bestätigt werden",
+                409,
+            )

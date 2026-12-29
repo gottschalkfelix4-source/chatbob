@@ -33,8 +33,52 @@
 .readingColumns article h2 {
   margin: 8px 0 16px;
 }
-.readingColumns article h3 {
-  margin-top: 24px;
+.readerPassage {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 6px 4px;
+  margin-top: 10px;
+  border-radius: 8px;
+  scroll-margin-block: 36px;
+}
+.readerPassage.pinned {
+  background: var(--tint);
+}
+.readerPassage p,
+.readerPassage h3,
+.readerPassage blockquote {
+  padding: 0;
+  margin: 4px 0;
+}
+.readerPassage:focus {
+  outline: 2px solid var(--focus);
+}
+.readerPassage button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.readerStudy,
+.readerStudy > div {
+  min-width: 0;
+}
+.readerEvidence {
+  max-height: 36dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.readerEvidence .readerPassage {
+  margin: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.readerEvidence blockquote {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 10px;
+  white-space: pre-wrap;
+}
+.readerClear {
+  margin-block-start: 8px;
 }
 .readingColumns aside {
   border-inline-start: 1px solid var(--line);

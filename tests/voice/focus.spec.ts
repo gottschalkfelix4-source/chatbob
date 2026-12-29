@@ -140,6 +140,7 @@ test("Fokusmodus · Untertitel, Unterbrechung, aktueller Kontext und Verlauf auf
   const firstSegment = (await spoken).postDataJSON().text;
   expect(firstSegment).toBeTruthy();
   await expect(dialog.locator(".voiceCaption")).toHaveText(firstSegment);
+  await expect(dialog.locator(".voiceCaption")).toHaveAttribute("aria-live","off");
   await button(p, "Pause").click();
   await expect(status(p)).toHaveText("Pausiert");
   await expect(orb(p)).toHaveAttribute("data-state", "paused");

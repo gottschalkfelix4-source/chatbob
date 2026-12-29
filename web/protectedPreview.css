@@ -1,0 +1,30 @@
+.shortPdf {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  min-height: 0;
+  overflow: auto;
+}
+.shortPdf p {
+  margin: 0;
+  line-height: 1.55;
+}
+.shortPdf small {
+  font-variant-numeric: tabular-nums;
+}
+.shortPdf label {
+  display: grid;
+  gap: 0.35rem;
+}
+.shortPdfPages {
+  max-height: 57dvh;
+  overflow: auto;
+  min-height: 130px;
+}
+.shortPdfPages img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  background: white;
+}

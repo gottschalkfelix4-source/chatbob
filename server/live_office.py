@@ -246,6 +246,15 @@ def _check_file(p, ref):
 def _sheet(out, view, focus, filled):
     name, coord = split_ref(focus, view["sheets"][0]["name"])
     sheet = next(s for s in view["sheets"] if s["name"] == name)
+    chart = next((ch for ch in sheet["charts"] if ch.get("anchor") == focus), None)
+    if chart:
+        out.table(
+            chart["title"],
+            ["Kategorie", "Wert"],
+            [[d["name"], d["value"]] for d in chart["data"][:_ROWS]],
+            total=len(chart["data"]),
+        )
+        return
     x, y, _, _ = range_boundaries(coord)
     header = 0
     if sheet.get("filter"):
@@ -307,6 +316,13 @@ def _presentation(out, view, targets):
                     lines.append(shape["text"])
         if sid + ".notes" in targets:
             changed[sid + ".notes"] = slide["notes"]
+        for a in view.get("anchors", ()):
+            if (
+                (a.get("tableCell") or a.get("chartPoint"))
+                and a["anchor"] in targets
+                and a["anchor"].startswith(sid + ".")
+            ):
+                changed[a["anchor"]] = a["text"]
         out.slide(title, lines + [changed[t] for t in targets if t in changed])
         if sid == affected[0] and targets[-1] in changed:
             out.data["latestLine"] = len(out.data["slides"][0]["lines"])
@@ -335,6 +351,7 @@ def _edit(p, ref, text, fill, final):
     if not access:
         return None
     active, f = access
+    normalized = []
     _, view, changes = documents.prepare(
         active,
         ref["id"],
@@ -344,13 +361,14 @@ def _edit(p, ref, text, fill, final):
         True,
         fill=fill,
         column=ref.get("addColumn"),
+        normalized=normalized,
     )
     if not changes:
         return None
     out = _Excerpt("edit", [f["meta"]["ext"]], f["name"])
     out.data["changeCount"] = len(changes)
     direct = {c["target"]: c for c in changes if c["direct"]}
-    targets = [op["target"] for op in ops if op["target"] in direct]
+    targets = [op["target"] for op in normalized if op["target"] in direct]
     if not targets:
         return None
     focus = targets[-1]

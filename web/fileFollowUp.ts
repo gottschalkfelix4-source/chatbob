@@ -25,9 +25,71 @@ const otherTask =
 const create =
   /\b(?:erstelle?|erzeuge?|generiere?|bau[e]?|mache?|create|make|build) (?:mir |uns |bitte |mal |noch )*(?:eine? |an? )?(?:excel\w*|xlsx|arbeitsmappe|datei|tabelle|workbook|spreadsheet)\b/;
 const sheet =
-  /\b(?:excel\w*|xlsx|tabelle\w*|arbeitsmappe|datenblatt|liste|datei|spalte\w*|zeile\w*|zelle\w*|formula\w*|formel\w*|summe\w*|gesamt\w*|eintrag|eintraege|datensaetze|menge\w*|preis\w*|wert\w*|beispiel\w*|muster\w*|kunden?|[a-z]{1,3}\d{1,7}|workbook|spreadsheet|rows?|columns?|cells?|sheet|values?|prices?|quantity|samples?)\b/;
+  /\b(?:excel\w*|xlsx|tabelle\w*|diagramm\w*|chart|graph|arbeitsmappe|datenblatt|liste|datei|spalte\w*|zeile\w*|zelle\w*|formula\w*|formel\w*|summe\w*|gesamt\w*|eintrag|eintraege|datensaetze|menge\w*|preis\w*|wert\w*|beispiel\w*|muster\w*|kunden?|[a-z]{1,3}\d{1,7}|workbook|spreadsheet|rows?|columns?|cells?|sheet|values?|prices?|quantity|samples?)\b/;
 const change =
   /\b(?:aender(?:e|st|n|t)?|abaender\w*|veraender\w*|bearbeit\w*|ueberarbeit\w*|aktualisier\w*|korrigier\w*|ersetz\w*|anpassen|pass(?:e|en)?|erhoeh\w*|reduzier\w*|verringer\w*|senk\w*|verdoppel\w*|rund(?:e|en)?|tausch\w*|umbenenn\w*|benenn\w*|befuell\w*|ausfuell\w*|fuell\w*|eintragen|trag(?:e|en)?|ergaenz\w*|erweiter\w*|(?:hinzu|ein)?fueg\w*|entfern\w*|loesch\w*|streich\w*|setz(?:e|en)?|uebernimm|uebernehmen|schreib\w* (?:noch |bitte |mal )?(?:in|dazu|rein)|enter|fill|populate|replace|edit|update|change|increase|reduce|set|add|append|remove|correct|rename|adjust)\b/;
+
+// An explicit format also disambiguates a message with several generated files.
+const formats: Record<string, RegExp> = {
+  xlsx: /\b(?:excel\w*|xlsx|arbeitsmappe\w*|spreadsheet|workbook)\b/,
+  docx: /\b(?:word(?:datei|dokument)?|docx|textdokument\w*)\b/,
+  pptx: /\b(?:power ?point\w*|pptx?|praesentation\w*|folie\w*|slides?|presentation)\b/,
+  pdf: /\bpdf\w*\b/,
+};
+
+function explicitFormat(q: string) {
+  const found = Object.entries(formats).filter(([, pattern]) =>
+    pattern.test(q),
+  );
+  if (found.length > 1) return "mixed";
+  return found[0]?.[0];
+}
+
+const writingAction =
+  /\b(?:kuerz\w*|verkuerz\w*|verlaenger\w*|vereinfach\w*|formuliere?|umformulier\w*|umschreib\w*|uebersetz\w*|straff\w*|verbesser\w*|aktualisier\w*|shorten|rewrite|rephrase|simplify|translate|revise|proofread)\b/;
+const prose =
+  /\b(?:inhalt\w*|text\w*|titel|ueberschrift\w*|absatz|absaetz\w*|einleitung|kapitel|fazit|schluss|formulierung\w*|satz|saetz\w*|stichpunkt\w*|aufzaehlung\w*|redenotiz\w*|notiz\w*|untertitel|dokument|brief|bericht|text|title|heading\w*|paragraph\w*|intro\w*|summary|notes|bullets?|conclusion|sentence\w*)\b/;
+const referent =
+  /\b(?:das|hier|dort|daraus|darin|sie|ihn|diesen|diese|dazu|it|this|that|there)\b/;
+
+function textEdit(command: string, ext: string) {
+  if (
+    /\b(?:neue[nrs]?|zweite[nrs]?|andere[nrs]?|new|another) (?:word\w*|docx|bericht|praesentation|powerpoint|pptx|presentation|document|letter)\b/.test(
+      command,
+    )
+  )
+    return false;
+  const format = explicitFormat(command);
+  if (format && format !== ext) return false;
+  if (
+    /\b(?:antwort|antworten|meine frage|mein profil|meinen namen|e-mail|reply|my name|profile|mail|passwort|zugangsdaten|modell|preferences|meinen text|folgende[nrs]? text|folgendes|gedicht|poem|anfrage|wetter|the following|my text|nachricht|message|spracheinstellung\w*)\b/.test(
+      command,
+    )
+  )
+    return false;
+  const subject = prose.test(command) || referent.test(command) || !!format;
+  if (/\b(?:formel\w*|zelle\w*|[a-z]{1,3}\d{1,7})\b/.test(command))
+    return false;
+  if (!subject && /\b(?:zeile\w*|spalte\w*|tabelle\w*)\b/.test(command))
+    return false;
+  const action = writingAction.exec(command) ?? change.exec(command);
+  return (
+    !!(
+      action &&
+      (subject ||
+        /^(?:(?:ersetze?|replace) (?:durch|mit|with)|(?:kuerze?|verkuerze?|straffe?|vereinfache?|shorten|rewrite|revise|simplify)(?: (?:bitte|noch|etwas|mehr|please))*)$/.test(
+          command,
+        ))
+    ) ||
+    (subject &&
+      /\b(?:kuerzer|praegnante[rn]?|einfacher|ausfuehrlicher|formeller|lesbarer|moderner|shorter|longer|more formal|clearer|simpler)\b/.test(
+        command,
+      )) ||
+    /^(?:mach[e]?|make) (?:es|ihn|sie|it) (?:kuerzer|laenger|ausfuehrlicher|shorter|longer)\b/.test(
+      command,
+    )
+  );
+}
 
 export function wantsEdit(text: string, ext: string) {
   const q = normalized(text);
@@ -37,6 +99,14 @@ export function wantsEdit(text: string, ext: string) {
     "",
   );
   if (
+    // German commands can put the negation after the object ("ändere
+    // diese Zelle nicht"). Never infer a write from that word order.
+    /\b(?:nicht|keinesfalls|niemals)(?: mehr| weiter| jetzt| bitte| an| um| ab| aus| hinzu| loeschen| veraendern)?$/.test(
+      command,
+    ) ||
+    /\b(?:bitte |jetzt |noch )?nicht (?:mehr )?(?:mit|auf|um|aus|durch|zu|gegen|damit|weiter|hier|im|auch|noch|so|sondern)\b/.test(
+      command,
+    ) ||
     readOnly.test(q) ||
     readOnly.test(command) ||
     /^(?:gibt|ist|sind|war|kann ich|soll ich|hast|hat|wird|wurden?|welche|lassen sich|koennen wir|moechtest du|did|does|is|should|can i)\b/.test(
@@ -48,7 +118,13 @@ export function wantsEdit(text: string, ext: string) {
   )
     return false;
   const action = change.exec(command);
-  if (ext !== "xlsx") return action?.index === 0;
+  if (
+    /\b(?:nicht|keine?)(?:\s+\w+){0,3}\s+(?:umformulieren|umzuschreiben|kuerzen|uebersetzen|loeschen|aendern|aktualisieren|bearbeiten|umschreiben|ersetzen|korrigieren)\b|\b(?:unveraendert lassen|only explain|don't|do not|without editing)\b/.test(
+      q,
+    )
+  )
+    return false;
+  if (ext !== "xlsx") return textEdit(command, ext);
   if (
     /\b(?:pptx|powerpoint|docx|word|pdf|praesentation|folie\w*|aufsatz|e-mail schreiben|(?:den|meinen|diesen) text|meinen namen|mein profil)\b/.test(
       q,
@@ -86,28 +162,35 @@ export function wantsEdit(text: string, ext: string) {
   );
 }
 
-// The opened document wins. A closed file may be resumed only from the last
-// turn on this branch, with a unique, owned, accessible output.
-export function editTarget(
+// Only a unique file on this branch is eligible. An intervening answer
+// must cite it explicitly; a rejected or superseded edit cannot be resumed.
+function branchTarget(
   text: string,
   path: Msg[],
   owner: string,
   opened: Ref | undefined,
   outputs: (m: Msg) => Output[],
+  edit: boolean,
 ): Ref | undefined {
-  if (!text.trim() || opened?.source) return;
   const latest = path.at(-1);
   if (
+    !text.trim() ||
+    opened?.source ||
+    opened?.proposal ||
     !latest ||
     latest.role !== "assistant" ||
     latest.owner !== owner ||
     latest.state !== "done"
   )
     return;
+  const format = explicitFormat(normalized(text));
   const eligible = (f: Output) =>
-    ["docx", "xlsx", "pptx"].includes(f.ext) &&
-    f.actions.includes("edit") &&
-    f.actions.includes("use");
+    (!format || f.ext === format) &&
+    f.actions.includes("use") &&
+    (!edit ||
+      (f.actions.includes("edit") &&
+        ["xlsx", "docx", "pptx"].includes(f.ext) &&
+        wantsEdit(text, f.ext)));
   if (opened) {
     for (let i = path.length - 1; i >= 0; i--) {
       const m = path[i];
@@ -117,47 +200,90 @@ export function editTarget(
       if (
         eligible(match) &&
         match.rev <= opened.rev &&
-        wantsEdit(text, match.ext)
+        (!match.currentRev || opened.rev >= match.currentRev)
       )
         return opened;
       return;
     }
     return;
   }
-  if (!wantsEdit(text, "xlsx")) return;
-  const last = outputs(latest);
-  if (last.length) {
-    const candidates = last.filter((f) => f.ext === "xlsx" && eligible(f));
+  let candidates = outputs(latest);
+  let minRev = 1;
+  if (
+    candidates.length ||
+    latest.meta.outputs?.length ||
+    latest.meta.generated
+  ) {
     if (
-      candidates.length !== 1 ||
-      (last.length > 1 &&
-        !/\b(?:excel\w*|xlsx|tabelle\w*|spreadsheet|workbook)\b/.test(
-          normalized(text),
-        ))
+      !format &&
+      Math.max(candidates.length, latest.meta.outputs?.length ?? 0) > 1
     )
       return;
-    const file = candidates[0];
-    return {
-      id: file.id,
-      name: file.name,
-      ext: file.ext,
-      rev: file.currentRev ?? file.rev,
-    };
+  } else {
+    if (latest.meta.edit && latest.meta.proposalState !== "accepted") return;
+    if (latest.meta.proposalState && latest.meta.proposalState !== "accepted")
+      return;
+    const refs = latest.meta.context?.filter(
+      (x: { kind: string }) => x.kind === "file",
+    );
+    if (refs?.length !== 1 || refs[0].historical) return;
+    const accepted = latest.meta.proposalState === "accepted";
+    minRev = accepted ? latest.meta.acceptedRev : refs[0].rev;
+    if (!Number.isSafeInteger(minRev)) return;
+    candidates = path
+      .filter((m) => m.owner === owner)
+      .flatMap(outputs)
+      .filter((f) => f.id === refs[0].id);
   }
-  if (latest.meta.proposalState !== "accepted") return;
-  const target = latest.meta.context?.find(
-    (x: Ref & { kind: string }) => x.kind === "file",
-  );
-  if (!target || !Number.isSafeInteger(latest.meta.acceptedRev)) return;
-  const file = path
-    .filter((m) => m.owner === owner)
-    .flatMap(outputs)
-    .find((f) => f.id === target.id && f.ext === "xlsx" && eligible(f));
-  if (file)
-    return {
-      id: file.id,
-      name: file.name,
-      ext: file.ext,
-      rev: file.currentRev ?? latest.meta.acceptedRev,
-    };
+  const matches = candidates.filter((f) => !format || f.ext === format);
+  if (matches.length !== 1 || !eligible(matches[0])) return;
+  const file = matches[0];
+  return {
+    id: file.id,
+    name: file.name,
+    ext: file.ext,
+    rev: Math.max(minRev, file.currentRev ?? file.rev),
+  };
+}
+
+export function editTarget(...args: ParametersForTarget) {
+  return branchTarget(...args, true);
+}
+
+type ParametersForTarget = [
+  text: string,
+  path: Msg[],
+  owner: string,
+  opened: Ref | undefined,
+  outputs: (m: Msg) => Output[],
+];
+
+// A question about the generated file must include its real contents. Leave
+// unrelated questions in plain chat and never infer edits or outside research.
+export function readTarget(...args: ParametersForTarget) {
+  const q = normalized(args[0]);
+  if (
+    !q ||
+    otherTask.test(q) ||
+    create.test(q) ||
+    /\b(?:recherch\w*|such\w*|web|internet|search|online|aktuell\w* nachrichten|neue[nrs]? datei)\b/.test(
+      q,
+    )
+  )
+    return;
+  if (
+    !/^(?:(?:ok|bitte|und|jetzt|mal|kannst du|koenntest du|mir|please|can you|could you) )*(?:wie|warum|wer|was|wo|welch\w*|wieso|weshalb|wieviel\w*|erklaer\w*|zeig\w*|beschreib\w*|sag\w*|pruef\w*|analysier\w*|fass\w*|lies|how|why|what|which|when|where|explain|show|tell|check|find|analyse|analyze|summari[zs]e|summiere|addiere|berechne|ermittle|summe|durchschnitt|mittelwert|minimum|maximum|median|sum|average|calculate)\b/.test(
+      q,
+    )
+  )
+    return;
+  if (
+    !explicitFormat(q) &&
+    !/\b(?:drin|darin|datei|berechnung|arbeitsblatt|gesamtsumme|tabellen?|spalten?|zeilen?|zellen?|absatz|absaetz\w*|kapitel|ueberschrift\w*|[a-z]{1,3}\d{1,7}|formel\w*|dokument|therein|inside|document|file|table|rows?|columns?|cells?|paragraph\w*)\b/.test(
+      q,
+    ) &&
+    !(args[3] && (sheet.test(q) || prose.test(q)))
+  )
+    return;
+  return branchTarget(...args, false);
 }

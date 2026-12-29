@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  FileText,
   FilePenLine,
   Folder,
   Lock,
@@ -23,9 +24,12 @@ import {
   readableState,
   run,
   t,
+  useData,
   type Chat,
+  type List,
   type Msg,
   type Obj,
+  type Ref,
 } from "./api";
 import { useHub } from "./state";
 import { Rich } from "./Answer";
@@ -34,6 +38,7 @@ import { Transfer } from "./ComposerMenus";
 import { Action, Busy, Icon, Issue, Modal } from "./ui";
 import TeamNote from "./TeamNote";
 import { useTeamDraft } from "./teamDraft";
+import { referenceAt, withoutToken, type Token } from "./referenceToken";
 import "./team.css";
 
 type Member = {
@@ -47,6 +52,7 @@ type State = {
   id: string;
   project: string;
   local: boolean;
+  knowledge: boolean;
   role: Member["role"];
   participants: Member[];
   version: number;
@@ -153,13 +159,62 @@ function Roster({ state }: { state: State }) {
   );
 }
 
+type Receipt = { request: string; ai: boolean };
+function useTeamInput() {
+  const [draft, write] = useState(""),
+    [member, tag] = useState<Pick<Member, "id" | "name">>(),
+    [chosen, select] = useState(""),
+    [source, attach] = useState(""),
+    [busy, sending] = useState(false),
+    [pending, preview] = useState<Obj>(),
+    [error, issue] = useState<Error>(),
+    [uncertain, verify] = useState<Receipt>();
+  const token = useRef<{ text: string; request: string } | undefined>(
+      undefined,
+    ),
+    lock = useRef(false);
+  useTeamDraft(!!draft.trim());
+  function clearDraft() {
+    write("");
+    attach("");
+    tag(undefined);
+    preview(undefined);
+    verify(undefined);
+    issue(undefined);
+    token.current = undefined;
+  }
+  return {
+    draft,
+    write,
+    member,
+    tag,
+    chosen,
+    select,
+    source,
+    attach,
+    busy,
+    sending,
+    pending,
+    preview,
+    error,
+    issue,
+    uncertain,
+    verify,
+    token,
+    lock,
+    clearDraft,
+  };
+}
+
 function Composer({
+  compose,
   state,
   room,
   reply,
   clear,
   sent,
 }: {
+  compose: ReturnType<typeof useTeamInput>;
   state: State;
   room: Chat;
   reply?: Msg;
@@ -167,18 +222,89 @@ function Composer({
   sent: () => void;
 }) {
   const h = useHub();
-  const [draft, write] = useState(""),
-    [chosen, select] = useState(""),
-    [busy, sending] = useState(false),
-    [pending, preview] = useState<Obj>(),
-    [error, issue] = useState<Error>();
-  const input = useRef<HTMLTextAreaElement>(null),
-    token = useRef<{ text: string; request: string } | undefined>(undefined),
-    lock = useRef(false);
+  const {
+    draft,
+    write,
+    member,
+    tag,
+    chosen,
+    select,
+    source,
+    attach,
+    busy,
+    sending,
+    pending,
+    preview,
+    error,
+    issue,
+    uncertain,
+    verify,
+    token,
+    lock,
+    clearDraft,
+  } = compose;
+  const input = useRef<HTMLTextAreaElement>(null);
   const text = draft.trim();
-  useTeamDraft(!!text && !busy);
-  const ai = mention.test(text),
-    local = !!(state.local || room.local || h.local);
+  const ai = mention.test(text);
+  const [lookup, find] = useState<Token>(),
+    [highlight, pick] = useState(-1);
+  useEffect(() => {
+    if (!draft || busy) find(undefined);
+  }, [draft, busy]);
+  useEffect(() => {
+    if (highlight >= 0)
+      document
+        .getElementById("member-" + highlight)
+        ?.scrollIntoView({ block: "nearest" });
+  }, [highlight]);
+  const candidates =
+    lookup?.trigger === "@" && !ai && !busy && !uncertain && !member
+      ? state.participants
+          .filter(
+            (x) =>
+              x.id !== h.user.id &&
+              x.name.toLowerCase().includes(lookup.query.toLowerCase()),
+          )
+          .slice(0, 6)
+      : [];
+  const staleMember =
+    !!member &&
+    (ai ||
+      !state.participants.some(
+        (x) => x.id === member.id && x.name === member.name,
+      ));
+  function chooseMember(person: Member) {
+    if (!lookup) return;
+    const result = withoutToken(draft, lookup);
+    tag({ id: person.id, name: person.name });
+    find(undefined);
+    write(result.text);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(result.cursor, result.cursor);
+    });
+  }
+  const listing = useData<List>(
+    ai && editable(state)
+      ? "items?kind=file&project=" + state.project + "&limit=500"
+      : "",
+    30000,
+  );
+  const sources = listing.error
+    ? []
+    : (listing.data?.items || []).filter(
+        (f) =>
+          f.kind === "file" &&
+          f.project === state.project &&
+          !f.expires &&
+          f.meta.searchable &&
+          f.actions?.includes("use"),
+      );
+  const file = ai
+    ? sources.find((x) => x.id + "." + x.rev === source)
+    : undefined;
+  const staleFile = !!(ai && source && !file);
+  const local = !!(state.local || room.local || h.local || file?.local);
   const models = h.catalog.models.filter(
     (m) => !m.personal && !(local && m.external),
   );
@@ -196,6 +322,8 @@ function Composer({
       pending &&
       (pending.body.teamRevision !== state.version ||
         pending.body.teamReply !== reply?.id ||
+        (!listing.isLoading && staleFile) ||
+        pending.body.models[0] !== model?.id ||
         !editable(state) ||
         (local && pending.plan.targets[0].external))
     ) {
@@ -209,19 +337,82 @@ function Composer({
         ),
       );
     }
-  }, [pending, state.version, state.role, local, reply?.id]);
+  }, [
+    pending,
+    state.version,
+    state.role,
+    local,
+    reply?.id,
+    model?.id,
+    listing.isLoading,
+    staleFile,
+  ]);
+  useEffect(() => {
+    if (!ai) attach("");
+  }, [ai, attach]);
+  async function accepted() {
+    clearDraft();
+    clear();
+    sent();
+    await invalidate(key, "items", "chats/" + room.id);
+    if (!h.mobile) requestAnimationFrame(() => input.current?.focus());
+  }
+  async function checkReceipt(last: Receipt) {
+    verify(last);
+    try {
+      const result = await post<{ received: boolean }>(key + "/receipt", last);
+      if (result.received) await accepted();
+      else {
+        verify(undefined);
+        issue(
+          new Error(
+            t(
+              "Der Beitrag ist noch nicht eingegangen. Prüfe deinen Entwurf und sende ihn erneut.",
+              "Your post has not arrived. Review your draft and send it again.",
+            ),
+          ),
+        );
+        await invalidate(key, "chats/" + room.id);
+      }
+    } catch (e) {
+      if (e instanceof ApiError && [401, 403, 404].includes(e.status))
+        await invalidate(key, "chats/" + room.id);
+    }
+  }
+  async function retryCheck() {
+    if (lock.current || !uncertain) return;
+    lock.current = true;
+    sending(true);
+    try {
+      await checkReceipt(uncertain);
+    } finally {
+      lock.current = false;
+      sending(false);
+    }
+  }
   async function send(approved?: Obj) {
-    if (lock.current || changed || !text || (!approved && pending)) return;
+    if (
+      lock.current ||
+      changed ||
+      uncertain ||
+      staleFile ||
+      staleMember ||
+      !text ||
+      (!approved && pending)
+    )
+      return;
     lock.current = true;
     sending(true);
     issue(undefined);
+    let delivery: Receipt | undefined;
     try {
-      if (approved)
+      if (approved) {
+        delivery = { request: approved.body.request, ai: true };
         await post("send", {
           ...approved.body,
           approval: approved.plan.approval,
         });
-      else {
+      } else {
         const body: Obj = ai
           ? {
               text,
@@ -229,14 +420,24 @@ function Composer({
               project: state.project,
               parent: state.leaf,
               models: [model?.id],
+              files: file ? [{ id: file.id, rev: file.rev }] : [],
               teamRevision: state.version,
               teamReply: reply?.id,
               noPersonal: true,
               continueFiles: false,
               local,
             }
-          : { text, base: state.version, replyTo: reply?.id };
-        const fingerprint = JSON.stringify(body);
+          : { text, base: state.version, replyTo: reply?.id, member };
+        // Keep the key stable across background polls. If an earlier delivery
+        // won the race, the server won't start a second request at a new base.
+        const fingerprint = JSON.stringify([
+          text,
+          reply?.id,
+          body.models,
+          body.files,
+          body.member,
+          body.local,
+        ]);
         if (token.current?.text !== fingerprint)
           token.current = { text: fingerprint, request: id() };
         body.request = token.current.request;
@@ -253,19 +454,21 @@ function Composer({
             preview({ body, plan });
             return;
           }
-          await post("send", body);
-        } else await post(key + "/messages", body);
+        }
+        delivery = { request: body.request, ai };
+        await post(ai ? "send" : key + "/messages", body);
       }
-      write("");
-      clear();
-      preview(undefined);
-      token.current = undefined;
-      sent();
-      await invalidate(key, "items", "chats/" + room.id);
-      if (!h.mobile) requestAnimationFrame(() => input.current?.focus());
+      await accepted();
     } catch (e) {
-      issue(e as Error);
       preview(undefined);
+      if (
+        delivery &&
+        (!(e instanceof ApiError) || e.status >= 500 || e.status === 408)
+      ) {
+        await checkReceipt(delivery);
+        return;
+      }
+      issue(e as Error);
       if (e instanceof ApiError && [403, 404, 409, 428].includes(e.status))
         await invalidate(key, "chats/" + room.id);
     } finally {
@@ -285,6 +488,9 @@ function Composer({
     );
   const canSend =
     !busy &&
+    !uncertain &&
+    !staleFile &&
+    !staleMember &&
     !!text &&
     !changed &&
     (!ai ||
@@ -296,6 +502,21 @@ function Composer({
   return (
     <div className="teamComposer">
       {error && <Issue error={error} />}
+      {uncertain && (
+        <div className="teamReceipt" role="status">
+          <span>
+            {busy
+              ? t("Zustellung wird geprüft …", "Checking delivery…")
+              : t(
+                  "Zustellung unklar. Der Entwurf bleibt in diesem Tab.",
+                  "Delivery uncertain. Your draft stays in this tab.",
+                )}
+          </span>
+          <button type="button" disabled={busy} onClick={retryCheck}>
+            {t("Zustellung prüfen", "Check delivery")}
+          </button>
+        </div>
+      )}
       {pending ? (
         <Transfer
           pending={pending}
@@ -316,7 +537,7 @@ function Composer({
                 {label(state, reply)} · {reply.text.slice(0, 180)}
               </span>
               <Icon
-                disabled={busy}
+                disabled={busy || !!uncertain}
                 label={t("Antwortbezug lösen", "Remove reply")}
                 onClick={clear}
               >
@@ -324,36 +545,189 @@ function Composer({
               </Icon>
             </div>
           )}
+          {member && (
+            <div className="teamRespond">
+              <span className="grow">
+                {staleMember
+                  ? t(
+                      "Erwähnung prüfen oder entfernen",
+                      "Check or remove mention",
+                    )
+                  : "@" +
+                    member.name +
+                    t(
+                      " · sichtbar für die ganze Gruppe",
+                      " · visible to the entire group",
+                    )}
+              </span>
+              <Icon
+                label={t("Erwähnung entfernen", "Remove mention")}
+                disabled={busy || !!uncertain}
+                onClick={() => tag(undefined)}
+              >
+                <X />
+              </Icon>
+            </div>
+          )}
+          {candidates.length > 0 && (
+            <div
+              className="teamCandidates"
+              id="team-candidates"
+              role="listbox"
+              aria-label={t("Projektmitglieder", "Project members")}
+            >
+              {candidates.map((person, i) => (
+                <div
+                  id={"member-" + i}
+                  key={person.id}
+                  role="option"
+                  aria-selected={highlight === i}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => chooseMember(person)}
+                >
+                  @{person.name} <small>{state.name}</small>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             ref={input}
             aria-label={t("Nachricht an die Gruppe", "Group message")}
+            aria-controls={candidates.length ? "team-candidates" : undefined}
+            aria-activedescendant={
+              candidates[highlight] ? "member-" + highlight : undefined
+            }
             maxLength={16000}
             placeholder={t("Nachricht an die Gruppe", "Message the group")}
             rows={2}
             value={draft}
             disabled={busy}
+            readOnly={!!uncertain}
             onChange={(e) => {
               write(e.target.value);
+              pick(-1);
+              find(
+                (e.nativeEvent as InputEvent).isComposing
+                  ? undefined
+                  : referenceAt(
+                      e.target.value,
+                      e.target.selectionStart,
+                      e.target.selectionEnd,
+                    ),
+              );
               issue(undefined);
             }}
             onKeyDown={(e) => {
+              if (candidates.length && !e.nativeEvent.isComposing) {
+                if (e.key === "Escape" || e.key === "Tab") {
+                  find(undefined);
+                  return;
+                }
+                if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                  e.preventDefault();
+                  pick(
+                    e.key === "ArrowDown"
+                      ? (highlight + 1) % candidates.length
+                      : highlight <= 0
+                        ? candidates.length - 1
+                        : highlight - 1,
+                  );
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey && candidates[highlight]) {
+                  e.preventDefault();
+                  chooseMember(candidates[highlight]);
+                  return;
+                }
+              }
               if (
                 e.key === "Enter" &&
                 !e.shiftKey &&
                 !e.nativeEvent.isComposing &&
-                !h.mobile
+                (e.ctrlKey ||
+                  e.metaKey ||
+                  (!h.mobile && !h.user.prefs.ctrlEnter))
               ) {
                 e.preventDefault();
                 if (canSend) run(() => send());
               }
             }}
           />
+          {ai && editable(state) && (
+            <div className="teamSource">
+              <label>
+                <FileText aria-hidden />
+                <select
+                  aria-label={t(
+                    "Projektdatei für die Gruppe",
+                    "Project file for the group",
+                  )}
+                  disabled={busy || !!uncertain || (!source && !sources.length)}
+                  value={source}
+                  onChange={(e) => attach(e.target.value)}
+                >
+                  <option value="">
+                    {listing.isLoading
+                      ? t("Dateien werden geladen …", "Loading files…")
+                      : !sources.length
+                        ? t(
+                            "Keine nutzbare Projektdatei",
+                            "No available project file",
+                          )
+                        : t("Projektdatei hinzufügen", "Add project file")}
+                  </option>
+                  {staleFile && (
+                    <option disabled value={source}>
+                      {t("Version nicht verfügbar", "Version unavailable")}
+                    </option>
+                  )}
+                  {sources.map((x) => (
+                    <option key={x.id} value={x.id + "." + x.rev}>
+                      {x.name} · v{x.rev}
+                      {x.local ? t(" · lokal", " · local") : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!!source && (
+                <Icon
+                  label={t("Projektdatei entfernen", "Remove project file")}
+                  disabled={busy || !!uncertain}
+                  onClick={() => attach("")}
+                >
+                  <X />
+                </Icon>
+              )}
+              {listing.error && (
+                <Issue
+                  error={listing.error}
+                  retry={() => void listing.refetch()}
+                />
+              )}
+              {staleFile && !listing.isLoading && (
+                <small role="alert">
+                  {t(
+                    "Bitte Datei erneut auswählen oder entfernen.",
+                    "Select the file again or remove it.",
+                  )}
+                </small>
+              )}
+              {state.knowledge && (
+                <small>
+                  {t(
+                    "Projektwissen ist aktiv. Bis zu acht weitere Projektdateien können einfließen.",
+                    "Project knowledge is on. Up to eight more project files may be included.",
+                  )}
+                </small>
+              )}
+            </div>
+          )}
           <div className="teamTools">
             {editable(state) && (
               <button
                 type="button"
                 className="quiet"
-                disabled={busy}
+                disabled={busy || !!uncertain || !!member}
                 aria-pressed={ai}
                 onClick={() => {
                   write(
@@ -383,7 +757,7 @@ function Composer({
               ) : (
                 <select
                   aria-label={t("Modell für die Gruppe", "Group model")}
-                  disabled={busy}
+                  disabled={busy || !!uncertain}
                   value={model.id}
                   onChange={(e) => select(e.target.value)}
                 >
@@ -420,13 +794,16 @@ function Composer({
 export default function TeamChat({
   room,
   visible,
+  interrupted,
 }: {
   room: Chat;
   visible: boolean;
+  interrupted?: Error | null;
 }) {
   const h = useHub(),
     path = "team/" + room.id;
   const activeTab = useForeground(visible);
+  const compose = useTeamInput();
   const [modal, open] = useState<"roster" | "note">(),
     [reply, setReply] = useState<string>(),
     [marked, mark] = useState<string>(),
@@ -440,7 +817,7 @@ export default function TeamChat({
     refetchInterval: activeTab ? 2400 : false,
   });
   const state = query.isFetchedAfterMount ? query.data : undefined,
-    show = !!state && !query.error;
+    show = !!state && !query.error && !interrupted;
   usePresence(path, activeTab && show && !h.dialog);
   const feed = useRef<HTMLDivElement>(null),
     follow = useRef(true);
@@ -451,9 +828,30 @@ export default function TeamChat({
   const lookup = new Map(room.messages.map((m) => [m.id, m]));
   const found = !!h.anchor && lookup.has(h.anchor.id);
   useEffect(() => {
-    if (query.error || (state && room.meta.teamRev !== state.version))
+    const denied =
+      query.error instanceof ApiError &&
+      [401, 403, 404].includes(query.error.status);
+    if (denied || state?.role === "reader") {
+      compose.clearDraft();
+      open(undefined);
+      setReply(undefined);
+    }
+    if (
+      denied ||
+      (!query.error &&
+        !interrupted &&
+        state &&
+        room.meta.teamRev !== state.version)
+    )
       void invalidate("chats/" + room.id, "items");
-  }, [query.error, state?.version, room.meta.teamRev, room.id]);
+  }, [
+    query.error,
+    interrupted,
+    state?.version,
+    state?.role,
+    room.meta.teamRev,
+    room.id,
+  ]);
   function jump(mid: string) {
     const el = document.getElementById("team-" + mid);
     if (!el) return;
@@ -482,10 +880,21 @@ export default function TeamChat({
     const timer = setTimeout(() => mark(undefined), 3400);
     return () => clearTimeout(timer);
   }, [marked]);
-  if (query.error)
+  if (query.error || interrupted)
     return (
       <div className="stack pad">
-        <Issue error={query.error} retry={() => void query.refetch()} />
+        <Issue
+          error={query.error || interrupted}
+          retry={() => void invalidate(path, "chats/" + room.id)}
+        />
+        {!!compose.draft && (
+          <p>
+            {t(
+              "Dein Entwurf bleibt in diesem Tab, bis die Verbindung wiederhergestellt ist.",
+              "Your draft stays in this tab while you reconnect.",
+            )}
+          </p>
+        )}
         <button onClick={() => h.go("projects")}>
           {t("Projekte", "Projects")}
         </button>
@@ -524,21 +933,35 @@ export default function TeamChat({
           <FilePenLine />
           <span>{t("Notiz", "Note")}</span>
         </button>
-        <button
-          className="quiet"
-          onClick={() => open("roster")}
-          aria-label={t("Teilnehmende", "Participants")}
-        >
-          <Users />
-          {state.participants.length}
-        </button>
+        <div className="teamPeople">
+          <button
+            type="button"
+            className="quiet"
+            onClick={() => open("roster")}
+            aria-label={t("Teilnehmende", "Participants")}
+            aria-describedby="team-head-count"
+          >
+            <Users />
+          </button>
+          <span id="team-head-count">{state.participants.length}</span>
+        </div>
       </header>
       <div className="teamLayout">
         <div className="teamMain">
+          <span className="srText" role="status" aria-atomic="true">
+            {last &&
+              t("Beitrag ", "Post ") +
+                room.messages.length +
+                " · " +
+                label(state, last) +
+                " · " +
+                readableState(last.state)}
+          </span>
           <div
             ref={feed}
             className="teamFeed"
             role="log"
+            aria-live="off"
             aria-label={t("Gruppenverlauf", "Group conversation")}
             onScroll={(e) => {
               const el = e.currentTarget;
@@ -620,8 +1043,26 @@ export default function TeamChat({
                     {ai ? (
                       <Rich text={m.text} streaming={running} />
                     ) : (
-                      <div className="teamHuman">{m.text}</div>
+                      <div className="teamHuman">
+                        {m.meta.teamMember && (
+                          <strong className="teamMention">
+                            {"@" + author(state, m.meta.teamMember) + " "}
+                          </strong>
+                        )}
+                        {m.text}
+                      </div>
                     )}
+                    {m.meta.files?.map((file: Ref) => (
+                      <button
+                        type="button"
+                        className="quiet teamFile"
+                        key={file.id}
+                        onClick={() => h.show({ ...file, source: true })}
+                      >
+                        <FileText aria-hidden />
+                        {file.name} · v{file.rev}
+                      </button>
+                    ))}
                     {m.state !== "done" && (
                       <small>
                         {m.state === "restricted"
@@ -644,6 +1085,7 @@ export default function TeamChat({
             </button>
           )}
           <Composer
+            compose={compose}
             room={room}
             state={state}
             reply={quote}

@@ -13,11 +13,19 @@ export async function login(p: Page) {
   await p.context().addCookies(fixtureCookies);
   // Each test owns a fresh composer inside the throwaway server. Uploaded fixtures
   // from the previous test would otherwise be restored by draft autosave.
-  const reset = await p.request.put(
-    "http://127.0.0.1:18183/api/drafts/home:new:base",
-    { headers: { "X-Chatbob": "1" }, data: {} },
-  );
-  expect(reset.ok()).toBe(true);
+  const clearDraft = () =>
+    p.request.put("http://127.0.0.1:18183/api/drafts/home:new:base", {
+      headers: { "X-Chatbob": "1" },
+      data: {},
+    });
+  let reset = await clearDraft();
+  // The account-switch scenario deliberately signs out of the admin session.
+  if (reset.status() === 401) {
+    await signIn(p);
+    fixtureCookies = await p.context().cookies("http://127.0.0.1:18183");
+    reset = await clearDraft();
+  }
+  expect(reset.status()).toBe(200);
   await p.goto("./");
   await expect(p.getByLabel("Nachricht", { exact: true })).toBeVisible();
   await expect(p.locator(".modelChoose")).toContainText("Werkstatt");

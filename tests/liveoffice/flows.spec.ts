@@ -194,6 +194,101 @@ async function fillTemplate(page: Page) {
   return { turn, file, original, grid };
 }
 
+test("Word · Ein markiertes Wort kann mit der KI ausgetauscht werden", async ({
+  page,
+}) => {
+  await control(page, "release");
+  const first = await ask(page, prompt("docx"));
+  const file = await finished(page, first);
+  const paragraph = page
+    .locator(".docPane .paragraph")
+    .filter({ hasText: "Pavillon aufstellen" });
+  await paragraph.click();
+  const field = page.locator(".docPane .paragraph.selected textarea");
+  await expect(field).toHaveValue(/Pavillon aufstellen$/);
+  await field.press("End");
+  await field.press("Control+Shift+ArrowLeft");
+  await expect(page.locator(".docPane footer")).toContainText(/P\d+ · \d+–\d+/);
+  await button(page, "Mit KI bearbeiten").click();
+  await expect(page.locator(".chiprow")).toContainText(/P\d+ · \d+–\d+/);
+  const turn = await ask(page, "Ersetze das markierte Wort durch abbauen.");
+  await expect(button(page, "Annehmen")).toBeEnabled();
+  const result = await answer(page, turn);
+  expect(
+    result.meta.context.find((e: { kind: string }) => e.kind === "file"),
+  ).toMatchObject({
+    id: file.id,
+    rev: 1,
+    scope: "extract",
+    count: 1,
+  });
+  expect(await revisions(page, file)).toEqual([1]);
+  await button(page, "Annehmen").click();
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page)).toContainText("v2");
+  await expect(page.locator(".docPane .editor:visible")).toContainText(
+    "Pavillon abbauen",
+  );
+  expect(await revisions(page, file)).toEqual([2, 1]);
+});
+
+for (const format of ["docx", "pptx"] as const) {
+  test(
+    format +
+      " · Rückfrage und Folgeänderung nach dem Schließen beziehen sich auf dieselbe Datei",
+    async ({ page }) => {
+      await control(page, "release");
+      const first = await ask(page, prompt(format));
+      await expect(finalHead(page)).toContainText("." + format);
+      const file = await finished(page, first);
+      const original = await native(page, file, format);
+      await button(page, "Datei schließen").click();
+      const input = page.getByLabel("Nachricht", { exact: true });
+      const question = "Was steht in der Datei zum Pavillon?";
+      await input.fill(question);
+      await expect(page.locator(".chiprow")).toContainText(
+        "Lesen · " + file.name,
+      );
+      const read = await ask(page, question);
+      await expect(page.locator(".reply").last()).toContainText(
+        "Im Abschnitt Vorbereitung",
+      );
+      expect((await answer(page, read)).meta.edit).toBe(false);
+      expect(await revisions(page, file)).toEqual([1]);
+      const instruction =
+        "Ersetze „Pavillon aufstellen“ durch „Pavillon abbauen“.";
+      await input.fill(instruction);
+      await expect(editChip(page)).toContainText(file.name);
+      const edit = await ask(page, instruction);
+      await expect(button(page, "Annehmen")).toBeEnabled();
+      const message = await answer(page, edit);
+      expect(message.meta.edit).toBe(true);
+      expect(message.meta.context).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: file.id, rev: 1 }),
+        ]),
+      );
+      await button(page, "Annehmen").click();
+      await button(page, "Version speichern").click();
+      await expect(finalHead(page).locator("small")).toContainText("v2");
+      await expect(page.locator(".docPane .editor:visible")).toContainText(
+        "Pavillon abbauen",
+      );
+      expect(await revisions(page, file)).toEqual([2, 1]);
+      expect((await native(page, file, format)).equals(original)).toBe(true);
+      expect(
+        (await native(page, { ...file, rev: 2 }, format)).equals(original),
+      ).toBe(false);
+      expect((await control(page)).slice(-4)).toEqual([
+        "inspect",
+        "done",
+        "revise",
+        "done",
+      ]);
+    },
+  );
+}
+
 test("Excel zeigt 2, 7 und 10 neue Zeilen, erst die Bestätigung speichert Version 2", async ({
   page,
 }) => {
@@ -686,6 +781,323 @@ test("Excel-Folgeaufträge ändern dieselbe Papiermenge von 12 auf 15 und dann 1
   await expect(generated(page)).toHaveCount(1);
 });
 
+test("Getippter Bereich mit leeren Zellen bleibt bis zur Entscheidung im Entwurf", async ({
+  page,
+}) => {
+  const { file } = await shopping(page);
+  const input = page.getByLabel("Nachricht", { exact: true });
+  await input.fill("Setze C3:C4 auf 21.");
+  await expect(editChip(page)).toContainText("Material!C3:C4");
+  const [send] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/send"),
+    input.press("Enter"),
+  ]);
+  expect(send.ok()).toBe(true);
+  expect(send.request().postDataJSON()).toMatchObject({
+    edit: true,
+    files: [{ id: file.id, rev: 1, anchor: "Material!C3:C4" }],
+  });
+  const accept = button(page, "Annehmen");
+  await expect(accept).toBeEnabled();
+  for (const cell of ["C3", "C4"])
+    await expect(
+      page.locator('.workGrid:visible [data-cell="' + cell + '"].changed'),
+    ).toHaveText("21");
+  expect(await revisions(page, file)).toEqual([1]);
+  await accept.click();
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page).locator("small")).toContainText("v2");
+  expect(await revisions(page, file)).toEqual([2, 1]);
+  await checkShopping(page, file, 12);
+});
+
+test("Bei langsamem Laden bleibt ein abgewählter Dateibezug abgewählt", async ({
+  page,
+}) => {
+  const { turn } = await shopping(page);
+  const input = page.getByLabel("Nachricht", { exact: true });
+  await input.fill(changeFirst);
+  await expect(editChip(page)).toBeVisible();
+  const [write] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        r.url().includes("/api/drafts/home:") &&
+        r.url().includes(turn.chat) &&
+        r.request().postDataJSON()?.continueFiles === false,
+    ),
+    editChip(page).getByRole("button").click(),
+  ]);
+  expect(write.ok()).toBe(true);
+  let release!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const route = "**/api/drafts/home:*" + turn.chat + "*";
+  await page.route(
+    route,
+    async (r) => {
+      await paused;
+      await r.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    const request = page.waitForRequest(route);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await request;
+    await expect(input).toHaveAttribute("aria-busy", "true");
+    await expect(input).not.toBeEditable();
+    await input.press("K");
+    await expect(input).toHaveValue("");
+  } finally {
+    release();
+  }
+  await expect(input).toBeEditable();
+  await expect(input).toHaveValue(changeFirst);
+  await expect(editChip(page)).toHaveCount(0);
+  const [sent] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/send"),
+    input.press("Enter"),
+  ]);
+  expect(sent.ok()).toBe(true);
+  expect(sent.request().postDataJSON()).toMatchObject({
+    files: [],
+    edit: false,
+    continueFiles: false,
+  });
+});
+
+test("Nicht hochgeladene Anhänge nach dem Neuladen bewusst ersetzen oder entfernen", async ({
+  page,
+}) => {
+  const contents = Buffer.from("NiemalsInEinemEntwurf");
+  const sample = {
+    name: "NichtSpeichern.txt",
+    mimeType: "text/plain",
+    buffer: contents,
+  };
+  const input = page.getByLabel("Nachricht", { exact: true });
+  const draft = "Bitte beantworte meine Frage zum Papier";
+  await input.fill(draft);
+  await page.route(
+    "**/api/files",
+    (r) =>
+      r.fulfill({
+        status: 413,
+        json: { detail: "Unvollständige Beispieldatei" },
+      }),
+    { times: 1 },
+  );
+  const [write] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        r.url().includes("/api/drafts/home:new:base") &&
+        r.request().postDataJSON().expectedFiles === 1,
+    ),
+    page.locator(".composer input[type=file]").first().setInputFiles(sample),
+  ]);
+  expect(write.ok()).toBe(true);
+  const payload = write.request().postData();
+  expect(payload).not.toContain("NichtSpeichern");
+  expect(payload).not.toContain("NiemalsInEinemEntwurf");
+  await expect(page.locator(".chiprow")).toContainText(
+    "Unvollständige Beispieldatei",
+  );
+  await page.reload();
+  await expect(input).toHaveValue(draft);
+  await expect(page.locator(".chiprow")).toContainText("Nicht verfügbar");
+  const requests: string[] = [];
+  page.on("request", (r) => {
+    if (/api\/(plan|send)$/.test(r.url())) requests.push(r.url());
+  });
+  await input.press("Enter");
+  await expect(
+    page.getByText("Unvollständige Anhänge erneut versuchen oder entfernen."),
+  ).toBeVisible();
+  expect(requests).toEqual([]);
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    button(page, "Datei erneut auswählen").click(),
+  ]);
+  const [replaced] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        r.url().includes("/api/drafts/home:new:base") &&
+        r.request().postDataJSON().files?.[0]?.rev === 1,
+    ),
+    chooser.setFiles(sample),
+  ]);
+  expect(replaced.ok()).toBe(true);
+  await expect(page.locator(".chiprow")).toContainText(sample.name);
+  await expect(page.locator(".editor")).toHaveCount(0);
+  await expect(button(page, "Ohne diese Datei")).toHaveCount(0);
+  await expect(input).toHaveValue(draft);
+  expect(requests).toEqual([]);
+  await page.reload();
+  await expect(page.locator(".chiprow")).toContainText(sample.name);
+  await expect(input).toHaveValue(draft);
+  await button(page, "Entfernen " + sample.name).click();
+  await expect(page.locator(".filetag")).toHaveCount(0);
+  const [sent] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/send"),
+    input.press("Enter"),
+  ]);
+  expect(sent.ok()).toBe(true);
+  expect(sent.request().postDataJSON()).toMatchObject({
+    files: [],
+    continueFiles: false,
+  });
+  await expect(page.locator(".reply").last()).toContainText(
+    "Die Tabelle bleibt unverändert.",
+  );
+});
+
+test("Bibliothek verarbeitet nach einer fehlerhaften Datei weiter und wiederholt nur diese", async ({
+  page,
+}) => {
+  await button(page, "Bibliothek").click();
+  const [dialog] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    button(page, "Dateien hochladen").click(),
+  ]);
+  const received: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/files")
+      received.push(r.headers().accept);
+  });
+  await page.route(
+    "**/api/files",
+    (r) =>
+      r.fulfill({
+        status: 413,
+        json: { detail: "Bitte Testdatei erneut senden" },
+      }),
+    { times: 1 },
+  );
+  await dialog.setFiles(
+    ["Wiederholen.txt", "Gelungen.txt"].map((name) => ({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from("Textprobe " + name),
+    })),
+  );
+  await expect(
+    page.getByText("Wiederholen.txt · Bitte Testdatei erneut senden"),
+  ).toBeVisible();
+  await expect(page.getByText("Gelungen.txt", { exact: true })).toBeVisible();
+  await expect(
+    page.locator(".entry").filter({ hasText: "Gelungen.txt" }),
+  ).toContainText("Durchsuchbar");
+  await button(page, "Erneut versuchen").click();
+  await expect(
+    page.getByText("Wiederholen.txt", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Gelungen.txt", { exact: true })).toHaveCount(1);
+  expect(received).toEqual(Array(3).fill("application/x-ndjson"));
+});
+
+test("Schneller Breitenwechsel erhält den Entwurf ohne ResizeObserver-Fehler", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const input = page.getByLabel("Nachricht", { exact: true });
+  const text =
+    "Wie kann ich diese beiden Dokumente inhaltlich vergleichen? ".repeat(5);
+  await input.fill(text);
+  for (const width of [360, 1024, 320, 1366, 360, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(input).toHaveValue(text);
+    await expect(input).toBeEditable();
+    await expect(button(page, "Senden")).toBeInViewport();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      )
+      .toBe(true);
+  }
+  expect(errors).toEqual([]);
+  await input.fill("");
+});
+
+async function setValue(page: Page, coord: string, value: string) {
+  await page.locator('.workGrid:visible [data-cell="' + coord + '"]').click();
+  const bar = page.getByLabel("Formelzeile", { exact: true });
+  await bar.fill(value);
+  await bar.press("Enter");
+}
+
+for (const overlap of [true, false]) {
+  test(
+    "Zwei Fenster · " +
+      (overlap
+        ? "Konflikt einzeln lösen"
+        : "getrennte Änderungen zusammenführen"),
+    async ({ page }) => {
+      const { file } = await shopping(page);
+      const other = await page.context().newPage();
+      try {
+        await other.goto(page.url());
+        await generated(other).locator(".generatedOpen").click();
+        await expect(finalHead(other)).toContainText(file.name);
+        await setValue(other, "B2", "16");
+        await expect(finalHead(other)).toContainText("Entwurf gesichert");
+        await setValue(page, overlap ? "B2" : "B3", "20");
+        await expect(finalHead(page)).toContainText("Konflikt");
+        const compare = button(
+          page,
+          "Änderungen vergleichen und zusammenführen",
+        );
+        await compare.click();
+        const dialog = page.getByRole("dialog", {
+          name: "Änderungen zusammenführen",
+        });
+        await expect(dialog).toContainText("Material!B2");
+        await expect(dialog).toContainText("16");
+        await expect(dialog).toContainText("20");
+        const combine = button(page, "Als Entwurf zusammenführen");
+        if (overlap) {
+          await expect(combine).toBeDisabled();
+          await dialog.getByRole("radio", { name: /Meine Änderung/ }).check();
+        } else {
+          await expect(dialog).toContainText("Material!B3");
+          await expect(dialog.getByRole("radio")).toHaveCount(0);
+        }
+        await expect(combine).toBeEnabled();
+        await combine.click();
+        await expect(dialog).toHaveCount(0);
+        await expect(finalHead(page)).toContainText("Entwurf gesichert");
+        expect(await revisions(page, file)).toEqual([1]);
+        await checkShopping(page, file, 12);
+        await button(page, "Speichern").click();
+        await button(page, "Version speichern").click();
+        await expect(finalHead(page)).toContainText("v2");
+        await expect(
+          page.locator('.workGrid:visible [data-cell="B2"]'),
+        ).toHaveText(overlap ? "20" : "16");
+        await expect(
+          page.locator('.workGrid:visible [data-cell="B3"]'),
+        ).toHaveText(overlap ? "7" : "20");
+        expect(await revisions(page, file)).toEqual([2, 1]);
+        await checkShopping(page, file, 12);
+        await button(other, "Speichern").click();
+        await button(other, "Version speichern").click();
+        await expect(
+          button(other, "Aktuellen Stand öffnen · v2"),
+        ).toBeVisible();
+        expect(await revisions(page, file)).toEqual([2, 1]);
+      } finally {
+        await other.close();
+      }
+    },
+  );
+}
+
 test("Eine ausdrücklich genannte, gerade geschlossene Excel-Datei bleibt das Ziel", async ({
   page,
 }) => {
@@ -731,3 +1143,216 @@ for (const [mode, description, text] of [
     await checkShopping(page, v1.file, 12);
   });
 }
+
+async function draftFor(page: Page, file: FileRef) {
+  const response = await page.request.get("./api/drafts/edit:" + file.id, {
+    headers,
+  });
+  expect(response.ok()).toBe(true);
+  return response.json();
+}
+
+test("Schreibpause · Zellwert bleibt während der Eingabe erhalten, Escape stellt ihn wieder her", async ({
+  page,
+}) => {
+  const { file } = await shopping(page);
+  const cell = page.locator('.workGrid [data-cell="B2"]');
+  await cell.click();
+  const bar = page.getByLabel("Formelzeile", { exact: true });
+  await bar.fill("2");
+  await expect(cell).toHaveText("2");
+  await expect(bar).toBeFocused();
+  await bar.press("End");
+  await bar.press("4");
+  await expect(cell).toHaveText("24");
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  expect((await draftFor(page, file)).changes).toEqual([
+    { target: "Material!B2", value: "24" },
+  ]);
+  await expect(bar).toBeFocused();
+  await bar.press("Escape");
+  await expect(cell).toHaveText("12");
+  await expect.poll(() => draftFor(page, file)).toEqual({});
+  await cell.dblclick();
+  const input = page.getByLabel("Zellwert", { exact: true });
+  await input.fill("27");
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  await expect(input).toBeFocused();
+  await page.reload();
+  await generated(page).locator(".generatedOpen").click();
+  await expect(cell).toHaveText("27");
+  expect(await revisions(page, file)).toEqual([1]);
+  await button(page, "Rückgängig").click();
+  await expect(cell).toHaveText("12");
+  await expect.poll(() => draftFor(page, file)).toEqual({});
+});
+
+test("Schreibpause · eine verlorene Speicherantwort wird mit dem Server abgeglichen", async ({
+  page,
+}) => {
+  const { file } = await shopping(page);
+  let lost = 0;
+  let writes = 0;
+  await page.route("**/api/drafts/edit:*", async (route) => {
+    if (route.request().method() === "PUT" && ++writes === 1) {
+      const result = await route.fetch();
+      expect(result.ok()).toBe(true);
+      lost++;
+      return route.abort("connectionreset");
+    }
+    await route.continue();
+  });
+  const cell = page.locator('.workGrid [data-cell="B2"]');
+  await cell.click();
+  const field = page.getByLabel("Formelzeile", { exact: true });
+  await field.fill("23");
+  await expect(cell).toHaveText("23");
+  await expect(page.locator(".docPane")).toContainText(
+    "Die Verbindung wurde unterbrochen",
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  expect(lost).toBe(1);
+  expect(writes).toBe(2);
+  await field.fill("25");
+  await expect(cell).toHaveText("25");
+  await expect(finalHead(page)).toContainText("Entwurf gesichert");
+  expect((await draftFor(page, file)).changes).toEqual([
+    { target: "Material!B2", value: "25" },
+  ]);
+  expect(await revisions(page, file)).toEqual([1]);
+});
+
+for (const fmt of ["docx", "pptx"] as const) {
+  test(
+    "Schreibpause · " +
+      fmt +
+      " sichert fokussiertes Feld ohne Sprung oder neue Version",
+    async ({ page }) => {
+      await control(page, "release");
+      const file = await finished(page, await ask(page, prompt(fmt)));
+      const pane = page.locator(".docPane .editor:visible");
+      const word = fmt === "docx";
+      if (word)
+        await pane
+          .locator(".paragraph")
+          .filter({ hasText: "Pavillon aufstellen" })
+          .click();
+      const area = word
+        ? pane.locator(".paragraph.selected textarea")
+        : pane.getByLabel("Notizen", { exact: true });
+      const original = await area.inputValue();
+      const first = "Zuerst den Tisch decken.";
+      await area.fill(first);
+      await area.press("Home");
+      await area.press("Control+ArrowRight");
+      await expect(finalHead(page)).toContainText("Entwurf gesichert");
+      await expect(area).toBeFocused();
+      expect(
+        await area.evaluate((e: HTMLTextAreaElement) => e.selectionStart),
+      ).toBe(7);
+      await area.pressSequentially("schon ");
+      await expect(finalHead(page)).toContainText("Entwurf gesichert");
+      const saved = await draftFor(page, file);
+      expect(saved.changes).toHaveLength(1);
+      expect(saved.changes[0].value).toBe("Zuerst schon den Tisch decken.");
+      await expect(area).toBeFocused();
+      expect(await revisions(page, file)).toEqual([1]);
+      await area.press("Escape");
+      await expect(area).toHaveValue(original);
+      await expect.poll(() => draftFor(page, file)).toEqual({});
+    },
+  );
+}
+
+for (const mine of [true, false]) {
+  test(
+    "Chatentwürfe · zweites Fenster erkennt den Konflikt und behält " +
+      (mine ? "eigene Fassung" : "Serverfassung"),
+    async ({ page }) => {
+      const second = await page.context().newPage();
+      try {
+        await second.goto(page.url());
+        const composer = (p: Page) =>
+          p.getByLabel("Nachricht", { exact: true });
+        await expect(composer(second)).toBeEditable();
+        const save = (p: Page) =>
+          p.waitForResponse(
+            (r) =>
+              r.request().method() === "PUT" &&
+              r.url().includes("api/drafts/home:new:base"),
+          );
+        let first = save(page);
+        await composer(page).fill("Im ersten Fenster geschrieben");
+        expect((await first).ok()).toBe(true);
+        const rejected = save(second);
+        await composer(second).fill("Zweites Fenster bleibt lesbar");
+        expect((await rejected).status()).toBe(409);
+        await expect(composer(second)).toHaveValue(
+          "Zweites Fenster bleibt lesbar",
+        );
+        await button(second, "Entwürfe vergleichen").click();
+        const dialog = second.getByRole("dialog", {
+          name: "Entwürfe vergleichen",
+        });
+        await expect(dialog).toContainText("Im ersten Fenster geschrieben");
+        await expect(dialog).toContainText("Zweites Fenster bleibt lesbar");
+        const next = mine ? save(second) : null;
+        await dialog
+          .getByRole("button", {
+            name: mine
+              ? "Meine Fassung sichern"
+              : "Gesicherte Fassung übernehmen",
+          })
+          .click();
+        if (next) expect((await next).ok()).toBe(true);
+        const text = mine
+          ? "Zweites Fenster bleibt lesbar"
+          : "Im ersten Fenster geschrieben";
+        await expect(composer(second)).toHaveValue(text);
+        await expect(second.locator(".draftNotice")).toHaveCount(0);
+        await page.reload();
+        await expect(composer(page)).toHaveValue(text);
+        first = save(page);
+        await composer(page).fill("");
+        expect((await first).ok()).toBe(true);
+        await expect(generated(page)).toHaveCount(0);
+      } finally {
+        await second.close();
+      }
+    },
+  );
+}
+
+test("Chatentwürfe · Verbindung kommt zurück, nur letzter Text wird gesichert", async ({
+  page,
+}) => {
+  const field = page.getByLabel("Nachricht", { exact: true });
+  let sent = 0;
+  let puts = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/api/send")) sent++;
+  });
+  await page.route("**/api/drafts/home:new:base*", async (route) => {
+    if (route.request().method() === "PUT" && ++puts === 1)
+      return route.abort("connectionreset");
+    return route.continue();
+  });
+  await field.fill("Verbindung unterbrochen");
+  await expect(page.locator(".draftNotice")).toContainText(
+    "noch nicht gesichert",
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".draftNotice")).toHaveCount(0);
+  expect(puts).toBe(2);
+  expect(sent).toBe(0);
+  await page.reload();
+  await expect(field).toHaveValue("Verbindung unterbrochen");
+  const reset = page.waitForResponse(
+    (r) =>
+      r.request().method() === "PUT" &&
+      r.url().includes("api/drafts/home:new:base"),
+  );
+  await field.fill("");
+  expect((await reset).ok()).toBe(true);
+});

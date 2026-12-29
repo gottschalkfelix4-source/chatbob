@@ -1,14 +1,13 @@
 import { test, expect, type Page } from "@playwright/test";
 import path from "node:path";
 import { writeFileSync } from "node:fs";
+import { addChatFiles, attachment, attachedInChat } from "../chatAttachment";
 
 const checks = "http://127.0.0.1:18462/_checks/";
 const button = (p: Page, name: string) =>
   p.getByRole("button", { name, exact: true });
 const status = (p: Page) => p.locator(".voiceBox [role=status]");
 const message = (p: Page) => p.getByLabel("Nachricht", { exact: true });
-const attachment = (p: Page, name: string) =>
-  p.locator(".filetag button").filter({ hasText: name }).first();
 const control = async (p: Page, key: string) =>
   (await p.request.get(checks + key)).json();
 const trace = (p: Page) => control(p, "trace");
@@ -256,13 +255,11 @@ async function speaking(p: Page, i = 0) {
     .toBe(true);
 }
 async function upload(p: Page, ...names: string[]) {
-  await p
-    .locator('input[type="file"][multiple]')
-    .first()
-    .setInputFiles(
-      names.map((n) => path.resolve(import.meta.dirname, "../fixtures", n)),
-    );
-  for (const name of names) await expect(attachment(p, name)).toBeVisible();
+  await addChatFiles(
+    p,
+    names.map((n) => path.resolve(import.meta.dirname, "../fixtures", n)),
+  );
+  for (const name of names) await attachedInChat(p, name);
 }
 async function typed(p: Page, text: string) {
   await message(p).fill(text);
@@ -891,6 +888,8 @@ test("§09 · Teiltranskript, korrigiertes Diktat und lokale Sprachbefehle ohne 
   expect((await state(p)).active).toBe(0);
   await message(p).fill("");
   await upload(p, "Kosten.xlsx");
+  await attachment(p, "Kosten.xlsx").click();
+  await expect(p.locator('[data-cell="D5"]')).toContainText("3.300");
   await button(p, "Datei schließen").click();
   await expect(p.locator('[data-cell="D5"]')).toHaveCount(0);
   await start(p, "compact");

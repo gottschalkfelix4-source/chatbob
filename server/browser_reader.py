@@ -96,15 +96,30 @@ def parse(data, mime, encoding, url, targets):
             charset = "utf-8"
         decoded = data.decode(charset, errors="replace")
         if mime == "text/plain":
-            content = clean_text(decoded, TEXT_BUDGET)
-            check(content, "Keine lesbaren Inhalte", 502)
+            # Plain text gets the same secret filter and bounded excerpt sizes as HTML.
+            blocks = []
+            lines = decoded[:TEXT_BUDGET].splitlines()
+            limited = len(decoded) > TEXT_BUDGET
+            for line in lines:
+                content = clean_text(line, TEXT_BUDGET)
+                if not content or SENSITIVE.search(content):
+                    continue
+                for start in range(0, len(content), 4000):
+                    if len(blocks) == 180:
+                        limited = True
+                        break
+                    blocks.append({"kind": "text", "text": content[start : start + 4000]})
+                if len(blocks) == 180:
+                    limited = True
+                    break
+            check(blocks, "Keine lesbaren Inhalte", 502)
             return {
                 "title": urlsplit(url).hostname,
-                "blocks": [{"kind": "text", "text": content}],
+                "blocks": blocks,
                 "links": [],
                 "forms": [],
                 "blocked": 0,
-                "limited": len(decoded) > TEXT_BUDGET,
+                "limited": limited,
             }
         soup = BeautifulSoup(decoded, "html.parser")
         check(len(soup.find_all(True, limit=12001)) <= 12000, "Seite ist zu komplex", 413)

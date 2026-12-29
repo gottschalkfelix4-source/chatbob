@@ -18,12 +18,20 @@ Widersprüche und der Modus „Nachfragen“ führen zu einem Vorschlag. `GET /a
 
 Bei aktiver automatischer Websuche bleibt die Erkennung für normale Fragen verfügbar. Sobald tatsächlich eine Websuche stattfindet, entfällt die Übernahme. Unter der eigenen Nachricht zeigt Chatbob den gespeicherten Eintrag mit „Verwalten“ und „Rückgängig“. Eine zwischenzeitlich geänderte Erinnerung bleibt bei einem veralteten Rückgängig-Versuch erhalten.
 
+## Vorschau mit eigener Beispielnachricht
+
+Unter „Was würde Chatbob verwenden?“ eine erste private Nachricht ohne Anhänge eingeben, etwa „Was kostet ein kleiner Server?“. Der Schalter „Lokalen Chat simulieren“ grenzt die Auswahl entsprechend ein. Die Vorschau zeigt geeignete eigene Erinnerungen, den Grund der Auswahl, die Anzahl passender früherer Beiträge und die mögliche Reaktion der Automatik. Für das Ergebnis gelten die aktuellen Profileinstellungen. Änderungen am Beispiel verwerfen das vorherige Ergebnis.
+
+`POST /api/memory/preview` führt dieselbe lokale Auswahl und Entscheidung wie der private Chat aus. Der Endpunkt legt weder Testnachricht noch Erinnerung an. Er ruft kein Modell auf. Statt Texte fremder Objekte zu laden, verknüpft die Oberfläche die gefundenen Kennungen mit der eigenen aktuellen Liste. Eine neue Nachricht in einem bestehenden Gespräch kann durch dessen Verlauf, Anhänge oder eine Suche einen anderen Kontext erhalten.
+
+Die Automatik erkennt nun auch mehrteilige Aussagen zur eigenen technischen Umgebung. Einmalige Angaben, IP-Adressen und Anmeldecodes sind Ausschlussfälle. Ein privates Profil mit abgewählter Personalisierung bleibt auch im Direktaufruf ohne persönliche Quellen. Manuelle Vorgaben zu Sprache und Einheiten werden bei aktivierter Personalisierung berücksichtigt.
+
 ## Lokale Prüfung
 
 Die Tests verwenden temporäre Datenbanken, synthetische Konten und einen lokalen Modell-Ersatz. Sie benötigen keine externen Dienste.
 
 ```sh
-python -m pytest -q tests/test_memory_auto.py tests/test_memory_intent.py tests/test_memory_privacy.py tests/test_personal.py
+python -m pytest -q tests/test_memory_auto.py tests/test_memory_intent.py tests/test_memory_privacy.py tests/test_memory_preview.py tests/test_personal.py
 node node_modules/vite/bin/vite.js build --outDir .local/memory-browser/dist
 node node_modules/@playwright/test/cli.js test -c tests/memory-browser/intent.config.ts
 node node_modules/@playwright/test/cli.js test -c tests/memory-browser/playwright.config.ts

@@ -62,6 +62,7 @@ class Session:
     expires: int = field(default_factory=lambda: now() + TTL)
     steps: int = 0
     size: int = 0
+    paused: bool = False
     pending: dict | None = None
     task: asyncio.Task | None = None
 
@@ -74,6 +75,7 @@ class Session:
             "bytes": self.size,
             "maxBytes": MAX_BYTES,
             "busy": self.task is not None,
+            "paused": self.paused,
         }
 
 
@@ -103,7 +105,9 @@ def context(c, p, scope):
         local = local or policy_local(c, obj)
         check(not obj["expires"], "Im temporären Chat ist der Browser deaktiviert")
     if scope.project:
-        local = local or policy_local(c, require(c, p, scope.project, "project"))
+        project = require(c, p, scope.project, "project")
+        check(not project["meta"].get("isolated"), "Nur Projektwissen · Browserabruf gesperrt")
+        local = local or policy_local(c, project)
     check(not scope.temporary, "Im temporären Chat ist der Browser deaktiviert")
     check(not local, "Nur lokal · Browserabruf gesperrt")
 
@@ -215,6 +219,7 @@ async def preview(sid: str, body: Plan, p: User):
     s.pending = None
     with db() as c:
         user, hosts = validate(c, s)
+        check(not s.paused, "Sitzung pausiert · zuerst Lesen fortsetzen", 409)
         url = allowed_url(body.url, hosts)
         check(s.steps < MAX_PAGES and s.size < MAX_BYTES, "Sitzungslimit erreicht", 429)
         _, warnings = reserve(c, user, {"toolSeconds": TIME, "cost": None})
@@ -260,6 +265,7 @@ async def retrieve(s, url, hosts, action, limit):
 async def visit(sid: str, body: Visit, p: User):
     s = owned(p, sid)
     check(s.task is None, "Ein Abruf läuft bereits", 409)
+    check(not s.paused, "Sitzung pausiert · zuerst Lesen fortsetzen", 409)
     plan, s.pending = s.pending, None
     check(
         plan
@@ -288,6 +294,7 @@ async def visit(sid: str, body: Visit, p: User):
         with db() as c:
             validate(c, s)
         s.size += size
+        s.paused = body.action == "handoff"
         state = "ok"
     except TimeoutError:
         raise HTTPException(504, "Zeitlimit beim Seitenabruf") from None
@@ -308,6 +315,19 @@ async def visit(sid: str, body: Visit, p: User):
             c.run("UPDATE usage SET counters=?,duration=? WHERE id=?", encode(charge), duration, job)
             c.audit(p.id, "browser.finish", job, state)
     return {**packet, "session": s.summary()}
+
+
+@router.post("/sessions/{sid}/resume")
+async def resume(sid: str, body: Payload, p: User):
+    """Re-enable planning only. No external actions, browser secrets or drafts are accepted."""
+    s = owned(p, sid)
+    with db(True) as c:
+        user, _ = validate(c, s)
+        check(s.task is None and s.paused, "Keine pausierte Sitzung", 409)
+        c.audit(user.id, "browser.resume", s.id)
+    s.pending = None
+    s.paused = False
+    return s.summary()
 
 
 @router.post("/sessions/{sid}/cancel")

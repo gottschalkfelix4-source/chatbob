@@ -431,19 +431,27 @@ def test_membership_preview_expires_on_new_post_or_note():
     cid = room(a, pid)
     path = "/api/items/" + pid
 
+    def approval():
+        return ok(
+            a.post(
+                path + "/share/review",
+                json={"target": uid, "audience": "user", "actions": ["view", "comment"]},
+            )
+        )["version"]
+
     def permit(stamp):
         return a.post(
             path + "/share",
             json={"impact": stamp, "target": uid, "audience": "user", "actions": ["view", "comment"]},
         )
 
-    before = ok(a.get(path + "/impact"))["version"]
+    before = approval()
     ok(human(a, cid, 0))
     assert permit(before).status_code == 428
-    renewed = ok(a.get(path + "/impact"))["version"]
+    renewed = approval()
     ok(a.put("/api/team/" + cid + "/note", json={"base": 0, "text": "Gemeinsam"}))
     assert permit(renewed).status_code == 428
-    ok(permit(ok(a.get(path + "/impact"))["version"]))
+    ok(permit(approval()))
     ok(human(b, cid, 1))
     assert b.put("/api/team/" + cid + "/note", json={"base": 1, "text": "Leserecht"}).status_code == 404
 

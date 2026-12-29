@@ -1,13 +1,32 @@
 """Static DockerMan checks. The installer itself runs only in tests.ops_unraid's isolated Linux fixture."""
 
 import hashlib
+import json
 import re
+import tomllib
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
 
-DEPLOY = Path(__file__).resolve().parents[1] / "deploy" / "unraid"
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT / "deploy" / "unraid"
+VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+
+
+def test_release_version_agrees_across_both_builds_and_boot():
+    from fastapi.testclient import TestClient
+
+    from server.main import app
+
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert project["project"]["version"] == VERSION
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    assert lock["version"] == lock["packages"][""]["version"] == VERSION
+    uv_lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert [row["version"] for row in uv_lock["package"] if row["name"] == "chatbob"] == [VERSION]
+    assert TestClient(app).get("/api/boot").json()["version"] == VERSION
 
 
 @pytest.mark.parametrize("name", ["chatbob", "chatbob-office"])
@@ -17,9 +36,9 @@ def test_xml_and_install_script_agree(name):
     root = ElementTree.fromstring(payload)
     assert root.tag == "Container" and root.get("version") == "2"
     assert root.findtext("Name") == name and root.findtext("Privileged") == "false"
-    assert root.findtext("Repository") == f"ghcr.io/gottschalkfelix4-source/{name}:0.6.1"
-    assert root.findtext("TemplateURL").endswith("/v0.6.1/deploy/unraid/" + name + ".xml")
-    assert root.findtext("Icon").endswith("/v0.6.1/public/bob.png")
+    assert root.findtext("Repository") == f"ghcr.io/gottschalkfelix4-source/{name}:{VERSION}"
+    assert root.findtext("TemplateURL").endswith(f"/v{VERSION}/deploy/unraid/{name}.xml")
+    assert root.findtext("Icon").endswith(f"/v{VERSION}/public/bob.png")
     assert f'verify_file "$stage/{name}.xml" {hashlib.sha256(payload).hexdigest()}' in script
     assert script.rstrip().endswith('install_chatbob "$@"')
     assert not re.search(r"\b(?:eval|sudo)\b|--privileged|--network=host", script)

@@ -226,3 +226,183 @@ def test_live_services():
         )
         assert "monday" in result["text"].lower()
         print("voice round trip", len(r.content), "bytes", result["text"])
+
+
+def test_live_chart_title():
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from server.sheets import new_book
+
+    from .test_documents import change, get
+
+    with start() as api:
+        _, model = live_client(api)
+        raw = new_book(True)
+        f = ok(api.post("/api/files", files={"file": ("Kosten.xlsx", raw)}))
+        anchor = "Planung!Diagramm 1"
+        result = send_live(
+            api,
+            question(
+                model,
+                "Ändere ausschließlich den Diagrammtitel in „Investitionen“.",
+                files=[{"id": f["id"], "rev": 1, "anchor": anchor}],
+                edit=True,
+            ),
+        )
+        identifier = result["meta"]["proposal"]
+        draft = ok(api.get("/api/edits/" + identifier))
+        assert get(api, f) == raw
+        assert draft["changes"] == [
+            {"target": anchor, "before": "Kosten je Posten", "value": "Investitionen"}
+        ]
+        accepted = ok(change(api, f, draft["changes"], proposal=identifier, decision=True))
+        assert accepted["rev"] == 2
+        after = get(api, f)
+        chart = load_workbook(BytesIO(after)).active._charts[0]
+        assert chart.title.tx.rich.p[0].r[0].t == "Investitionen"
+        assert chart.series[0].val.numRef.f == "'Planung'!$D$2:$D$4"
+        assert load_workbook(BytesIO(after), data_only=True)["Bericht"]["B1"].value == 3300
+        print("Real chart title accepted. Amount, references and v1 preserved.")
+
+
+@pytest.mark.parametrize("with_chart", [False, True])
+def test_live_generated_workbook_sequence(with_chart):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from .test_documents import change, get
+
+    with start() as api:
+        _, model = live_client(api)
+        result = send_live(
+            api,
+            question(
+                model,
+                "Erstelle eine Excel-Datei zum Materialbedarf mit genau einer Tabelle, zwei Spalten Artikel und Menge "
+                "und nur den beiden Zeilen Papier mit 12 und Ordner mit 6. Mengen nur als Zahlen. Keine Summenzeile."
+                + (" Ergänze ein Balkendiagramm aus dieser Tabelle." if with_chart else ""),
+            ),
+        )
+        f = result["meta"]["generated"]
+        assert f["name"].lower().endswith(".xlsx")
+        first = get(api, f)
+        initial = load_workbook(BytesIO(first))
+        print(
+            "Generated sheet layout",
+            [
+                (s.title, s.auto_filter.ref, s.max_row, s.max_column, [str(c.value)[:32] for c in s[1]])
+                for s in initial
+            ],
+        )
+
+        def rows(raw):
+            return list(load_workbook(BytesIO(raw)).active.values)
+
+        assert any(row[:2] == ("Papier", 12) for row in rows(first))
+        if with_chart:
+            assert len(initial.active._charts) == 1
+        for base, instruction in enumerate(
+            (
+                "Ändere nur die Menge für Papier von 12 auf 18.",
+                "Füge zwei weitere Zeilen hinzu. Trage Hefte mit Menge 9 und Stifte mit Menge 7 ein.",
+            ),
+            1,
+        ):
+            previous = get(api, f)
+            result = send_live(
+                api,
+                question(
+                    model,
+                    instruction,
+                    chat=result["chat"],
+                    parent=result["id"],
+                    edit=True,
+                    files=[{"id": f["id"], "rev": base}],
+                ),
+            )
+            identifier = result["meta"]["proposal"]
+            draft = ok(api.get("/api/edits/" + identifier))
+            assert draft["object"] == f["id"] and draft["base"] == base
+            assert get(api, f) == previous
+            accepted = ok(change(api, f, draft["changes"], base=base, proposal=identifier, decision=True))
+            assert accepted["file"]["id"] == f["id"] and accepted["rev"] == base + 1
+            r = rows(get(api, f))
+            assert ("Papier", 18) in r and ("Ordner", 6) in r
+            if base == 2:
+                assert ("Hefte", 9) in r and ("Stifte", 7) in r
+                if with_chart:
+                    grown = load_workbook(BytesIO(get(api, f))).active
+                    chart = grown._charts[0]
+                    assert chart.series[0].val.numRef.f.endswith("$B$2:$B$5")
+                    assert chart.series[0].cat.numRef.f.endswith("$A$2:$A$5")
+                    assert chart.anchor._from.row == initial.active._charts[0].anchor._from.row + 2
+                    assert grown.auto_filter.ref == "A1:B5"
+            print(
+                "Generated workbook. Accepted version",
+                base + 1,
+                "after",
+                len(draft["changes"]),
+                "direct edits.",
+            )
+        assert get(api, f, 1) == first
+        assert [x["rev"] for x in ok(api.get("/api/files/" + f["id"] + "/versions"))] == [3, 2, 1]
+
+
+def test_live_powerpoint_cell():
+    from io import BytesIO
+
+    from pptx import Presentation
+
+    from .test_documents import change, get
+    from .test_slide_objects import deck
+
+    with start() as api:
+        _, model = live_client(api)
+        raw = deck()
+        f = ok(api.post("/api/files", files={"file": ("Einkauf.pptx", raw)}))
+        anchor = "S258.3.r2c2"
+        result = send_live(
+            api,
+            question(
+                model,
+                "Ändere ausschließlich die markierte Tabellenzelle von „12 Pakete“ auf „14 Pakete“.",
+                files=[{"id": f["id"], "rev": 1, "anchor": anchor}],
+                edit=True,
+            ),
+        )
+        identifier = result["meta"]["proposal"]
+        draft = ok(api.get("/api/edits/" + identifier))
+        assert get(api, f) == raw
+        assert draft["changes"] == [{"target": anchor, "before": "12 Pakete", "value": "14 Pakete"}]
+        accepted = ok(change(api, f, draft["changes"], proposal=identifier, decision=True))
+        assert accepted["rev"] == 2
+        slide = Presentation(BytesIO(get(api, f))).slides[2]
+        table = slide.shapes[1].table
+        assert table.cell(1, 1).text == "14 Pakete" and table.cell(1, 0).text == "Papier"
+        assert table.cell(1, 1).text_frame.paragraphs[0].runs[0].font.bold
+        assert slide.notes_slide.notes_text_frame.text == "Vertrauliche Notiz 3"
+        print("Real slide table cell accepted. Neighbours, styling, notes and v1 preserved.")
+
+
+def test_live_whole_table_result():
+    import re
+
+    from .test_table_math import wide
+
+    with start() as api:
+        _, model = live_client(api)
+        f = ok(api.post("/api/files", files={"file": ("Umsatz.xlsx", wide())}))
+        result = send_live(
+            api,
+            question(
+                model, "Wie hoch ist die Summe aller Werte in Spalte B?", files=[{"id": f["id"], "rev": 1}]
+            ),
+        )
+        source = next(f for f in result["meta"]["context"] if f.get("kind") == "file")
+        assert source["calculation"]["value"] == "23860.2" and source["calculation"]["count"] == 1200
+        assert source["count"] == 2 and source["calculation"]["range"] == "Projekt A!B2:B1201"
+        assert re.search(r"23[.,\s]?860[,.]2(?:0)?\b", result["text"])
+        print("Real model reported verified total across 1,200 rows with two boundary samples.")

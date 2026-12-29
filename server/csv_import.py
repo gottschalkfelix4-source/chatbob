@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 
 from .auth import User
+from .csv_summary import CsvSelection, run
 from .db import check, db
 from .fileguard import filename, inspect
 from .policy import current
@@ -29,3 +30,8 @@ def preview(p: User, file: UploadFile, options: Annotated[str, Form(max_length=1
     with db() as c:
         current(c, p.session).need("upload")
     return data
+
+
+@router.post("/files/{oid}/csv/summary")
+def summary(oid: str, body: CsvSelection, p: User):
+    return run(p, oid, body)

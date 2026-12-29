@@ -38,6 +38,7 @@ import {
   Field,
 } from "./ui";
 import "./memoryIntent.css";
+import { MemoryPreview } from "./MemoryPreview";
 import { Helper } from "./Helper";
 import { zone, wallTime } from "./Tasks";
 export { parseTask, TaskModal, Tasks } from "./Tasks";
@@ -522,6 +523,18 @@ export function Memory({
             </small>
           )}
         </div>
+      )}
+      {h.can("chat") && data && !focused && (
+        <MemoryPreview
+          key={JSON.stringify([
+            h.user.id,
+            mode,
+            prefs.useMemory,
+            prefs.historySearch,
+            data.map((m) => [m.id, m.updated, m.paused, m.local]),
+          ])}
+          entries={data}
+        />
       )}
       <div className="formbar">
         <Find value={term} onChange={search} />

@@ -6,7 +6,7 @@ import {
   ChevronRight,
   GitCompareArrows,
 } from "lucide-react";
-import { call, date, t, type Ref, type Obj } from "./api";
+import { call, date, region, t, type Ref, type Obj } from "./api";
 import "./versionCompare.css";
 
 type Props = { file: Ref; versions: Obj[] };
@@ -47,8 +47,7 @@ function union(a: Map<string, Obj>, b: Map<string, Obj>) {
   return new Set([...a.keys(), ...b.keys()]);
 }
 function number(n: number, format: string) {
-  const locale = t("de-DE", "en-US");
-  const display = n.toLocaleString(locale, {
+  const display = n.toLocaleString(region, {
     ...(format.includes("€") && Math.abs(n) >= 0.01
       ? { maximumFractionDigits: 12 }
       : { maximumSignificantDigits: 17 }),

@@ -1,6 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { Msg } from "./api";
+import {
+  rememberLine,
+  restoreLine,
+  type ReadingPosition,
+} from "./readingPosition";
 
 /** Only this window's newly sent turns animate on mount. History is always immediate. */
 const turns = new Map<string, number>();
@@ -25,14 +30,30 @@ const splitter =
     : undefined;
 export function nextBoundary(text: string, start: number, size: number) {
   if (size <= 0 || start >= text.length) return start;
-  const proposed = Math.min(text.length, start + size);
+  let proposed = Math.min(text.length, start + size);
+  // When a whole short marker has arrived together, reveal it in a single
+  // frame. Never invent delimiters on an unfinished or interrupted stream.
+  // Work is constant even for very large replies and single-line code.
+  if (proposed < text.length) {
+    const from = Math.max(0, proposed - 80);
+    const nearby = text.slice(from, proposed + 80);
+    for (const hit of nearby.matchAll(
+      /(?:^|\n) {0,3}(?:[#]{1,6}[ \t]+[^\r\n]|(?:~{3,16}|\x60{3,16})[a-zA-Z0-9_+#-]{0,34})|\*\*[^*\r\n]{1,36}\*\*|\x60[^\x60\r\n]{1,36}\x60/g,
+    )) {
+      const at = from + hit.index;
+      if (at < proposed && proposed < at + hit[0].length) {
+        proposed = at + hit[0].length;
+        break;
+      }
+    }
+  }
   if (proposed === text.length) return proposed;
   const window = text.slice(start, Math.min(text.length, proposed + 96));
   if (!splitter) {
     const first = text.charCodeAt(proposed - 1);
     return proposed + Number(first >= 0xd800 && first <= 0xdbff);
   }
-  const cluster = splitter.segment(window).containing(size - 1);
+  const cluster = splitter.segment(window).containing(proposed - start - 1);
   return cluster ? start + cluster.index + cluster.segment.length : proposed;
 }
 
@@ -51,6 +72,11 @@ export function useStreamText(m: Msg, busy: boolean) {
     remainder = useRef(0),
     drain = useRef(0);
   const changed = !m.text.startsWith(incoming.current.slice(0, shown));
+  // Consume the local mark on the first committed mount, not in render.
+  // Going back to a branch must never replay a finished answer as live.
+  useLayoutEffect(() => {
+    turns.delete(m.id);
+  }, [m.id]);
   useLayoutEffect(() => {
     incoming.current = m.text;
     done.current = !busy;
@@ -104,6 +130,7 @@ export function useStreamText(m: Msg, busy: boolean) {
     };
     if (!frame.current) frame.current = requestAnimationFrame(step);
   }, [m.text, busy, animate, changed]);
+  const watching = animate && (busy || shown < m.text.length);
   useLayoutEffect(() => {
     const skip = () => {
       if (
@@ -117,7 +144,7 @@ export function useStreamText(m: Msg, busy: boolean) {
       }
     };
     const mq = matchMedia("(prefers-reduced-motion: reduce)");
-    if (animate && busy) {
+    if (watching) {
       document.addEventListener("visibilitychange", skip);
       mq.addEventListener("change", skip);
     }
@@ -125,7 +152,7 @@ export function useStreamText(m: Msg, busy: boolean) {
       mq.removeEventListener("change", skip);
       document.removeEventListener("visibilitychange", skip);
     };
-  }, [animate, busy]);
+  }, [watching]);
   useLayoutEffect(
     () => () => {
       cancelAnimationFrame(frame.current);
@@ -149,8 +176,11 @@ export function useFollow(
   const frame = useRef(0);
   const previous = useRef(0);
   const instant = useRef(false);
+  const bookmark = useRef<ReadingPosition | undefined>(undefined);
+  const measured = useRef(0);
   function follow(value: boolean) {
     following.current = value;
+    if (value) bookmark.current = undefined;
     if (!value) {
       cancelAnimationFrame(frame.current);
       frame.current = 0;
@@ -181,7 +211,15 @@ export function useFollow(
     advance();
     const el = ref.current;
     if (!el || !ready || !el.firstElementChild) return;
+    measured.current = el.clientWidth;
     const observer = new ResizeObserver(() => {
+      if (el.clientWidth !== measured.current) {
+        measured.current = el.clientWidth;
+        if (!following.current && el.clientWidth) {
+          restoreLine(el, bookmark.current);
+          previous.current = el.scrollTop;
+        }
+      }
       if (following.current && !frame.current)
         frame.current = requestAnimationFrame(advance);
     });
@@ -189,16 +227,18 @@ export function useFollow(
     observer.observe(el);
     return () => {
       observer.disconnect();
+      bookmark.current = undefined;
       cancelAnimationFrame(frame.current);
       frame.current = 0;
     };
   }, [chat, leaf, ready]);
   const scroll = () => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !el.clientHeight || el.clientWidth !== measured.current) return;
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (el.scrollTop < previous.current - 1 && gap > 3) follow(false);
     else if (gap < 3) follow(true);
+    if (!following.current) bookmark.current = rememberLine(el);
     previous.current = el.scrollTop;
   };
   return { bottom, near: follow, scroll, latest };

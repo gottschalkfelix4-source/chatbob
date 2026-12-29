@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, Component, type ReactNode } from "react";
+import { DocumentTabs } from "./PanelControls";
 import {
   X,
   ChevronDown,
@@ -31,7 +32,9 @@ import {
   FileCog,
 } from "lucide-react";
 import { useHub } from "./state";
+import { actionsFor } from "./selectionActions";
 import ChangeReview from "./ChangeReview";
+import MergeDraft, { type MergePlan } from "./MergeDraft";
 import VersionCompare from "./VersionCompare";
 import {
   type Obj,
@@ -65,9 +68,13 @@ import {
   CheckBox,
 } from "./ui";
 import { Grid } from "./Grid";
+import { textRange } from "./officeSelection";
+import { pendingSave } from "./officeImportSlot";
+import { useDocumentView } from "./useDocumentView";
 import Timeline from "./Timeline";
 import { Word, Slides, PDF, TextEditor } from "./Editors";
 import OfficeStatus from "./OfficeStatus";
+import OfficeImport from "./OfficeImport";
 import "./documents.css";
 import CanvasWorkspace from "./CanvasWorkspace";
 class Isolate extends Component<{ children: ReactNode }, { error: boolean }> {
@@ -150,11 +157,23 @@ function Editor({
 }) {
   const h = useHub(),
     base = "files/" + file.id,
-    q = useData<Obj>(base + "/view?rev=" + file.rev);
+    q = useDocumentView(file, h.user.id, h.doc?.id === file.id && h.docView);
   const data = q.data,
     obj = data?.file as Item | undefined,
     orig = data?.view,
     ext = obj?.meta.ext;
+  const openedFile = obj && !obj.expires && !h.temp ? obj.id : undefined;
+  useEffect(() => {
+    if (!openedFile) return;
+    // Measure real opens only. A preview image or a temporary conversation
+    // must not add the document to the account's recently opened list.
+    const timer = window.setTimeout(() => {
+      void post("items/library/opened", { id: openedFile, actor: h.user.id })
+        .then(() => invalidate("items/library/"))
+        .catch(() => undefined);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [openedFile, h.user.id]);
   const [ops, edit] = useState<Obj[]>([]),
     [future, redo] = useState<Obj[]>([]),
     [preview, setPreview] = useState<Obj>(),
@@ -192,21 +211,55 @@ function Editor({
   const proposalAnchor = useRef(file.anchor);
   const [nextSelections, setNextSelections] = useState<Obj[][]>([]);
   const draftKey = "drafts/edit:" + file.id;
+  const readDraft = draftKey + "?actor=" + encodeURIComponent(h.user.id);
   const etag = useRef<string | null>(null),
     writeQueue = useRef(Promise.resolve());
   const [draftError, saveIssue] = useState(""),
     [asCopy, copying] = useState(false);
+  const [older, setOlder] = useState<{ base: number; proposal?: string }>(),
+    [mergePlan, setMergePlan] = useState<MergePlan>();
   const unsaved = useRef(false);
+  const pendingInput = useRef(false);
+  const [typing, setTyping] = useState(false);
+  const [retryWrite, setRetryWrite] = useState(false);
+  const [retryPreview, setRetryPreview] = useState(false);
+  const [attempt, retry] = useState(0);
+  function activity(active: boolean) {
+    pendingInput.current = active;
+    setTyping(active);
+  }
+  useEffect(() => {
+    const reconnect = () => {
+      if (
+        (retryWrite || retryPreview) &&
+        !pendingInput.current &&
+        !changing.current
+      )
+        retry((n) => n + 1);
+    };
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [retryWrite, retryPreview]);
   function autosave(draft: Obj, serial: number) {
     unsaved.current = true;
+    setRetryWrite(false);
     saveStatus(t("Speichert …", "Saving…"));
     writeQueue.current = writeQueue.current
       .then(async () => {
-        if (changing.current) return;
+        if (changing.current || serial !== last.current) return;
         const r = await put(draftKey, {
           ...draft,
           _ifMatch: etag.current,
           _owner: h.user.id,
+        }).catch(async (err) => {
+          // A lost response can leave the exact same draft on the server.
+          // Only adopt its token on an identical payload. Never overwrite a conflict.
+          if (err.status !== 409 || !draft.base) throw err;
+          const current = await call(readDraft);
+          const { _etag, ...saved } = current;
+          if (!_etag || JSON.stringify(saved) !== JSON.stringify(draft))
+            throw err;
+          return current;
         });
         etag.current = r._etag ?? null;
         if (serial === last.current) {
@@ -217,6 +270,7 @@ function Editor({
       })
       .catch((e: any) => {
         if (serial === last.current) {
+          setRetryWrite(!e.status || e.status >= 500);
           saveStatus(
             e.status === 409
               ? t("Konflikt", "Conflict")
@@ -224,21 +278,28 @@ function Editor({
                 ? t("Nicht gesichert", "Unsaved")
                 : "Offline",
           );
-          saveIssue(e.message);
+          saveIssue(
+            !navigator.onLine || !e.status
+              ? t(
+                  "Die Verbindung wurde unterbrochen. Der Entwurf bleibt in diesem Fenster geöffnet.",
+                  "The connection was lost. Keep this window open to retain your draft.",
+                )
+              : e.message,
+          );
         }
       });
     return writeQueue.current;
   }
   useEffect(() => {
     const leave = (e: BeforeUnloadEvent) => {
-      if (unsaved.current || correcting) {
+      if (pendingInput.current || unsaved.current || correcting) {
         e.preventDefault();
         e.returnValue = true;
       }
     };
     const close = (e: Event) => {
       if (
-        (unsaved.current || correcting) &&
+        (pendingInput.current || unsaved.current || correcting) &&
         (!(e as CustomEvent).detail || (e as CustomEvent).detail === file.id)
       )
         e.preventDefault();
@@ -263,10 +324,14 @@ function Editor({
         !obj ||
         !orig ||
         !!q.error ||
+        q.checking ||
         !!error ||
         !!draftError ||
+        !!older ||
+        !!mergePlan ||
         busy ||
         changing.current ||
+        pendingInput.current ||
         unsaved.current ||
         confirm ||
         !!ops.length ||
@@ -276,6 +341,7 @@ function Editor({
         !!file.source ||
         obj.rev !== file.rev ||
         (active &&
+          !["sheet", "document", "slides", "text"].includes(orig.type) &&
           editor.current?.contains(active) &&
           active.matches(
             "textarea:not([readonly]), input:not([readonly]), [contenteditable=true]",
@@ -324,10 +390,28 @@ function Editor({
     // Reopening an AI review must resume this user's saved selection, including
     // an empty one. Never take the write token of a different document draft.
     async function openDraft(temporary: boolean) {
-      const saved = temporary ? {} : await call(draftKey);
+      const saved = temporary ? {} : await call(readDraft);
       if (!alive) return;
+      if (saved.base && saved.base < file.rev && file.rev === obj?.rev) {
+        etag.current = saved._etag ?? null;
+        setOlder({ base: saved.base, proposal: saved.proposal });
+        saveStatus(t("Konflikt", "Conflict"));
+        return;
+      }
       const id = file.proposal || (saved.base === file.rev && saved.proposal);
       if (id) {
+        if (saved.proposal === id && saved.base === file.rev)
+          etag.current = saved._etag ?? null;
+        if (obj && obj.rev !== file.rev) {
+          propose(id);
+          setError(
+            t(
+              "Dieser Vorschlag bezieht sich auf eine ältere Version.",
+              "This proposal refers to an older version.",
+            ),
+          );
+          return;
+        }
         const original = await call("edits/" + id);
         if (!alive) return;
         if (original.object !== file.id || original.base !== file.rev)
@@ -353,16 +437,9 @@ function Editor({
             : "changes",
         );
       } else {
-        etag.current = saved._etag ?? null;
+        etag.current = saved.base === file.rev ? (saved._etag ?? null) : null;
         if (saved.base === file.rev && saved.changes?.length)
           edit(saved.changes);
-        else if (saved.changes?.length && obj?.rev === file.rev)
-          setError(
-            t(
-              "Älterer Entwurf vorhanden. Die Basis wurde inzwischen geändert.",
-              "Older draft detected. Its base version changed.",
-            ),
-          );
       }
     }
     void openDraft(!!obj.expires)
@@ -380,6 +457,7 @@ function Editor({
     if (loading || !obj) return;
     const serial = ++last.current;
     const abort = new AbortController();
+    setRetryPreview(false);
     if (dirty.current) {
       if (obj.expires) unsaved.current = !!ops.length || !!proposal;
       else if (obj.rev === file.rev)
@@ -416,7 +494,12 @@ function Editor({
         }
       } catch (e) {
         if (!abort.signal.aborted && serial === last.current) {
-          setError((e as Error).message);
+          setRetryPreview(!(e as Obj).status || (e as Obj).status >= 500);
+          setError(
+            (e as Obj).status
+              ? (e as Error).message
+              : t("Vorschau nicht erreichbar", "Preview is offline"),
+          );
           if ((e as Obj).status === 409) void q.refetch();
         }
       } finally {
@@ -427,7 +510,7 @@ function Editor({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [ops, loading]);
+  }, [ops, loading, attempt]);
   const v = preview?.view || orig;
   const changes = preview?.changes || [];
   function chooseSelection(
@@ -457,6 +540,8 @@ function Editor({
   const editable = !!(
     obj &&
     !file.source &&
+    !older &&
+    !mergePlan &&
     obj.rev === file.rev &&
     h.can("office") &&
     obj.actions.includes("edit") &&
@@ -474,6 +559,7 @@ function Editor({
         !orig ||
         loading ||
         q.error ||
+        q.checking ||
         !obj.actions.includes("use") ||
         tab !== "edit"
       )
@@ -481,17 +567,92 @@ function Editor({
       detail.selection = { anchor, editable };
     }
     window.addEventListener("bob:office-selection", selection);
-    return () => window.removeEventListener("bob:office-selection", selection);
-  }, [file, obj, orig, loading, q.error, tab, anchor, editable]);
-  function apply(op: Obj) {
-    if (!editable || proposal) return;
+    window.dispatchEvent(new Event("bob:office-cursor"));
+    return () => {
+      window.removeEventListener("bob:office-selection", selection);
+      window.dispatchEvent(new Event("bob:office-cursor"));
+    };
+  }, [file, obj, orig, loading, q.error, q.checking, tab, anchor, editable]);
+  function apply(op: Obj, previous?: Obj, cancel = false) {
+    if (!editable || proposal || changing.current) return;
     dirty.current = true;
+    unsaved.current = true;
+    const marked = textRange(anchor);
+    if (marked) select(marked.key);
     redo([]);
     setError("");
-    edit((old) => [...old, op]);
+    edit((old) => {
+      if (previous && old.at(-1) === previous) {
+        const rest = old.slice(0, -1);
+        return cancel ? rest : [...rest, op];
+      }
+      return cancel ? old : [...old, op];
+    });
   }
   function selectVersion(rev: number) {
     h.show({ ...file, rev, source: false, proposal: undefined, anchor });
+  }
+  async function compareDraft() {
+    await writeQueue.current;
+    const result = await post<MergePlan>(base + "/merge", {
+      base: file.rev,
+      changes: ops,
+      _ifMatch: etag.current,
+    });
+    setMergePlan(result);
+  }
+  function merged(rev: number, tag: string | null, changes: Obj[]) {
+    etag.current = tag;
+    dirty.current = false;
+    unsaved.current = false;
+    setMergePlan(undefined);
+    setPreview(undefined);
+    edit(changes);
+    redo([]);
+    saveIssue("");
+    setError("");
+    saveStatus(tag ? t("Entwurf gesichert", "Draft saved") : "");
+    if (rev !== file.rev) selectVersion(rev);
+    else show(changes.length ? "changes" : "edit");
+    void invalidate(base, "items");
+  }
+  async function resolveOld(replan: boolean) {
+    if (
+      !obj ||
+      !window.confirm(
+        replan
+          ? t(
+              "Veralteten Vorschlag verwerfen und die aktuelle Datei für einen neuen Auftrag anhängen? Es wird noch nichts gesendet.",
+              "Discard the outdated proposal and attach the current file for a new instruction? Nothing is sent now.",
+            )
+          : t(
+              "Den älteren Entwurf endgültig verwerfen?",
+              "Permanently discard the older draft?",
+            ),
+      )
+    )
+      return;
+    const id = older?.proposal || proposal;
+    await writeQueue.current;
+    if (id)
+      await del(
+        "edits/" + id + "?ifMatch=" + encodeURIComponent(etag.current ?? ""),
+      ).catch((e) => {
+        if (e.status !== 404) throw e;
+      });
+    if (older && !id && etag.current)
+      await put(draftKey, { _owner: h.user.id, _ifMatch: etag.current });
+    unsaved.current = false;
+    dirty.current = false;
+    etag.current = null;
+    setOlder(undefined);
+    setError("");
+    saveIssue("");
+    saveStatus("");
+    const latest = { id: obj.id, name: obj.name, rev: obj.rev, ext };
+    h.show(latest);
+    if (replan) h.attach(latest, true);
+    await invalidate(base, "items", "chats");
   }
   async function discard() {
     await writeQueue.current;
@@ -544,6 +705,8 @@ function Editor({
     }
     changing.current = true;
     saveStatus(t("Speichert …", "Saving…"));
+    const advance =
+      asCopy || proposal ? undefined : pendingSave(h.user.id, file);
     try {
       const result = await post(base + "/commit", {
         base: file.rev,
@@ -562,6 +725,7 @@ function Editor({
       setPreview(undefined);
       review(false);
       propose(undefined);
+      advance?.(result.file);
       if (asCopy) h.hide(file.id);
       h.show({
         id: result.file.id,
@@ -598,11 +762,16 @@ function Editor({
       </div>
     );
   if (!obj || !v || loading) return loadingPreview;
+  const range = ["document", "slides", "text"].includes(v.type)
+    ? textRange(anchor)
+    : undefined;
   const props = {
     v,
-    anchor,
+    anchor: range?.key ?? anchor,
+    range,
     select,
     apply,
+    activity,
     editable: editable && !proposal,
     zoom,
     ext,
@@ -613,13 +782,27 @@ function Editor({
     office = ["docx", "xlsx", "pptx"].includes(ext),
     download = base + "/download?rev=" + file.rev;
   const canDownload = obj.actions.includes("download") && h.can("export");
+  const canEditTarget =
+    type === "slides"
+      ? props.anchor.endsWith(".notes") ||
+        /\.(?:r\d+c\d+|v\d+)$/.test(props.anchor) ||
+        v.slides.some((s: Obj) =>
+          s.shapes.some((o: Obj) => o.id === props.anchor && o.editable),
+        )
+      : type === "sheet"
+        ? !v.sheets.some((s: Obj) =>
+            s.charts?.some(
+              (chart: Obj) => chart.anchor === anchor && !chart.editable,
+            ),
+          )
+        : true;
   const canOcr =
     !file.source &&
     obj.rev === file.rev &&
     obj.actions.includes("edit") &&
     !ops.length &&
     h.can("knowledge");
-  const media = type === "audio" || type === "video" || type === "mesh";
+  const media = ["audio", "video", "mesh", "conversion"].includes(type);
   const options: Record<string, string> = {
     edit:
       editable && !media ? t("Bearbeiten", "Edit") : t("Vorschau", "Preview"),
@@ -645,7 +828,12 @@ function Editor({
   const analyze = h.can("office") && ["xlsx", "csv", "tsv"].includes(ext);
   const zoomLabel = Math.round(zoom * 100) + " %";
   return (
-    <section ref={editor} className={"editor" + (compact ? " docCompact" : "")}>
+    <section
+      ref={editor}
+      aria-busy={q.checking}
+      style={q.checking ? { visibility: "hidden" } : undefined}
+      className={"editor" + (compact ? " docCompact" : "")}
+    >
       <header className="docHead">
         <div className="docIdentity" title={obj.name}>
           <KindIcon ext={ext} />
@@ -668,13 +856,23 @@ function Editor({
                 inline
                 text={t("PDF wird erstellt …", "Preparing PDF…")}
               />
+            ) : typing ? (
+              t("Eingabe …", "Typing…")
             ) : busy ? (
               <OfficeStatus
                 inline
                 text={t("Änderungen werden geprüft …", "Checking edits…")}
               />
-            ) : proposal || ops.length ? (
-              saving || t("Entwurf", "Draft")
+            ) : proposal ||
+              ops.length ||
+              older ||
+              draftError ||
+              unsaved.current ? (
+              obj.expires ? (
+                t("Nur in diesem Fenster", "In this window only")
+              ) : (
+                saving || t("Entwurf", "Draft")
+              )
             ) : obj.rev === file.rev ? (
               t("Gesichert", "Saved")
             ) : (
@@ -764,11 +962,12 @@ function Editor({
                       obj.name.replace(/\.\w+$/, ".xlsx"),
                     ),
                 },
-                {
-                  label: t("Extrahierter Text", "Extracted text"),
-                  click: () =>
-                    save(download + "&format=txt", obj.name + ".txt"),
-                },
+                type !== "conversion" &&
+                  (ext !== "pdf" || obj.actions.includes("use")) && {
+                    label: t("Extrahierter Text", "Extracted text"),
+                    click: () =>
+                      save(download + "&format=txt", obj.name + ".txt"),
+                  },
               ]}
             />
           )}
@@ -967,6 +1166,7 @@ function Editor({
                 <button
                   className="primary"
                   disabled={
+                    typing ||
                     busy ||
                     !!correcting ||
                     !ops.length ||
@@ -989,8 +1189,62 @@ function Editor({
           </div>
         )}
       {!media && openFind && <Find value={search} onChange={term} autoFocus />}
-      {error && <Issue error={error} />}
-      {draftError && <Issue error={draftError} />}
+      {error && !(draftError && retryPreview) && (
+        <Issue
+          error={error}
+          retry={retryPreview ? () => retry((n) => n + 1) : undefined}
+        />
+      )}
+      {draftError && (
+        <Issue
+          error={draftError}
+          retry={retryWrite ? () => retry((n) => n + 1) : undefined}
+        />
+      )}
+      {older && (
+        <div className="notice" role="status">
+          {t(
+            "Ein älterer Entwurf ist noch offen.",
+            "An older draft is still open.",
+          )}{" "}
+          · v{older.base}
+          {!older.proposal && (
+            <button className="link" onClick={() => selectVersion(older.base)}>
+              {t("Älteren Entwurf öffnen", "Open older draft")}
+            </button>
+          )}
+          <Action onRun={() => resolveOld(false)}>
+            {t("Älteren Entwurf verwerfen", "Discard older draft")}
+          </Action>
+        </div>
+      )}
+      {!file.source &&
+        obj.actions.includes("edit") &&
+        h.can("office") &&
+        (older?.proposal || (proposal && obj.rev !== file.rev)) && (
+          <Action disabled={!!correcting} onRun={() => resolveOld(true)}>
+            {t(
+              "Mit aktueller Datei neu planen",
+              "Plan again with the latest file",
+            )}
+          </Action>
+        )}
+      {!file.source &&
+        !proposal &&
+        !obj.expires &&
+        obj.actions.includes("edit") &&
+        h.can("office") &&
+        (error || draftError || obj.rev !== file.rev) &&
+        ops.length > 0 &&
+        ["docx", "pptx", "xlsx", "csv", "tsv"].includes(ext) &&
+        ops.every((op) => !op.op || op.op === "set") && (
+          <Action disabled={!!correcting || busy} onRun={compareDraft}>
+            {t(
+              "Änderungen vergleichen und zusammenführen",
+              "Compare and merge changes",
+            )}
+          </Action>
+        )}
       {(error || draftError || obj.rev !== file.rev) &&
         ops.length > 0 &&
         canDownload &&
@@ -1151,15 +1405,57 @@ function Editor({
             setZoom={setZoom}
           />
         ) : type === "sheet" ? (
-          <Grid {...props} />
+          <Grid
+            {...props}
+            csvFile={
+              ["csv", "tsv"].includes(ext) &&
+              obj.actions.includes("use") &&
+              h.can("office")
+                ? {
+                    id: file.id,
+                    rev: file.rev,
+                    download: canDownload,
+                    dirty:
+                      !!ops.length ||
+                      typing ||
+                      !!proposal ||
+                      busy ||
+                      !!q.checking,
+                  }
+                : undefined
+            }
+          />
         ) : type === "document" ? (
           <Word {...props} />
         ) : type === "slides" ? (
           <Slides {...props} />
         ) : type === "pdf" ? (
-          <PDF {...props} file={file} ocrAllowed={canOcr} />
+          <PDF
+            {...props}
+            file={file}
+            ocrAllowed={canOcr}
+            canDownload={canDownload}
+            canUse={obj.actions.includes("use")}
+            ops={ops}
+          />
         ) : type === "text" ? (
-          <TextEditor {...props} />
+          <TextEditor
+            {...props}
+            codeSource={
+              canDownload &&
+              !obj.expires &&
+              obj.rev === file.rev &&
+              obj.actions.includes("use") &&
+              (obj.project ?? null) === (h.project?.id ?? null)
+                ? {
+                    id: obj.id,
+                    name: obj.name,
+                    rev: file.rev,
+                    local: !!obj.local,
+                  }
+                : undefined
+            }
+          />
         ) : (
           <div className="mediaView scroll pad stack">
             {type === "image" ? (
@@ -1215,15 +1511,35 @@ function Editor({
                 select={select}
               />
             ) : (
-              <Action
-                onRun={async () => {
-                  const r = await post(base + "/convert");
-                  h.show(r);
+              <OfficeImport
+                file={file}
+                obj={obj}
+                target={v.target}
+                permitted={
+                  !file.source &&
+                  canDownload &&
+                  obj.actions.includes("use") &&
+                  h.can("office") &&
+                  h.can("upload")
+                }
+                onImport={async (replace) => {
+                  const r = await post(base + "/convert", {
+                    rev: file.rev,
+                    project: obj.project ?? null,
+                  });
+                  if (editor.current?.isConnected) {
+                    if (replace && !replace(r))
+                      good(
+                        t(
+                          "Kopie gespeichert. Der Entwurf hat sich geändert. Der Anhang bleibt unverändert.",
+                          "Copy saved. The draft changed. Its attachment was left unchanged.",
+                        ),
+                      );
+                    else h.show(r);
+                  }
                   await invalidate("items");
                 }}
-              >
-                {t("Als Kopie importieren", "Import a copy")} · {v.target}
-              </Action>
+              />
             )}
           </div>
         )}
@@ -1257,11 +1573,15 @@ function Editor({
           </>
         )}
         <span className="ellipsis">
-          {ops.length ? t("Entwurf", "Draft") : anchor}
+          {type === "conversion"
+            ? t("Original", "Original")
+            : ops.length
+              ? t("Entwurf", "Draft")
+              : anchor}
         </span>
         <button
           aria-label={t("Im Chat fragen", "Ask in chat")}
-          disabled={!!ops.length}
+          disabled={!!ops.length || type === "conversion"}
           title={t(
             "Auswahl der bestätigten Version verwenden",
             "Use selected saved version",
@@ -1304,6 +1624,7 @@ function Editor({
           </Action>
         ) : (
           editable &&
+          canEditTarget &&
           ["sheet", "document", "slides", "text"].includes(type) && (
             <button
               className="primary"
@@ -1316,7 +1637,43 @@ function Editor({
             </button>
           )
         )}
+        {editable &&
+          !proposal &&
+          !ops.length &&
+          !typing &&
+          canEditTarget &&
+          ["sheet", "document", "slides", "text"].includes(type) &&
+          !!anchor && (
+            <Drop
+              align="end"
+              trigger={
+                <Icon label={t("Aktionen zur Auswahl", "Selection actions")}>
+                  <ChevronDown />
+                </Icon>
+              }
+              items={actionsFor(v, anchor).map((action) => ({
+                label: action.label,
+                click: () =>
+                  h.attach(
+                    { id: file.id, name: file.name, rev: file.rev, anchor },
+                    action.edit,
+                    action.text,
+                  ),
+                focusAfter: () =>
+                  document.querySelector<HTMLTextAreaElement>(".chat textarea"),
+              }))}
+            />
+          )}
       </footer>
+      {mergePlan && (
+        <MergeDraft
+          file={file}
+          owner={h.user.id}
+          plan={mergePlan}
+          close={() => setMergePlan(undefined)}
+          merged={merged}
+        />
+      )}
       {confirm && (
         <Modal
           title={t("Änderungen übernehmen", "Accept changes")}
@@ -1395,30 +1752,12 @@ export default function Documents({
   const h = useHub();
   return (
     <div className="docContainer">
-      {h.docs.length > 1 && (
-        <div className="docTabs">
-          {h.docs.map((f) => (
-            <div key={f.id} className="row">
-              <button
-                className="quiet"
-                aria-pressed={f.id === h.doc?.id}
-                onClick={() => h.show(f)}
-              >
-                <span className="ellipsis">{f.name}</span>
-              </button>
-              <Icon
-                label={t("Schließen", "Close")}
-                onClick={() => h.hide(f.id)}
-              >
-                <X />
-              </Icon>
-            </div>
-          ))}
-        </div>
-      )}
+      <DocumentTabs />
       {h.docs.map((file) => (
         <div
           className="docInstance"
+          id={"file-panel-" + file.id}
+          tabIndex={-1}
           hidden={file.id !== h.doc?.id}
           key={
             file.id +

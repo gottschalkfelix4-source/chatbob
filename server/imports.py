@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from . import assistant_templates, assistants
 from .auth import User
 from .chat import confirm, message
 from .db import check, cipher, db, digest, encode
@@ -61,9 +62,24 @@ class Entry:
     leaf: int | None = None
     attachments: list[dict] = field(default_factory=list)
     ignored: int = 0
+    settings: dict = field(default_factory=dict)
+    omitted: int = 0
 
     def stamp(self, owner):
-        return digest(encode([owner, self.kind, self.name, self.rows, self.leaf, self.attachments]))
+        # Preserve duplicate detection for existing imports without extra fields.
+        values = [owner, self.kind, self.name, self.rows, self.leaf, self.attachments]
+        if self.settings:
+            values.append(self.settings)
+        return digest(encode(values))
+
+    def credentials(self):
+        # Screen only visible, transferable values, never import private metadata.
+        return (
+            assistants.CREDENTIAL.search(self.name)
+            or any(assistants.CREDENTIAL.search(row["text"]) for row in self.rows)
+            or any(assistants.CREDENTIAL.search(f["name"]) for f in self.attachments)
+            or assistants.CREDENTIAL.search(encode(self.settings))
+        )
 
 
 def permissions(p):
@@ -211,7 +227,7 @@ def _template(data, title, source, local):
     if not text.strip():
         return None
     check(
-        len(encode(text)) < 95000 and len(re.findall(r"\{\{[^{}]+\}\}", text)) <= 100,
+        len(text) <= 95000 and len(re.findall(r"\{\{[^{}]+\}\}", text)) <= 100,
         "Vorlage zu lang oder zu viele Felder",
         413,
     )
@@ -222,6 +238,55 @@ def _template(data, title, source, local):
         "template",
         [{"role": "template", "text": text, "parent": None}],
     )
+
+
+def _native_template(raw, index):
+    """Parse an explicit portable template or a version-one profile archive entry."""
+    portable = raw.get("format") == "chatbob-template/1"
+    if (
+        not portable
+        and isinstance(raw.get("format"), str)
+        and raw["format"].startswith("chatbob-template/")
+    ):
+        return None
+    info = index or {}
+    item = _template(
+        raw.get("text"),
+        info.get("name") or (raw.get("name") if portable else None),
+        "Chatbob",
+        info.get("local") is True or raw.get("local") is True,
+    )
+    if not item:
+        return None
+    # Keep every transferable instruction in the visible preview. Unknown
+    # attributes, paths, model IDs and commands must never become settings.
+    for key, value in (
+        ("description", raw.get("description")),
+        ("format", raw.get("output" if portable else "format")),
+    ):
+        cleaned = _clean(value)
+        check(len(cleaned) <= 2000, "Beschreibung oder Ausgabeformat zu lang", 422)
+        if cleaned:
+            item.settings[key] = cleaned
+    source = raw.get("fields")
+    if isinstance(source, dict):
+        mode = source.get("mode", "standard")
+        check(mode in ("standard", "learn", "write", "copy"), "Vorlagenmodus prüfen", 422)
+        fields = {}
+        if mode != "standard":
+            fields["mode"] = mode
+        for key in ("tone", "audience", "length", "correction"):
+            cleaned = _clean(source.get(key))
+            check(len(cleaned) <= 360, "Vorlagenfeld zu lang", 422)
+            if cleaned:
+                fields[key] = cleaned
+        if fields:
+            item.settings["fields"] = fields
+    if portable:
+        _attachments(item, raw)
+        if type(raw.get("omitted")) is int and 0 <= raw["omitted"] <= 25:
+            item.omitted = raw["omitted"]
+    return item
 
 
 def _plain_answer(text):
@@ -376,9 +441,8 @@ def _entry(raw, template):
     if not isinstance(raw, dict):
         return None
     if template is not None or raw.get("format") == "chatbob-template/1":
-        info = template if template is not None else raw
-        return _template(raw.get("text"), info.get("name"), "Chatbob", info.get("local") is True)
-    if isinstance(raw.get("command"), str) and isinstance(raw.get("content"), str):
+        return _native_template(raw, template)
+    if "format" not in raw and isinstance(raw.get("command"), str) and isinstance(raw.get("content"), str):
         return _template(raw["content"], raw.get("title") or raw["command"], "Open WebUI", False)
     fallback = "Importierter Chat"
     if raw.get("format") == "chatbob/1":
@@ -408,7 +472,7 @@ def _entry(raw, template):
 def parse_export(raw):
     try:
         items = []
-        skipped = links = nodes = 0
+        skipped = links = nodes = protected = 0
         records = _archive(raw) if raw.startswith(b"PK\x03\x04") else _records(_load(raw))
         for n, (value, template) in enumerate(records, 1):
             check(n <= MAX_ENTRIES, "Höchstens 500 Einträge je Import", 413)
@@ -416,12 +480,17 @@ def parse_export(raw):
             if not item:
                 skipped += 1
                 continue
+            if item.credentials():
+                protected += 1
+                continue
             nodes += len(item.rows)
             links += len(item.attachments)
             check(nodes <= MAX_NODES and links <= MAX_LINKS, "Zu viele Nachrichten oder Anhänge", 413)
             items.append(item)
+        if not items and protected:
+            raise HTTPException(422, "Mögliche Zugangsdaten erkannt · vor dem Import entfernen")
         check(items, "Keine lesbaren Chats oder Vorlagen im unterstützten Format gefunden", 422)
-        return items, skipped
+        return items, skipped, protected
     except (
         BadZipFile,
         EOFError,
@@ -469,6 +538,7 @@ def _preview(c, p, entries, skipped, signature, existing, known):
                     "options": [{k: f[k] for k in ("name", "rev", "local", "token")} for f in choices],
                 }
             )
+        copy = item.settings.get("fields", {}).get("mode") == "copy"
         result.append(
             {
                 "index": i,
@@ -479,6 +549,14 @@ def _preview(c, p, entries, skipped, signature, existing, known):
                 "rows": item.rows,
                 "leaf": item.leaf,
                 "files": files,
+                "settings": item.settings,
+                "omitted": item.omitted,
+                "blocked": copy
+                and (
+                    len(files) != 1
+                    or not files[0]["options"]
+                    or not set(assistant_templates.REQUIRED) <= p.rights
+                ),
                 "ignored": item.ignored,
                 "conflict": name in existing or names[name] > 1,
                 "duplicate": item.stamp(p.id) in known,
@@ -514,7 +592,17 @@ def _resolve_links(c, p, item, index, choices, signature):
 def _insert(c, p, entry, name, stamp, linked, local, context):
     meta = {"importSource": entry.source, "importStamp": stamp}
     if entry.kind == "template":
-        obj = make(c, p, "template", name, {**meta, "text": entry.rows[0]["text"]}, local=local)
+        draft = {"text": entry.rows[0]["text"], **entry.settings}
+        if entry.settings.get("fields", {}).get("mode") == "copy":
+            check(len(entry.attachments) == 1, "Genau eine Vorlagendatei auswählen", 422)
+        if linked:
+            draft["files"] = linked[0]
+        # Repeat the same rights, size, credential and Office placeholder
+        # checks as the editor, including the mandatory file for copy mode.
+        checked = assistants.prepare(c, p, "template", name, draft, local)
+        meta.update({key: checked[key] for key in draft})
+        check(len(encode(meta)) < 100000, "Vorlage zu lang", 413)
+        obj = make(c, p, "template", name, meta, local=local)
         version_item(c, p, obj)
         return obj["id"]
     chat = make(c, p, "chat", name, {**meta, "exclude": True}, local=local)
@@ -591,10 +679,12 @@ def _save(c, p, entries, skipped, signature, existing, known, choices):
 
 
 def process(raw, session, choices):
-    signature = digest(encode(["private-import/1", session, digest(raw)]))
+    # Older previews did not display a template's output fields or attachment
+    # options. An upgrade requires a new review before importing those values.
+    signature = digest(encode(["private-import/2", session, digest(raw)]))
     if choices:
         confirm(signature, choices.approval)
-    entries, skipped = parse_export(raw)
+    entries, skipped, protected = parse_export(raw)
     with db(choices is not None) as c:
         p = current(c, session)
         permissions(p)
@@ -607,8 +697,10 @@ def process(raw, session, choices):
         existing = {(r["kind"], r["name"].casefold()) for r in resources}
         known = {r["stamp"] for r in resources if r["stamp"]}
         if choices is None:
-            return _preview(c, p, entries, skipped, signature, existing, known)
-        return _save(c, p, entries, skipped, signature, existing, known, choices)
+            result = _preview(c, p, entries, skipped, signature, existing, known)
+        else:
+            result = _save(c, p, entries, skipped, signature, existing, known, choices)
+        return {**result, "protected": protected}
 
 
 async def _handle(req, p, commit):

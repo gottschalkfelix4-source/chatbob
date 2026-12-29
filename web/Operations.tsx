@@ -1,26 +1,33 @@
 import { useState, type ReactNode } from "react";
-import { ChevronRight, Download, RefreshCw, Search } from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
 import {
   date,
-  lang,
+  region,
   post,
   readableState,
   saveText,
-  size,
   t,
   useData,
   type Obj,
 } from "./api";
-import { Action, Busy, Field, Find, Icon, Issue, Modal } from "./ui";
+import { Action, Busy, Field, Find, Icon, Issue } from "./ui";
+import { costUnit, QuotaCosts, splitCurrency } from "./QuotaCost";
 import "./operations.css";
 
 const dash = "—";
 const fmt = (n: unknown, digits = 2) =>
   typeof n === "number"
-    ? n.toLocaleString(lang, { maximumFractionDigits: digits })
+    ? n.toLocaleString(region, { maximumFractionDigits: digits })
     : dash;
 const ms = (n: unknown) => (typeof n === "number" ? fmt(n) + " ms" : dash);
-const bytes = (n: unknown) => (typeof n === "number" ? size(n) : dash);
+const bytes = (n: unknown) => {
+  if (typeof n !== "number") return dash;
+  if (n >= 1024 ** 4) return fmt(n / 1024 ** 4) + " TiB";
+  if (n >= 1024 ** 3) return fmt(n / 1024 ** 3) + " GiB";
+  if (n >= 1024 ** 2) return fmt(n / 1024 ** 2) + " MiB";
+  if (n >= 1024) return fmt(n / 1024) + " KiB";
+  return fmt(n) + " B";
+};
 const percent = (n: unknown) =>
   typeof n === "number" ? fmt(n * 100, 1) + " %" : dash;
 const normal = (s: string) =>
@@ -30,127 +37,6 @@ function matches(query: string, ...values: (string | undefined)[]) {
   return normal(query)
     .split(/\s+/)
     .every((word) => text.includes(word));
-}
-
-export function SettingsSearch({
-  tabs,
-  change,
-}: {
-  tabs: Record<string, string>;
-  change: (value: string) => void;
-}) {
-  const [open, show] = useState(false),
-    [query, search] = useState("");
-  const items: Record<string, string> = {
-    status: t(
-      "Dienststatus, CPU, RAM, Speicherplatz, Fehlerquote, Wartezeiten und Latenz",
-      "Service health, CPU, memory, disk, error rates, wait and latency",
-    ),
-    users: t(
-      "Einladung, Kontingent, Gruppe, Passwort, Anmeldung, CSV-Import, Export, Sperren, Übergabe und Löschung",
-      "Invite, quota, group, password, login, CSV import, export, block, transfer and deletion",
-    ),
-    groups: t(
-      "Rechte, Vererbung, Priorität, Standardmodell und Gruppenlimits",
-      "Permissions, inheritance, priority, default model and group limits",
-    ),
-    connections: t(
-      "Anbieter, Adresse, Protokoll, Schlüssel, Modell, Preise, Zeitlimit und Verbindungstest",
-      "Provider, address, protocol, key, model, prices, timeout and connection test",
-    ),
-    services: t(
-      "Suche, Wissen, Index, Embedding, Reranking, Sprache, STT, TTS, Bilder, Video und Audio",
-      "Search, knowledge, index, embedding, reranking, speech, STT, TTS, images, video and audio",
-    ),
-    rules: t(
-      "Name, Registrierung, interne Ziele, öffentliche Links, Code, Aufbewahrung und Papierkorb",
-      "Name, registration, internal targets, public links, code, retention and trash",
-    ),
-    usage: t(
-      "Kosten, Modellverbrauch, Kontingente, Zeitraum, Reservierungen und Token",
-      "Costs, model usage, quotas, period, reservations and tokens",
-    ),
-    jobs: t(
-      "Laufende, wartende und fehlgeschlagene Anfragen",
-      "Running, waiting and failed requests",
-    ),
-    audit: t(
-      "Supportcode, Sicherheitsereignisse, Aktionen und Diagnose",
-      "Support code, security events, actions and diagnostics",
-    ),
-    backups: t(
-      "Sicherung, Prüfungen, Wiederherstellung und Aktualisierung",
-      "Backup, verification, restore and updates",
-    ),
-    sso: t(
-      "Zentrale Anmeldung, Identitätsanbieter, OIDC und Verknüpfungen",
-      "Single sign-on, identity provider, OIDC and links",
-    ),
-  };
-  const entries = Object.entries(tabs).filter(([id, label]) =>
-    matches(query, label, items[id]),
-  );
-  function choose(value: string) {
-    show(false);
-    change(value);
-  }
-  const title = t("Einstellungen suchen", "Search settings");
-  return (
-    <>
-      <Icon
-        label={title}
-        onClick={() => {
-          search("");
-          show(true);
-        }}
-      >
-        <Search />
-      </Icon>
-      {open && (
-        <Modal title={title} close={() => show(false)} size="medium">
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (entries.length) choose(entries[0][0]);
-            }}
-          >
-            <Find
-              value={query}
-              onChange={search}
-              placeholder={t("Verwaltung durchsuchen", "Search administration")}
-              autoFocus
-            />
-            <div className="choiceList scroll">
-              {entries.map(([key, label]) => (
-                <div className="entry" key={key}>
-                  <button
-                    className="grow"
-                    type="button"
-                    onClick={() => choose(key)}
-                  >
-                    <div className="entryName">
-                      <strong>{label}</strong>
-                      <small>{items[key]}</small>
-                    </div>
-                    <ChevronRight />
-                  </button>
-                </div>
-              ))}
-              {!entries.length && (
-                <p role="status">
-                  {t(
-                    "Keine passende Einstellung gefunden.",
-                    "No matching settings.",
-                  )}
-                </p>
-              )}
-            </div>
-          </form>
-        </Modal>
-      )}
-    </>
-  );
 }
 
 function Table({
@@ -205,7 +91,9 @@ const meterLabels = (): Record<string, string> => ({
 function MeterRows({ scope }: { scope: Obj }) {
   const { limits, used, reserved, total } = scope;
   const keys = Object.keys(meterLabels()).filter(
-    (k) => k in total || k in limits || k === "messages" || k === "concurrent",
+    (k) =>
+      !(k === "cost" && splitCurrency(scope)) &&
+      (k in total || k in limits || k === "messages" || k === "concurrent"),
   );
   return (
     <section className="stack tight">
@@ -231,6 +119,10 @@ function MeterRows({ scope }: { scope: Obj }) {
         ]}
       >
         {keys.map((key) => {
+          const display = (n: number) =>
+            key === "cost"
+              ? n.toLocaleString(region, { maximumSignificantDigits: 9 })
+              : fmt(n, 5);
           const bound = limits[key],
             count = total[key] || 0,
             always = key === "fileMB",
@@ -242,22 +134,27 @@ function MeterRows({ scope }: { scope: Obj }) {
               (bound === 0 || count >= (bound * scope.warning) / 100);
           return (
             <tr key={key}>
-              <th scope="row">{meterLabels()[key]}</th>
+              <th scope="row">
+                {meterLabels()[key]}
+                {key === "cost" && costUnit(scope)}
+              </th>
               <td>
-                {always || key === "concurrent" ? dash : fmt(used[key] || 0, 5)}
+                {always || key === "concurrent"
+                  ? dash
+                  : display(used[key] || 0)}
               </td>
               <td>
                 {always || key === "storageMB"
                   ? dash
-                  : fmt(reserved[key] || 0, 5)}
+                  : display(reserved[key] || 0)}
               </td>
-              <td>{active ? fmt(bound, 5) : t("Offen", "Unset")}</td>
+              <td>{active ? display(bound) : t("Offen", "Unset")}</td>
               <td>
                 {always || !active || unknown ? (
                   dash
                 ) : (
                   <span className={warn ? "tag warn" : ""}>
-                    {fmt(Math.max(0, bound - count), 5)}
+                    {display(Math.max(0, bound - count))}
                   </span>
                 )}
               </td>
@@ -265,6 +162,7 @@ function MeterRows({ scope }: { scope: Obj }) {
           );
         })}
       </Table>
+      <QuotaCosts scope={scope} />
       {total.unknownCost > 0 && (
         <small>
           {t(
@@ -440,8 +338,82 @@ const serviceLabel = (key: string): string =>
     }) as Record<string, string>
   )[key] || dash;
 
+function QueueStats({ data, names }: { data: Obj; names: Obj }) {
+  const q = data.outbound;
+  return (
+    <section className="stack tight">
+      <h2>
+        {t("Warteschlange für ausgehende Anfragen", "Outbound request queue")}
+      </h2>
+      <Statistics
+        items={[
+          [t("Aktive Anfragen", "Active requests"), fmt(q.active)],
+          [t("Warten jetzt", "Waiting now"), fmt(q.waiting)],
+          [
+            t("Längste aktuelle Wartezeit", "Longest current wait"),
+            ms(q.oldestMs),
+          ],
+          [t("Zugelassen", "Admitted"), fmt(q.wait.count)],
+          [t("Wartezeit · Median", "Wait · median"), ms(q.wait.p50)],
+          [t("Wartezeit · P95", "Wait · P95"), ms(q.wait.p95)],
+          [t("Wartefrist abgelaufen", "Queue timed out"), fmt(q.timeouts)],
+          [t("Warten abgebrochen", "Wait cancelled"), fmt(q.cancelled)],
+        ]}
+      />
+      <small>
+        {t(
+          "Gemessen ab Einreihung bis zur Freigabe am selben Zielhost. Abbrüche und Fristüberschreitungen werden getrennt gezählt. Der Messverlauf beginnt bei jedem Prozessstart neu.",
+          "Measured from queue entry until admission for the same destination host. Timeouts and cancellations are counted separately. Sampling resets when the process restarts.",
+        )}
+        {q.limited &&
+          " " +
+            t(
+              "Auswahl auf die jüngsten Einträge begrenzt",
+              "Limited to the most recent entries",
+            ) +
+            " (" +
+            fmt(q.limit) +
+            ")."}
+      </small>
+      <h3>{t("Auftragsplätze je Verbindung", "Job slots per connection")}</h3>
+      <Table
+        empty={!data.capacity.length}
+        columns={[
+          t("Verbindung", "Connection"),
+          t("Limit", "Limit"),
+          t("Reserviert", "Reserved"),
+          t("Davon wartend", "Waiting"),
+          t("Längste Wartezeit", "Longest wait"),
+          t("Frei", "Free"),
+        ]}
+      >
+        {data.capacity.map((x: Obj) => (
+          <tr key={x.id}>
+            <th scope="row">{names[x.id] || dash}</th>
+            <td>{x.limit == null ? t("Offen", "Unset") : fmt(x.limit)}</td>
+            <td>{fmt(x.reserved)}</td>
+            <td>{fmt(x.waiting)}</td>
+            <td>{ms(x.oldestMs)}</td>
+            <td>{fmt(x.free)}</td>
+          </tr>
+        ))}
+      </Table>
+      <small>
+        {t(
+          "Freie Plätze beziehen sich auf das lokale Verbindungslimit. Laufende und wartende Aufträge belegen Plätze. Weitere Limits pro Konto, Gruppe, Modell und Zielhost können den Start verzögern.",
+          "Free slots reflect local connection limits. Running and waiting jobs both reserve slots. Account, group, model and destination host limits may further delay a start.",
+        )}
+      </small>
+    </section>
+  );
+}
+
 function Systems({ data, names }: { data: Obj; names: Obj }) {
   const [probe, store] = useState<Obj>();
+  const readings =
+    probe && probe.at > (data.workers?.office?.at || 0)
+      ? probe.workers
+      : data.workers;
   const cp = data.components,
     memory = data.process;
   const configured = (value: boolean) =>
@@ -465,6 +437,25 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
               t("RAM des Prozesses", "Process resident memory"),
               bytes(memory.rss),
             ],
+            ...(memory.rssPeak != null
+              ? ([
+                  [
+                    t("RAM-Spitze", "Peak resident memory"),
+                    bytes(memory.rssPeak),
+                  ],
+                ] as [string, string][])
+              : []),
+            ...(memory.cpuPercent != null
+              ? ([
+                  [
+                    t("Prozess-CPU", "Process CPU") +
+                      " · " +
+                      fmt(memory.sampleSeconds) +
+                      " s",
+                    fmt(memory.cpuPercent) + " %",
+                  ],
+                ] as [string, string][])
+              : []),
             [
               t("CPU-Zeit seit Start", "CPU time since start"),
               fmt(memory.cpuSeconds) + " s",
@@ -488,18 +479,27 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
                   ],
                 ] as [string, string][])
               : []),
+            ...(memory.memoryPeak != null
+              ? ([
+                  [
+                    t("Container-RAM-Spitze", "Peak container memory"),
+                    bytes(memory.memoryPeak),
+                  ],
+                ] as [string, string][])
+              : []),
           ]}
         />
         <small>
           Python {data.python} · SQLite {data.sqlite} · {t("Schema", "Schema")}{" "}
           {data.schema}.{" "}
           {t(
-            "Messung der Anwendung. Die Auslastung externer Modellserver ist unbekannt.",
-            "Application metrics. External model server utilization is unknown.",
+            "Die Prozess-CPU zeigt die mittlere Auslastung im angegebenen Messintervall. 100 % entsprechen einem ausgelasteten logischen Kern. Modellserver werden separat betrieben und hier nicht gemessen.",
+            "Process CPU is averaged over the indicated interval. 100% equals one busy logical core. Model servers run separately and are not measured here.",
           )}
         </small>
       </section>
       <Activity data={data} />
+      <QueueStats data={data} names={names} />
       <section className="stack tight">
         <h2>{t("Antwortzeiten im Chat", "Chat response times")}</h2>
         <Table
@@ -507,6 +507,8 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
             t("Zeitabschnitt", "Interval"),
             t("Messungen", "Samples"),
             t("Mittelwert", "Mean"),
+            t("Median", "Median"),
+            "P95",
             t("Maximum", "Maximum"),
           ]}
         >
@@ -515,10 +517,18 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
               <th scope="row">{label}</th>
               <td>{fmt(data.timing[k].count)}</td>
               <td>{ms(data.timing[k].mean)}</td>
+              <td>{ms(data.percentiles[k].p50)}</td>
+              <td>{ms(data.percentiles[k].p95)}</td>
               <td>{ms(data.timing[k].max)}</td>
             </tr>
           ))}
         </Table>
+        <small>
+          {t(
+            "95 % der gemessenen Zeiten liegen höchstens beim P95-Wert. Median und P95 verwenden je Zeitabschnitt bis zu 4.096 aktuelle Messungen im Zeitraum.",
+            "95% of observed times are at or below P95. Median and P95 use the latest 4,096 samples per interval within the period.",
+          )}
+        </small>
       </section>
       <section className="stack tight">
         <div className="formbar">
@@ -533,9 +543,9 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
             "Checks send a short signal over the local socket. They do not start conversions or programs.",
           )}
         </small>
-        {probe && (
+        {readings?.office?.at && (
           <small role="status">
-            {t("Zuletzt geprüft", "Last checked")} · {date(probe.at)}
+            {t("Zuletzt geprüft", "Last checked")} · {date(readings.office.at)}
           </small>
         )}
         <Table
@@ -543,6 +553,7 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
             t("Dienst", "Service"),
             t("Anbindung", "Connection"),
             t("Letzte Prüfung", "Last check"),
+            t("Beobachtet seit", "Observed since"),
             t("Dauer", "Duration"),
           ]}
         >
@@ -559,8 +570,9 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
                   ? " · " + serviceLabel("disabled")
                   : ""}
               </td>
-              <td>{probe ? serviceLabel(probe.workers[k].state) : dash}</td>
-              <td>{ms(probe?.workers[k].ms)}</td>
+              <td>{readings?.[k] ? serviceLabel(readings[k].state) : dash}</td>
+              <td>{readings?.[k]?.since ? date(readings[k].since) : dash}</td>
+              <td>{ms(readings?.[k]?.ms)}</td>
             </tr>
           ))}
         </Table>
@@ -629,7 +641,9 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
                     ? (names[service.connection] || dash) +
                       " · " +
                       serviceLabel(service.status)
-                    : t("Keine sichtbare Zuweisung", "No visible assignment")}
+                    : k === "search" && cp.builtinSearch
+                      ? t("Integrierte Websuche", "Built-in web search")
+                      : t("Keine sichtbare Zuweisung", "No visible assignment")}
                 </span>
               </div>
             );
@@ -639,7 +653,7 @@ function Systems({ data, names }: { data: Obj; names: Obj }) {
             <span>{configured(cp.oidc)}</span>
           </div>
           <div>
-            <span>Browser-Push</span>
+            <span>{t("Browser-Push", "Browser push")}</span>
             <span>{configured(cp.push)}</span>
           </div>
           <div>
@@ -688,12 +702,118 @@ function breakdown(data: Obj, id: string) {
       {
         "wasi-py": "Python",
         "wasi-js": "JavaScript",
-        "task-push": "Browser-Push",
-        "task-email": "E-Mail",
+        "task-push": t("Browser-Push", "Browser push"),
+        "task-email": t("E-Mail", "Email"),
       } as Obj
     )[id] ||
     id?.slice(0, 8) ||
     t("Privat oder entfernt", "Private or removed")
+  );
+}
+
+function Incident({ item }: { item: Obj }) {
+  if (item.state !== "found")
+    return (
+      <p role="status">
+        {item.state === "ambiguous"
+          ? t(
+              "Mehrere Ereignisse mit diesem Supportcode. Bitte den Zeitpunkt abgleichen.",
+              "Multiple events match this support code. Check the timestamp.",
+            )
+          : t(
+              "Kein passendes Ereignis im aufbewahrten Audit. Bitte Code und Aufbewahrungsfrist prüfen.",
+              "No matching event in retained audit records. Check the code and retention period.",
+            )}
+      </p>
+    );
+  const causes: Record<string, string> = {
+    authentication: t(
+      "Anbieteranmeldung fehlgeschlagen. Den Schlüssel der betroffenen Verbindung und den Anmeldeheader prüfen.",
+      "Provider authentication failed. Check this connection’s key and authentication header.",
+    ),
+    permission: t(
+      "Zugriff vom Anbieter abgelehnt. Prüfen, ob der Schlüssel für diese Route und Modell-ID gilt.",
+      "Provider denied access. Check whether the key permits this route and model ID.",
+    ),
+    rate: t(
+      "Kapazitätsgrenze beim Anbieter. Bis zur Freigabe warten und dann einmal erneut prüfen.",
+      "Provider rate limit reached. Wait for capacity before retrying once.",
+    ),
+    timeout: t(
+      "Zeitüberschreitung. Wartezeiten und Antwortzeiten für diesen Zeitraum vergleichen. Anschließend die Fristen der Verbindung prüfen.",
+      "Timeout. Compare queue waits and response times in the relevant period, then check connection deadlines.",
+    ),
+    gateway: t(
+      "Fehler beim Anbieterzugriff. Zieladresse, Zertifikat und letzte Verbindungsprobe prüfen.",
+      "Gateway failure. Check the destination, certificate and most recent connection probe.",
+    ),
+    unavailable: t(
+      "Dienst nicht verfügbar. Zustand der lokalen Dienste und der zugewiesenen Verbindung prüfen.",
+      "Service unavailable. Check local services and the assigned connection.",
+    ),
+    storage: t(
+      "Speicherzugriff fehlgeschlagen. Freien Platz und Schreibrechte des Datenverzeichnisses prüfen.",
+      "Storage access failed. Check free space and data directory permissions.",
+    ),
+    database: t(
+      "Datenbankfehler. Freien Platz, parallele Zugriffe und Sicherungsstand prüfen.",
+      "Database failure. Check disk space, concurrent access and backup status.",
+    ),
+    unreachable: t(
+      "Verbindung unterbrochen. Erreichbarkeit und letzte Probe prüfen.",
+      "Connection interrupted. Check availability and the latest probe.",
+    ),
+    other: t(
+      "Fehler ohne eindeutige Kategorie. Den Zeitpunkt mit anderen Störungen und lokalen Protokollen abgleichen.",
+      "Unclassified failure. Compare the time with other incidents and local logs.",
+    ),
+  };
+  const source: Record<string, string> = {
+    probe: t("Anbieterprobe", "Provider check"),
+    job: t("Auftrag", "Job"),
+    request: t("Anfrage", "Request"),
+    file: t("Datei", "File"),
+    other: t("Ereignis", "Event"),
+  };
+  return (
+    <section className="opsIncident stack tight" role="status">
+      <strong>
+        {source[item.source]} · {date(item.at)}
+      </strong>
+      <span>{causes[item.category]}</span>
+      <small>
+        {t(
+          "Die Codesuche umfasst alle aufbewahrten Ereignisse. Kennzahlen folgen dem gewählten Zeitraum.",
+          "Code lookup covers all retained events. Metrics follow the selected period.",
+        )}
+      </small>
+    </section>
+  );
+}
+
+function Tracked({
+  row,
+  metric,
+}: {
+  row: Obj;
+  metric: "Input" | "Output" | "Cost";
+}) {
+  const amount = metric === "Cost" ? cost(row) : fmt(row[metric.toLowerCase()]);
+  const measured = row["measured" + metric],
+    estimated = row["estimated" + metric];
+  return (
+    <td>
+      {amount}
+      {(typeof measured === "number" || typeof estimated === "number") && (
+        <small className="opsParts">
+          <span title={t("Gemessen", "Measured")}>{fmt(measured ?? 0, 6)}</span>{" "}
+          /{" "}
+          <span title={t("Geschätzt", "Estimated")}>
+            {fmt(estimated ?? 0, 6)}
+          </span>
+        </small>
+      )}
+    </td>
   );
 }
 
@@ -705,18 +825,24 @@ export default function Operations({
   admin: Obj;
 }) {
   const [hours, period] = useState(24),
+    [by, groupBy] = useState("model"),
     [query, search] = useState("");
-  const support =
-    tab === "audit" && /^[a-f0-9]{12}$/i.test(query.trim())
-      ? "&code=" + query.trim()
+  const code =
+    tab === "audit"
+      ? query
+          .trim()
+          .match(/(?:^|·\s*)([a-f0-9]{12})$/i)?.[1]
+          ?.toLowerCase() || ""
       : "";
+  const support = code ? "&code=" + code : "";
+  const grouping = tab === "usage" && by !== "model" ? "&by=" + by : "";
   const {
     data: d,
     error,
     refetch,
     isFetching,
-  } = useData<Obj>("admin/health?hours=" + hours + support, 15000);
-  if (!d)
+  } = useData<Obj>("admin/health?hours=" + hours + support + grouping, 15000);
+  if (!d || error)
     return error ? <Issue error={error} retry={() => refetch()} /> : <Busy />;
   const account = (id: string) =>
     admin.users.find((o: Obj) => o.id === id)?.name || id?.slice(0, 8) || dash;
@@ -726,7 +852,7 @@ export default function Operations({
       ? []
       : d[tab].filter((r: Obj) =>
           matches(
-            query,
+            code || query,
             r.actor,
             r.owner,
             r.target,
@@ -741,8 +867,27 @@ export default function Operations({
             account(r.owner || r.actor),
           ),
         );
+  const dimensions: Record<string, string> = {
+    model: t("Modell oder Dienst", "Model or service"),
+    account: t("Konto", "Account"),
+    group: t("Gruppe", "Group"),
+    connection: t("Verbindung", "Connection"),
+    day: t("Tag (UTC)", "Day (UTC)"),
+  };
+  const groupName = (key: string) => {
+    if (!key) return t("Ohne sichtbare Zuordnung", "No visible assignment");
+    if (by === "account") {
+      const owner = admin.users.find((o: Obj) => o.id === key);
+      return owner
+        ? [owner.name, owner.email].filter(Boolean).join(" · ")
+        : dash;
+    }
+    if (by === "group")
+      return admin.groups.find((g: Obj) => g.id === key)?.name || dash;
+    return by === "day" ? key : model(key);
+  };
   const totals: Obj[] = d.totals.filter((r: Obj) =>
-    matches(query, r.model, model(r.model)),
+    matches(query, r.key, groupName(r.key), r.currency),
   );
   const title = (
     {
@@ -776,21 +921,30 @@ export default function Operations({
           >
             <RefreshCw />
           </Icon>
-          <button
-            onClick={() =>
-              saveText(JSON.stringify(d, null, 2), "chatbob-diagnostics.json")
-            }
+          <Action
+            onRun={async () => {
+              const report = await post("admin/diagnostics", { hours, code });
+              saveText(
+                JSON.stringify(report, null, 2),
+                "chatbob-diagnostics.json",
+              );
+            }}
           >
             <Download />
             {t("Diagnose", "Diagnostics")}
-          </button>
+          </Action>
         </div>
       </div>
       <small>
         {date(d.since)} – {date(d.at)} ·{" "}
         {t("Aktualisierung alle 15 Sekunden", "Refreshes every 15 seconds")}
       </small>
-      {error && <Issue error={error} retry={() => refetch()} />}
+      <small>
+        {t(
+          "Der Diagnoseexport enthält aggregierte Messwerte und ggf. den Fehlerzeitpunkt mit Kategorie. Konten, Kennungen, Supportcodes und Inhalte bleiben aus der Datei ausgeschlossen.",
+          "The diagnostic export includes aggregate metrics and, if selected, the incident time and category. It excludes accounts, identifiers, support codes and content.",
+        )}
+      </small>
       {tab === "status" ? (
         <Systems data={d} names={admin.labels || {}} />
       ) : (
@@ -809,35 +963,69 @@ export default function Operations({
                 : t("Konto, Modell oder Kennung", "Account, model or ID")
             }
           />
+          {code && d.incident && <Incident item={d.incident} />}
           {tab === "usage" && (
             <section className="stack tight">
-              <h2>
+              <div className="formbar">
+                <h2>
+                  {by === "model"
+                    ? t(
+                        "Verbrauch nach Modell und Währung",
+                        "Usage by model and currency",
+                      )
+                    : t("Verbrauch je Währung", "Usage per currency")}
+                </h2>
+                <Field label={t("Zusammenfassen nach", "Group by")}>
+                  <select value={by} onChange={(e) => groupBy(e.target.value)}>
+                    {Object.entries(dimensions).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              {by === "group" && (
+                <small>
+                  {t(
+                    "Eine Buchung zählt für jede zugehörige Gruppe zum Zeitpunkt des Auftrags. Gruppensummen können sich überschneiden.",
+                    "Each entry counts for every group recorded at job time. Group totals may overlap.",
+                  )}
+                </small>
+              )}
+              <small>
                 {t(
-                  "Verbrauch nach Modell und Währung",
-                  "Usage by model and currency",
+                  "Bei Token und Kosten steht unter der Summe jeweils der gemessene / geschätzte Anteil.",
+                  "Token and cost totals show the measured / estimated split underneath.",
                 )}
-              </h2>
+              </small>
               <Table
                 empty={!totals.length}
                 columns={[
-                  t("Modell oder Dienst", "Model or service"),
+                  dimensions[by],
                   t("Vorgänge", "Operations"),
                   t("Gemessen", "Measured"),
                   t("Eingabe", "Input"),
                   t("Ausgabe", "Output"),
                   t("Kosten", "Cost"),
                   t("Ohne Preis", "Unpriced"),
+                  t("Bilder", "Images"),
+                  t("Sprachminuten", "Voice minutes"),
+                  t("Werkzeuge · Sekunden", "Tools · seconds"),
                 ]}
               >
                 {totals.map((r, i) => (
                   <tr key={i}>
-                    <th scope="row">{model(r.model)}</th>
+                    <th scope="row">{groupName(r.key)}</th>
                     <td>{fmt(r.count)}</td>
                     <td>{fmt(r.measured || 0)}</td>
-                    <td>{fmt(r.input)}</td>
-                    <td>{fmt(r.output)}</td>
-                    <td>{cost(r)}</td>
+                    <Tracked row={r} metric="Input" />
+                    <Tracked row={r} metric="Output" />
+                    <Tracked row={r} metric="Cost" />
                     <td>{fmt(r.unpriced || 0)}</td>
+                    <td>{fmt(r.images)}</td>
+                    <td>{fmt(r.minutes)}</td>
+                    <td>{fmt(r.toolSeconds)}</td>
                   </tr>
                 ))}
               </Table>

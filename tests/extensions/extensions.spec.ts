@@ -6,6 +6,20 @@ const btn = (p: Page, name: string) =>
 const dialog = (p: Page) => p.getByRole("dialog");
 const listings = (p: Page) => p.locator(".releaseCatalog .studioOpen");
 const card = (p: Page, name: string) => listings(p).filter({ hasText: name });
+const directory = "/api/assistants/directory";
+async function details(p: Page, name: string) {
+  const search = await p.request.get(directory, {
+    params: { view: "manage", q: name },
+  });
+  expect(search.ok()).toBe(true);
+  const { items } = await search.json();
+  const id = items.find((e: { state: string }) => e.state === "published").id;
+  const current = await p.request.get(
+    directory + "/entry/" + id + "?view=manage",
+  );
+  expect(current.ok()).toBe(true);
+  return current.json();
+}
 async function enter(p: Page, templates = false) {
   const issues: string[] = [],
     actions: string[] = [];
@@ -164,4 +178,104 @@ test.describe("touch", () => {
     );
     expect(result).toEqual({ issues: [], actions: [] });
   });
+
+  test("Reduce gallery audience after a parallel withdrawal without changing direct rights", async ({
+    page: p,
+  }) => {
+    const result = await enter(p, true);
+    const modal = dialog(p);
+    const box = (name: RegExp) => modal.getByRole("checkbox", { name });
+    const narrow = btn(p, "Zielgruppe verkleinern");
+    await btn(p, "Einreichen").tap();
+    await modal
+      .getByRole("combobox", { name: "Quelle", exact: true })
+      .selectOption({ label: "Vorlage · Teamkalender · v1" });
+    for (const name of [/Irma/, /Lin/, /Seminar/, /diesen Stand/])
+      await box(name).check();
+    await btn(p, "Zur Prüfung einreichen").tap();
+    await card(p, "Teamkalender").tap();
+    await decide(p, "Prüfung bestätigen", /alle Ziele/);
+    await decide(p, "Veröffentlichen", /Diese geprüfte Version/);
+    await expect(modal).toHaveCount(0);
+    await card(p, "Teamkalender").tap();
+    await narrow.tap();
+    await expect(narrow).toBeDisabled();
+    await box(/Lin/).check();
+    await box(/Galeriezugriff/).check();
+    await box(/Irma/).check();
+    await expect(box(/Galeriezugriff/)).not.toBeChecked();
+    await expect(box(/Seminar/)).toBeDisabled();
+    await box(/Irma/).uncheck();
+    await expect(modal).toContainText("Verbleibende Freigaben · 2 / 3");
+    await box(/Galeriezugriff/).check();
+    await expect(narrow).toBeInViewport({ ratio: 1 });
+    await expect(p.locator(".toast")).toHaveCount(0);
+    await shot(p, "withdraw-mobile");
+
+    // A second tab takes away a different gallery route during confirmation.
+    const row = await details(p, "Teamkalender");
+    const match = row.audience.find(
+      (target: { name: string }) => target.name === "Irma",
+    );
+    const parallel = await p.request.post(
+      directory + "/entry/" + row.id + "/exclude",
+      {
+        headers: { "X-Chatbob": "1" },
+        data: {
+          stamp: row.stamp,
+          scope: row.scope,
+          confirmed: true,
+          audience: [{ type: "user", id: match.id }],
+        },
+      },
+    );
+    expect(parallel.ok()).toBe(true);
+    const stale = p.waitForResponse(
+      (response) =>
+        response.url().endsWith("/exclude") &&
+        response.request().method() === "POST",
+    );
+    await narrow.tap();
+    expect((await stale).status()).toBe(409);
+    await expect(modal).toContainText("Zurückgenommene Freigaben · 1");
+    await expect(modal).not.toContainText("Irma");
+    await narrow.tap();
+    await box(/Lin/).check();
+    await expect(box(/Seminar/)).toBeDisabled();
+    await box(/Galeriezugriff/).check();
+    await narrow.tap();
+    await expect(narrow).toHaveCount(0);
+    await expect(modal).toContainText("Zurückgenommene Freigaben · 2");
+    await expect(modal).toContainText("Seminar");
+    const remaining = await details(p, "Teamkalender");
+    expect(remaining.audience.map((v: { name: string }) => v.name)).toEqual([
+      "Seminar",
+    ]);
+    await decide(p, "Zurückziehen", /Galerie entfernen/);
+    await expect(card(p, "Teamkalender")).toContainText("Zurückgezogen");
+    expect(result).toEqual({ issues: [], actions: [] });
+  });
+});
+
+test("A withdrawn gallery template cannot be inserted from an already open form", async ({
+  page: p,
+}) => {
+  const result = await enter(p, true);
+  await card(p, "Projektnotiz").click();
+  await btn(p, "Vorlage ausfüllen").click();
+  await dialog(p).getByLabel("Thema", { exact: true }).fill("Nicht einsetzen");
+  await expect(btn(p, "Einsetzen")).toBeEnabled();
+  const row = await details(p, "Projektnotiz");
+  const parallel = await p.request.post(
+    directory + "/entry/" + row.id + "/withdraw",
+    {
+      headers: { "X-Chatbob": "1" },
+      data: { stamp: row.stamp, confirmed: true },
+    },
+  );
+  expect(parallel.ok()).toBe(true);
+  await btn(p, "Einsetzen").click();
+  await expect(dialog(p)).toContainText("Verzeichniseintrag nicht verfügbar");
+  await expect(p.getByLabel("Nachricht", { exact: true })).toHaveValue("");
+  expect(result).toEqual({ issues: [], actions: [] });
 });

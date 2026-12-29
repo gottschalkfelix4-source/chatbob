@@ -6,10 +6,54 @@ Unter **Verwaltung → Konten** nach Name oder E-Mail suchen, nach Status und di
 
 - Unter **Richtlinien** ist bei geschlossener Registrierung nur die administrative Anlage möglich. Im Modus **Einladung** gilt der Einmalcode für genau die angegebene Adresse und höchstens 24 Stunden. Im Modus **Manuelle Freigabe** ist der Einladungscode optional. Wer sich hier ohne Einladung registriert, sieht bis zur Freigabe nur den Status und die Abmeldung.
 - Die Administration kann ein Konto direkt mit einem Passwort anlegen oder die Person per Einmalcode einladen. Die Zustellung der Codes erfolgt außerhalb der Anwendung. Die Identität vor der Übergabe prüfen und für jede Person einen geschützten Kanal verwenden.
+- Unter **Konten → Offene Einmalcodes** lassen sich noch gültige Einladungen und Wiederherstellungen einzeln widerrufen. Die Liste erfordert eine aktuelle Anmeldebestätigung und zeigt Adresse, Ablauf, Vorgang und gegebenenfalls Zielgruppen. Ersetzte Codes lassen sich mit einem alten Fenster nicht widerrufen. Eine gültige Einladung reserviert die Adresse auch bei manueller Freigabe. Die Registrierung ohne Code zeigt in diesem Fall dieselbe allgemeine Antwort wie bei einem bereits vorhandenen Konto.
 - Direkte Gruppen erben die Rechte ihrer Eltern. Die Basisgruppe gilt für alle. Ein Gruppenstandard allein gewährt keinen Modellzugriff. Die persönliche Vorschau zeigt nur verwendbare zentrale Modelle samt Freigabeweg. Ein deaktiviertes Modell, ein unzulässiges Ziel, eine fehlende Anbieterfreigabe oder eine gesperrte interne Adresse schließt den Zugriff aus. Persönliche Verbindungen bleiben privat. Beschränkte Startverbindungen werden nur ihrem jeweiligen Eigentümer in dieser Vorschau angezeigt.
 - **Sperren**, **Archivieren**, ein Rollenwechsel und **Sitzungen beenden** widerrufen bestehende Sitzungen einschließlich persönlicher API-Schlüssel. Ein reaktiviertes Konto muss sich neu anmelden. Mindestens ein aktives Administratorkonto mit lokalem Passwort muss erhalten bleiben.
 - Für kritische Änderungen verlangt der Server eine höchstens zehn Minuten alte Anmeldebestätigung. Vor Änderungen prüft er die aktuelle Sitzung und die Rechte erneut innerhalb der Schreibtransaktion. Nach einer Aufforderung zur Bestätigung gegebenenfalls den Vorgang erneut auslösen.
 - Wiederherstellungscodes für lokale Konten sind 15 Minuten gültig. Ein neuer Code ersetzt den vorherigen. Bei eingerichtetem zweitem Faktor ist zusätzlich dessen Wiederherstellungscode erforderlich. Danach den zweiten Faktor neu einrichten. Für ein verknüpftes OIDC-Konto steht die administrative Codeausgabe nicht zur Verfügung.
+
+## Rechte prüfen und Gruppen auflösen
+
+Unter **Verwaltung → Konten → Rechte und Konto** führt die Herkunft neben dem Modell zu zwei aufklappbaren Nachweisen für die Modell- und Verbindungsfreigabe. Bei vererbten Gruppen zeigt die Ansicht jeweils einen kürzesten Weg von der direkten Mitgliedschaft zur erteilenden Gruppe. Die Auswahl **Vorschau** benennt hinzugekommene und entfallene Funktionen und Modelle. Der Wechsel der wirksamen Modellvorgabe wird ebenfalls gezeigt. Auch bei einer lokal erreichbaren Verbindung mit Weiterleitung ist das Ziel als **Extern** gekennzeichnet.
+
+Gruppen können Rechte aus mehreren Gruppen übernehmen. Die Vererbung prüft Kreise und höchstens 32 Ebenen einschließlich aller Untergruppen. Ein geänderter Stand zwischen Vorschau und Speichern verwirft den veralteten Vorgang. Bestehende Kontingente und die Datenziele eines konkreten Auftrags sind zusätzliche Bedingungen.
+
+### Matrix der Funktionsrechte
+
+Ausstehende, gesperrte und archivierte Konten erhalten keine produktiven Funktionen. Bei aktiven Benutzerkonten gelten die eingestellten Gruppenrechte. Die Spalte **Alle** zeigt die Werkseinstellung der Basisgruppe, die durch die Verwaltung geändert werden kann. Ein aktives Administratorkonto verfügt in der Browsersitzung über alle Funktionsrechte. Die Rolle erlaubt keine Einsicht in private Objekte anderer Konten. Ein persönlicher API-Zugang ist zusätzlich auf seine aktuell zugelassenen Aktionen und Modelle begrenzt.
+
+| Funktion | Alle | Zusätzliche Bedingung für die Aktion |
+|---|---|---|
+| Chat und Modelle · `chat` | Ja | Modell nutzbar und aktiv, Verbindung freigegeben, Konto und Ziel für alle einbezogenen Quellen berechtigt |
+| Persönliche Endpunkte · `personal` | Nein | Nur der Eigentümer. Öffentlicher HTTPS-Endpunkt und freigegebenes Ziel |
+| Websuche · `web` | Nein | Im Chat zusätzlich Chatberechtigung, freigegebener Suchweg und zulässiger Datentransfer |
+| Recherche · `research` | Nein | Im Recherchemodus zusätzlich Chat und Websuche. Unteraufträge müssen die Rechte weiterhin erfüllen |
+| Werkzeuge · `tools` | Nein | Freigegebenes Werkzeug, zugängliche Quellen und gültige Entscheidung im konkreten Umfang |
+| Code · `code` | Nein | Instanzweite Erlaubnis, verfügbarer isolierter Worker und zulässige Eingaben |
+| Upload · `upload` | Ja | Unterstütztes Format, Dateigröße und Speichergrenzen, bei Projektbezug dessen Bearbeitungsrecht |
+| Office · `office` | Ja | Lese- oder Bearbeitungsrecht je Operation, passende Basisfassung, für zusätzliche Dateien erforderliche Uploadberechtigung |
+| Sprache · `voice` | Ja | Erlaubtes Sprachziel, Bezug zu zugänglichen Quellen und gegebenenfalls Zustimmung zur externen Übertragung |
+| Medien · `media` | Nein | Eingerichteter Dienst, aktuelle Auswahl und Freigabe für die verwendeten Ausgangsdaten |
+| Wissen · `knowledge` | Ja | Berechtigung je Sammlung und Datei. Neuaufbau und externe Neusortierung prüfen Quelle und Ziel erneut |
+| Gedächtnis · `memory` | Ja | Persönliches Konto mit gewähltem Modus. Ausgeschlossene Quellen und lokale Beschränkungen bleiben wirksam |
+| Aufgaben · `tasks` | Ja | Eigenes Konto, gültige Projekt- und Dateirechte sowie gegebenenfalls bestätigter Zustellkanal |
+| Teamfreigabe · `share` | Ja | Freigaberecht am Objekt und zulässige Einzelaktionen. Abhängige Ressourcen bleiben separat geschützt |
+| Öffentliche Links · `public` | Nein | Zusätzlich Chat, Freigabe, Export, erneute Anmeldung, HTTPS und aktive Richtlinie. Keine temporären oder lokalen Inhalte |
+| Persönliche API · `api` | Nein | Aktive Identität, gültiger Schlüssel mit freigegebenem Umfang. Schlüsselzugang ist keine Verwaltungsrolle |
+| Export · `export` | Ja | Erlaubter Download am betroffenen Objekt einschließlich seiner Quellen. Der separate Aktivitätsexport benötigt eine bestätigte Browsersitzung |
+| Löschung · `delete` | Ja | Gesondertes Löschrecht am Objekt und Abhängigkeitsprüfung. Die Kontolöschung erfolgt separat über die Verwaltung |
+
+Die aktuelle Umsetzung des Beispiels **Lokal** und **Recherche** steht in [test_account_roles.py](../tests/test_account_roles.py). Während einer simulierten Antwort endet der Zugriff auf die Recherchegruppe. Die Antwort wird unterbrochen, eine weitere Suche wird verweigert und der danach fällige persönliche Projekthinweis wird nicht ausgeliefert. Die weiterhin berechtigte lokale Modellnutzung bleibt getrennt von Profileinstellungen und persönlichen Erinnerungen. Der [Browserlauf](../tests/adminreview/access.spec.ts) prüft den aufklappbaren Nachweis und das Verlassen der Vorschau ohne Speichern.
+
+Die Kontenliste filtert zusätzlich nach Rolle und Anmeldeart. Bei einer offenen Freigabe zeigen Anmeldung und Startabfrage nur die eigene Kennung, den Status und leere Einstellungen. Alte Profiltexte und Gruppenvorgaben erscheinen erst nach Freigabe.
+
+Die Verwaltungsoberfläche bindet die Vorschau an den aktuellen Stand von Konten, Mitgliedschaften, Modellfreigaben und Gruppen. Hat sich dieser inzwischen geändert, schließe das Fenster, öffne den aktuellen Eintrag und prüfe die Auswirkungen neu. Änderungen persönlicher Vorlieben und laufender Verbrauch machen eine Vorschau nicht ungültig. Ältere API-Clients können weiterhin ohne Versionsvergleich arbeiten. Neue Clients senden den Wert `policyRevision` aus `admin/state` als Parameter `expected` bei Vorschau und Speicherung.
+
+Unter **Gruppen → Bearbeiten → Löschen** erscheinen die betroffenen Mitgliedschaften, Freigaben, Einladungen und die geänderten Zugänge aktiver Konten. Prüfe insbesondere geänderte Standardmodelle. Bei einer Abhängigkeit durch Untergruppen oder eine Zugangsliste einer Verbindung zuerst dort eine ausdrückliche Zuordnung treffen. Erst die bestätigte Löschung entfernt die Mitgliedschaften, Modellfreigaben und offenen Einladungen dieser Gruppe. Eine neue Gruppe gleichen Namens hat eine eigene Kennung und erbt keinen alten Zugriff.
+
+Entfernte Einzelkonten bleiben in der Zugangsbeschränkung einer fremden Verbindung als **Entfernt · Zugang gesperrt** erhalten. Diese Kennung kann bei einer erneuten Registrierung nicht übernommen werden. Beim Entfernen der letzten Beschränkung weist die Verwaltung auf den größeren Empfängerkreis hin. In der Modellfreigabe wird ein entferntes Konto unmittelbar ausgetragen.
+
+Passwortwechsel, Änderungen des zweiten Faktors und vollständiger Sitzungswiderruf machen vorbereitete Sicherheitsvorgänge ungültig. Der zur Einrichtung des zweiten Faktors verwendete Zeitcode ist verbraucht. Zum erneuten Anmelden den nächsten Code oder einen Wiederherstellungscode verwenden.
 
 ## CSV-Import
 
@@ -61,7 +105,9 @@ Die Adresse trägt das zufällige Zugangsmerkmal im Fragment `#shared/…`. Die 
 ## Lokale Prüfung
 
 ```sh
-uv run --frozen pytest -q tests/test_accounts.py tests/test_accounts_admin.py tests/test_auth.py tests/test_ops_restore.py tests/test_links.py
+uv run --frozen pytest -q tests/test_accounts.py tests/test_accounts_admin.py tests/test_auth.py tests/test_ops_restore.py tests/test_links.py tests/test_account_revisions.py tests/test_account_invitations.py tests/test_oidc.py
+npx --no-install vite build --outDir .local/adminreview-ui/dist
+npx --no-install playwright test --config tests/adminreview/playwright.config.ts
 npm run build
 uv run --frozen python -m tests.oidc_browser
 ```

@@ -12,7 +12,6 @@ import {
   LogOut,
   Shield,
   UserRound,
-  Users,
   Pin,
   PinOff,
   Archive,
@@ -30,7 +29,9 @@ import {
   FileText,
 } from "lucide-react";
 import { Context, useHub } from "./state";
+import ChatHistory, { ProjectShortcut, useWorkspaceIndex } from "./ChatHistory";
 import {
+  ApiError,
   useData,
   patch,
   post,
@@ -43,14 +44,31 @@ import {
   type Chat,
   type Msg,
   type Catalog,
-  type List,
   type Ref,
   type Obj,
   type User,
   type Boot,
 } from "./api";
-import { Drop, Icon, Brand, Busy, Issue, type Option } from "./ui";
+import {
+  Drop,
+  Icon,
+  Brand,
+  Busy,
+  Issue,
+  ModalOpener,
+  focusTrigger,
+  hasOpenDialog,
+  type Option,
+} from "./ui";
+import {
+  WorkspaceStatus,
+  useNavigationFocus,
+  useNavigationMotion,
+  navigationTrigger,
+} from "./WorkspaceAccess";
 import { ChatView } from "./ChatView";
+import { adjacentTab, openTab } from "./PanelControls";
+import { panelSplit, savedSplit, storeSplit } from "./panelSplit";
 import { outputFiles } from "./GeneratedFile";
 const Dialogs = lazy(() =>
   import("./Dialogs").then((m) => ({ default: m.Dialogs })),
@@ -173,7 +191,13 @@ export function itemOptions(
       },
   ];
 }
-function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
+function Side({
+  index,
+  closing,
+}: {
+  index: ReturnType<typeof useWorkspaceIndex>;
+  closing: boolean;
+}) {
   const h = useHub(),
     { user: u } = h;
   const labels: Record<string, string> = {
@@ -190,29 +214,18 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
     tasks: CalendarCheck,
     explore: Compass,
   };
-  const alerts = useData<Obj[]>("notifications", 30000).data || [];
-  const unread = alerts.filter((n) => !n.read).length;
-  const buckets = new Map<string, Item[]>();
-  const start = new Date().setHours(0, 0, 0, 0);
-  const pinned = t("Angeheftet", "Pinned");
-  for (const ch of h.chats.filter((c) => !c.meta.archive)) {
-    const key = ch.meta.pinned
-      ? pinned
-      : ch.meta.section ||
-        (ch.updated >= start
-          ? t("Heute", "Today")
-          : ch.updated >= start - 86400000
-            ? t("Gestern", "Yesterday")
-            : ch.updated >= start - 86400000 * 7
-              ? t("Letzte 7 Tage", "Last 7 days")
-              : t("Älter", "Earlier"));
-    const list = buckets.get(key) || [];
-    list.push(ch);
-    buckets.set(key, list);
-  }
+  const unread =
+    useData<{ unread: number }>("notifications/count?owner=" + h.user.id, 30000)
+      .data?.unread || 0;
   const slim = h.collapsed && !h.mobile;
+  const mainTarget = () => document.querySelector<HTMLElement>(".main");
   return (
-    <nav className="sidebar" aria-label={t("Navigation", "Navigation")}>
+    <nav
+      className="sidebar"
+      aria-label={t("Navigation", "Navigation")}
+      inert={closing}
+      aria-hidden={closing || undefined}
+    >
       <div className="sideHead">
         {!slim && (
           <>
@@ -228,6 +241,7 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
                   label: t("Einstellungen", "Settings"),
                   icon: Settings2,
                   click: () => h.go("settings"),
+                  focusAfter: mainTarget,
                 },
                 {
                   label: t("Modelle", "Models"),
@@ -244,6 +258,7 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
           </>
         )}
         <Icon
+          className="navToggle"
           label={
             slim
               ? t("Navigation öffnen", "Open navigation")
@@ -256,7 +271,8 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
       </div>
       <button
         className={"newChat" + (h.page === "chat" && !h.cid ? " current" : "")}
-        aria-keyshortcuts="Control+Shift+O"
+        aria-keyshortcuts="Control+Shift+O Meta+Shift+O"
+        aria-current={h.page === "chat" && !h.cid ? "page" : undefined}
         title={t("Neuer Chat", "New chat")}
         aria-label={t("Neuer Chat", "New chat")}
         onClick={() => h.fresh()}
@@ -281,7 +297,10 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
               <button
                 key={k}
                 className={h.page === k ? "current" : ""}
-                aria-keyshortcuts={k === "search" ? "Control+K" : undefined}
+                aria-keyshortcuts={
+                  k === "search" ? "Control+K Meta+K" : undefined
+                }
+                aria-current={h.page === k ? "page" : undefined}
                 aria-label={labels[k]}
                 title={labels[k]}
                 onClick={() => (k === "search" ? h.open("search") : h.go(k))}
@@ -317,50 +336,18 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
                   .filter((p) => !p.meta.archive)
                   .slice(0, 5)
                   .map((o) => (
-                    <div key={o.id} className="histItem">
-                      <button onClick={() => h.fresh(o.id)}>
-                        <Folder />
-                        <span>{o.name}</span>
-                      </button>
-                      <Drop align="end" items={itemOptions(h, o)} />
-                    </div>
+                    <ProjectShortcut
+                      key={o.id}
+                      item={o}
+                      options={(item) => itemOptions(h, item)}
+                    />
                   ))}
               </>
             )}
-            {Array.from(buckets.entries())
-              .sort(([a], [b]) => (a === pinned ? -1 : b === pinned ? 1 : 0))
-              .map(([name, chats]) => (
-                <div key={name}>
-                  <div className="sectionLabel">{name}</div>
-                  {chats.map((o) => (
-                    <div
-                      className={
-                        "histItem " +
-                        (o.id === h.cid && h.page === "chat" ? "current" : "")
-                      }
-                      key={o.id}
-                    >
-                      <button onClick={() => h.select(o.id)} title={o.name}>
-                        {o.meta.pinned && <Pin />}
-                        {o.meta.team && (
-                          <Users aria-label={t("Gruppenchat", "Group chat")} />
-                        )}
-                        <span>{o.name}</span>
-                      </button>
-                      <Drop
-                        align="end"
-                        label={t("Mehr zu ", "Options for ") + o.name}
-                        items={itemOptions(h, o)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              ))}
-            {canLoad && (
-              <button className="quiet" onClick={more}>
-                {t("Mehr laden", "Show more")}
-              </button>
-            )}
+            <ChatHistory
+              index={index}
+              options={(item) => itemOptions(h, item)}
+            />
           </>
         )}
       </div>
@@ -368,6 +355,7 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
         {u.role === "admin" && (
           <button
             className={h.page === "admin" ? "current" : ""}
+            aria-current={h.page === "admin" ? "page" : undefined}
             title={t("Verwaltung", "Administration")}
             aria-label={t("Verwaltung", "Administration")}
             onClick={() => h.go("admin")}
@@ -405,6 +393,7 @@ function Side({ more, canLoad }: { more: () => void; canLoad: boolean }) {
                 label: t("Einstellungen", "Settings"),
                 icon: Settings2,
                 click: () => h.go("settings"),
+                focusAfter: mainTarget,
               },
               {
                 label: t("Tastenkürzel", "Shortcuts"),
@@ -466,29 +455,40 @@ export function Workspace({
   const [cid, setCid] = useState<string | undefined>(last[0]),
     [leaf, branch] = useState<string | undefined>(last[1]),
     [anchor, mark] = useState<{ id: string }>(),
-    [pid, project] = useState<string>(),
-    [count, limit] = useState(60);
+    [pid, project] = useState<string>();
   const [docs, files] = useState<Ref[]>([]),
     [active, activate] = useState<string>(),
     [docView, setDocView] = useState(false),
     [full, fullscreen] = useState(false);
   const [collapsed, slim] = useState(false),
+    [expandedPaneNav, expandPaneNav] = useState(false),
     [drawer, slide] = useState(false),
     [temp, setTemp] = useState(false),
     [local, setLocal] = useState(false);
   const [models, choose] = useState<string[]>([]),
     [assistant, setAssistant] = useState<Item>(),
     [collection, setCollection] = useState<Item>();
-  const [ratio, setRatio] = useState(
-    () => Number(localStorage.getItem("bob.split")) || 64,
-  );
+  const [ratio, setRatio] = useState(savedSplit);
+  const fileTriggers = useRef(new Map<string, WeakRef<HTMLElement>>());
   const width = useWidth(),
-    mobile = width <= 820,
-    compact = width < 960;
-  const { data: catalog } = useData<Catalog>("catalog", 30000),
-    chats = useData<List>("items?kind=chat&limit=" + count),
-    projects = useData<List>("items?kind=project");
-  const { data: chat, error } = useData<Chat>(cid ? "chats/" + cid : "", 30000);
+    mobile = width <= 820;
+  const catalogQuery = useData<Catalog>("catalog", 30000),
+    catalog = catalogQuery.data,
+    chats = useWorkspaceIndex("chat", user.id),
+    projects = useWorkspaceIndex("project", user.id);
+  const {
+    data: chat,
+    error,
+    refetch,
+  } = useData<Chat>(cid ? "chats/" + cid : "", 30000);
+  const teamOffline =
+    !!error &&
+    chat?.id === cid &&
+    !!chat?.meta.team &&
+    (!(error instanceof ApiError) ||
+      error.status >= 500 ||
+      error.status === 408 ||
+      error.status === 429);
   useEffect(() => {
     if (!cid || error || temp || chat?.expires) {
       sessionStorage.removeItem(lastKey);
@@ -513,7 +513,12 @@ export function Workspace({
         )
       : undefined;
   const pane = (!!doc || !!live) && page === "chat",
-    collapsedNow = collapsed || (pane && width < 1360 && !mobile);
+    autoSlim = pane && width < 1360 && !mobile,
+    collapsedNow = autoSlim ? !expandedPaneNav : collapsed,
+    compact = width < 960 || (pane && !collapsedNow && width < 1160);
+  useEffect(() => {
+    if (!autoSlim) expandPaneNav(false);
+  }, [autoSlim]);
   const pendingFile = useRef<{
     chat: string;
     answer: string;
@@ -555,9 +560,7 @@ export function Workspace({
     );
   }
   const layout = useRef<HTMLDivElement>(null);
-  const current = projects.data?.items.find(
-    (i) => i.id === (chat?.project || pid),
-  );
+  const current = projects.items.find((i) => i.id === (chat?.project || pid));
   const close = () => showDialog(undefined);
   const activeList = catalog?.models || [];
   const model = models[0] || "";
@@ -627,6 +630,7 @@ export function Workspace({
     branch(undefined);
     mark(undefined);
     files([]);
+    fileTriggers.current.clear();
     activate(undefined);
     setDocView(false);
     fullscreen(false);
@@ -636,12 +640,13 @@ export function Workspace({
     setCollection(undefined);
   }
   function fresh(id?: string) {
-    if (!mayClose()) return;
+    if (!mayClose()) return false;
     reset();
     setCid(undefined);
     project(id);
     choose([]);
     window.dispatchEvent(new Event("bob:new"));
+    return true;
   }
   function select(id: string, tip?: string, target?: string) {
     if (id !== cid) {
@@ -670,21 +675,72 @@ export function Workspace({
       !mayClose(file.id)
     )
       return;
-    files((ds) => [...ds.filter((x) => x.id !== file.id), file]);
+    const trigger = document.activeElement;
+    if (
+      trigger instanceof HTMLElement &&
+      trigger.closest(".filetag,.sources,.generatedFile")
+    ) {
+      fileTriggers.current.set(file.id, new WeakRef(trigger));
+      requestAnimationFrame(() => {
+        const root = layout.current;
+        if (!root || root.inert || hasOpenDialog()) return;
+        if (
+          document.activeElement !== document.body &&
+          document.activeElement !== trigger
+        )
+          return;
+        const target = compact
+          ? root.querySelector<HTMLElement>(".switch button[aria-pressed=true]")
+          : (document.getElementById("file-panel-" + file.id) ??
+            root.querySelector<HTMLElement>(".docPane"));
+        if (!target?.closest("[hidden],[inert]"))
+          target?.focus({ preventScroll: true });
+      });
+    }
+    files((ds) => openTab(ds, file));
     activate(file.id);
     setDocView(true);
     go("chat");
   }
   function hide(id?: string) {
     dismissLive();
-    if (!mayClose(id || active)) return;
-    const rest = docs.filter((f) => f.id !== (id || active));
+    const closing = id || active;
+    if (!closing || !mayClose(closing)) return;
+    const rest = docs.filter((f) => f.id !== closing);
+    const revision = docs.find((f) => f.id === closing)?.rev;
+    const trigger = fileTriggers.current.get(closing)?.deref();
+    fileTriggers.current.delete(closing);
+    const fromPane = document.activeElement?.closest(".docPane");
     files(rest);
-    if (!id || id === active) activate(rest.at(-1)?.id);
+    if (active === closing) activate(adjacentTab(docs, closing)?.id);
     if (!rest.length) {
       setDocView(false);
       fullscreen(false);
     }
+    if (fromPane || (trigger && document.activeElement === document.body))
+      requestAnimationFrame(() => {
+        const root = layout.current;
+        if (!root || root.inert || hasOpenDialog()) return;
+        if (
+          document.activeElement !== document.body &&
+          !document.activeElement?.closest(".docPane")
+        )
+          return;
+        const target = rest.length
+          ? root.querySelector<HTMLElement>(
+              ".docTabs [aria-pressed=true], .docInstance:not([hidden])",
+            )
+          : trigger?.isConnected && !trigger.closest("[hidden],[inert]")
+            ? trigger
+            : (root.querySelector<HTMLElement>(
+                '.chatPane [data-file-ref="' +
+                  CSS.escape(closing) +
+                  '"][data-version="' +
+                  revision +
+                  '"] button',
+              ) ?? root.querySelector<HTMLElement>(".composer textarea"));
+        target?.focus({ preventScroll: true });
+      });
   }
   // Arm one opening per local send. This also catches replies that finish
   // before the first event-stream subscription without replaying old files.
@@ -767,19 +823,36 @@ export function Workspace({
       open("notifications");
     }
   }, []);
+  const returnTo = useRef<HTMLElement | null>(null);
   function open(name: string, opts: Obj = {}) {
+    if (!dialog)
+      returnTo.current = drawer
+        ? navigationTrigger(layout.current)
+        : focusTrigger();
     slide(false);
     showDialog({ name, ...opts });
   }
+  const { leaving, beforeToggle } = useNavigationMotion(
+    layout,
+    drawer,
+    mobile,
+    page,
+    user.id,
+    !!dialog,
+    collapsedNow,
+  );
   function showNav() {
+    beforeToggle();
     if (mobile) slide(!drawer);
+    else if (autoSlim) expandPaneNav(!expandedPaneNav);
     else slim(!collapsed);
   }
-  function attach(file: Ref, edit = false) {
+  function attach(file: Ref, edit = false, prompt?: string) {
     go("chat");
+    fullscreen(false);
     if (compact) setDocView(false);
     window.dispatchEvent(
-      new CustomEvent("bob:attach", { detail: { file, edit } }),
+      new CustomEvent("bob:attach", { detail: { file, edit, prompt } }),
     );
   }
   function insert(text: string) {
@@ -790,6 +863,10 @@ export function Workspace({
     user,
     boot,
     catalog: catalog || { models: [], services: {} },
+    catalogReady: catalogQuery.isSuccess && !!catalog,
+    catalogError: catalogQuery.isFetching
+      ? undefined
+      : catalogQuery.error || undefined,
     can: (k: string) => user.rights.includes(k),
     page,
     go,
@@ -802,8 +879,8 @@ export function Workspace({
       mark(undefined);
       void invalidate("items", "chats/" + id);
     },
-    chats: chats.data?.items || [],
-    projects: projects.data?.items || [],
+    chats: chats.items,
+    projects: projects.items,
     project: current,
     chat,
     cid,
@@ -848,14 +925,34 @@ export function Workspace({
     showNav,
     collapsed: collapsedNow,
     mobile,
-    docView,
+    docView: !!doc && !live && page === "chat" && (!compact || docView || full),
     setDocView,
   };
+  useNavigationFocus(layout, drawer, mobile, page, !!dialog, () =>
+    slide(false),
+  );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.repeat ||
+        e.altKey ||
+        dialog ||
+        hasOpenDialog(true)
+      )
+        return;
       if (e.key === "Escape") {
-        slide(false);
-        if (!dialog) fullscreen(false);
+        if (drawer) slide(false);
+        else if (e.shiftKey && page === "chat" && !full) {
+          const field = layout.current?.querySelector<HTMLTextAreaElement>(
+            ".chatPane:not([hidden]) .composer textarea",
+          );
+          if (field && !field.closest("[hidden],[inert]")) {
+            e.preventDefault();
+            field.focus();
+          }
+        } else fullscreen(false);
       }
       if (e.ctrlKey || e.metaKey) {
         if (e.key.toLowerCase() === "k") {
@@ -866,7 +963,7 @@ export function Workspace({
           e.preventDefault();
           fresh();
         }
-        if (e.key === "/") {
+        if (e.key === "/" || e.code === "Slash") {
           e.preventDefault();
           open("shortcuts");
         }
@@ -875,14 +972,16 @@ export function Workspace({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  const available = width - (collapsedNow ? 60 : 260);
-  const maxRatio = Math.min(72, Math.floor(100 - 38600 / available));
-  const minRatio = Math.max(36, Math.ceil(45900 / available));
-  const portion = Math.max(minRatio, Math.min(maxRatio, ratio));
-  function split(v: number) {
-    const r = Math.max(minRatio, Math.min(maxRatio, v));
-    setRatio(r);
-    localStorage.setItem("bob.split", String(r));
+  const available =
+    width - (collapsedNow ? 60 : Math.min(336, Math.max(260, 0.14 * width)));
+  const { minRatio, maxRatio, portion, defaultRatio, clamp } = panelSplit(
+    available,
+    ratio,
+  );
+  function split(v?: number) {
+    const next = v === undefined ? undefined : clamp(v);
+    setRatio(next);
+    storeSplit(next);
   }
   const dual = pane && !compact && !full;
   return (
@@ -891,31 +990,60 @@ export function Workspace({
         className={
           "shell " +
           (collapsedNow ? "slim " : "") +
-          (drawer ? "drawer " : "") +
+          (drawer ? "drawer " : leaving ? "closingDrawer " : "") +
           (pane ? "document " : "") +
           (full && pane ? "full " : "")
         }
       >
-        {drawer && mobile && (
+        {!mobile && !(full && pane) && (
+          <button
+            type="button"
+            className="skipContent"
+            onClick={() => layout.current?.focus()}
+          >
+            {t("Zum Hauptinhalt", "Skip to content")}
+          </button>
+        )}
+        {(drawer || leaving) && mobile && (
           <button
             className="scrim"
+            inert={leaving}
+            aria-hidden={leaving || undefined}
+            tabIndex={-1}
             onClick={() => slide(false)}
             aria-label={t("Schließen", "Close")}
           />
         )}
-        {(!mobile || drawer) && !(full && pane) && (
-          <Side
-            more={() => limit(count + 60)}
-            canLoad={(chats.data?.count || 0) > count}
-          />
+        {(!mobile || drawer || leaving) && !(full && pane) && (
+          <Side index={chats} closing={leaving} />
         )}
-        <div className="main" ref={layout} inert={mobile && drawer}>
+        <div
+          className="main"
+          role="main"
+          aria-label={t("Arbeitsbereich", "Workspace")}
+          tabIndex={-1}
+          ref={layout}
+          inert={mobile && drawer}
+        >
+          <WorkspaceStatus />
           {pane && compact && !full && (
-            <div className="switch">
-              <button aria-pressed={!docView} onClick={() => setDocView(false)}>
+            <div
+              className="switch"
+              role="group"
+              aria-label={t("Ansicht wechseln", "Switch view")}
+            >
+              <button
+                aria-controls="workspace-chat"
+                aria-pressed={!docView}
+                onClick={() => setDocView(false)}
+              >
                 Chat
               </button>
-              <button aria-pressed={docView} onClick={() => setDocView(true)}>
+              <button
+                aria-controls="workspace-file"
+                aria-pressed={docView}
+                onClick={() => setDocView(true)}
+              >
                 <FileText />
                 {t("Datei", "File")}
               </button>
@@ -924,13 +1052,28 @@ export function Workspace({
           <div className="split">
             <div
               className="chatPane"
+              id="workspace-chat"
               hidden={
                 page !== "chat" || (pane && (full || (compact && docView)))
               }
             >
-              {error ? (
-                <div className="stack pad">
-                  <Issue error={error} />
+              {cid && !chat && !error && (
+                <span role="status" className="srText">
+                  {t("Chat wird geladen …", "Loading chat…")}
+                </span>
+              )}
+              {error && !teamOffline ? (
+                <div className="stack pad chatError scroll">
+                  {mobile && (
+                    <Icon
+                      label={t("Navigation öffnen", "Open navigation")}
+                      onClick={showNav}
+                    >
+                      <PanelLeft />
+                    </Icon>
+                  )}
+                  <h1>{t("Chat nicht verfügbar", "Chat unavailable")}</h1>
+                  <Issue error={error} retry={() => void refetch()} />
                   <button onClick={() => fresh()}>
                     {t("Neuer Chat", "New chat")}
                   </button>
@@ -940,6 +1083,7 @@ export function Workspace({
                   <TeamChat
                     key={chat.id}
                     room={chat}
+                    interrupted={teamOffline ? error : undefined}
                     visible={
                       page === "chat" &&
                       !(mobile && drawer) &&
@@ -959,27 +1103,55 @@ export function Workspace({
                 aria-label={t("Aufteilung", "Split view")}
                 aria-orientation="vertical"
                 aria-valuenow={Math.round(portion)}
+                aria-valuetext={
+                  t("Datei ", "File ") + Math.round(portion) + " %"
+                }
                 aria-valuemin={minRatio}
                 aria-valuemax={maxRatio}
-                onDoubleClick={() => split(64)}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight") split(portion - 2);
-                  if (e.key === "ArrowLeft") split(portion + 2);
-                  if (e.key === "Home") split(64);
-                }}
-                onPointerDown={(e) =>
-                  e.currentTarget.setPointerCapture(e.pointerId)
+                aria-controls="workspace-file"
+                title={
+                  t(
+                    "Aufteilung ändern · Doppelklick oder Pos1 für ",
+                    "Resize · Double-click or Home for ",
+                  ) +
+                  defaultRatio +
+                  " %"
                 }
+                onDoubleClick={() => split()}
+                onKeyDown={(e) => {
+                  if (
+                    !["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)
+                  )
+                    return;
+                  e.preventDefault();
+                  const step = e.shiftKey ? 10 : 2;
+                  if (e.key === "ArrowRight") split(portion - step);
+                  if (e.key === "ArrowLeft") split(portion + step);
+                  if (e.key === "Home") split();
+                  if (e.key === "End") split(maxRatio);
+                }}
+                onPointerDown={(e) => {
+                  if (e.button === 0 && e.isPrimary)
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                }}
                 onPointerMove={(e) => {
                   if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
                   const rect = layout.current!.getBoundingClientRect();
-                  split(((rect.right - e.clientX) / rect.width) * 100);
+                  split(
+                    ((rect.right -
+                      e.clientX -
+                      e.currentTarget.offsetWidth / 2) /
+                      rect.width) *
+                      100,
+                  );
                 }}
               />
             )}
             {(docs.length > 0 || live) && (
               <div
                 className={"docPane" + (live ? " showingLive" : "")}
+                id="workspace-file"
+                tabIndex={-1}
                 style={{ width: dual ? portion + "%" : "100%" }}
                 hidden={!pane || (compact && !docView && !full)}
               >
@@ -1023,8 +1195,16 @@ export function Workspace({
           </div>
         </div>
         {dialog && (
-          <Suspense fallback={<Busy />}>
-            <Dialogs key={dialog.name} />
+          <Suspense
+            fallback={
+              <div className="shade dialogProgress">
+                <Busy />
+              </div>
+            }
+          >
+            <ModalOpener.Provider value={returnTo.current}>
+              <Dialogs key={dialog.name} />
+            </ModalOpener.Provider>
           </Suspense>
         )}
       </div>

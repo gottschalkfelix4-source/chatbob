@@ -2,13 +2,12 @@ import { test, expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import path from "node:path";
 import { login, shot } from "./support";
+import { addChatFiles, openAttachment } from "../chatAttachment";
 import { writeFileSync, mkdirSync } from "node:fs";
 
 async function upload(page: Page, name: string) {
-  await page
-    .locator("input[type=file][multiple]")
-    .setInputFiles(path.resolve("tests/fixtures/" + name));
-  await expect(page.locator(".docHead")).toContainText(name);
+  await addChatFiles(page, path.resolve("tests/fixtures/" + name));
+  await openAttachment(page, name);
 }
 const button = (p: Page, name: string) =>
   p.getByRole("button", { name, exact: true });

@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bold,
   Heading1,
-  Link,
   MessageSquare,
-  ImagePlus,
   Table2,
   Plus,
   ChevronLeft,
@@ -15,295 +12,33 @@ import {
   ArrowDown,
   RotateCw,
   Highlighter,
-  FileText,
+  FileOutput,
+  Scan,
   MoveLeft,
   MoveRight,
 } from "lucide-react";
 import { type EditorProps } from "./Grid";
-import { Drop, Icon, Field, Modal, Find } from "./ui";
+import { useDraftInput } from "./useDraftInput";
+import { Write, PickImage } from "./EditorFields";
+export { Word } from "./WordSurface";
+import { textAnchor } from "./officeSelection";
+import {
+  InsertChart,
+  InsertTable,
+  ObjectSize,
+  SlideShow,
+  SlidePoints,
+  SlideMini,
+} from "./SlideTools";
+import { Drop, Icon, Field, Find } from "./ui";
 import PdfPages from "./PdfPages";
+import PdfExtract from "./PdfExtract";
 import OfficeStatus from "./OfficeStatus";
 import { Rich } from "./Answer";
 import { StaticHtml } from "./Code";
+import { Calculator } from "./CodeCalculator";
 import { useHub } from "./state";
-import {
-  call,
-  t,
-  type Obj,
-  type Item,
-  type List,
-  type Ref,
-  useData,
-} from "./api";
-function Write({
-  value,
-  commit,
-  label,
-  disabled = false,
-}: {
-  value: string;
-  commit: (s: string) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  const [text, type] = useState(value);
-  useEffect(() => type(value), [value]);
-  return (
-    <textarea
-      readOnly={disabled}
-      aria-label={label}
-      value={text}
-      rows={Math.min(14, Math.max(2, text.split("\n").length))}
-      onChange={(e) => type(e.target.value)}
-      onBlur={() => {
-        if (value !== text) commit(text);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          type(value);
-        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey))
-          e.currentTarget.blur();
-      }}
-    />
-  );
-}
-function PickImage({
-  set,
-  close,
-}: {
-  set: (s: string) => void;
-  close: () => void;
-}) {
-  const { data } = useData<List>("items?kind=file");
-  return (
-    <Modal title={t("Bild wählen", "Select image")} close={close}>
-      <div className="choiceList">
-        {data?.items
-          .filter((f) => f.meta.type === "image")
-          .map((f) => (
-            <div key={f.id} className="entry">
-              <button
-                className="grow"
-                onClick={() => {
-                  set(f.id);
-                  close();
-                }}
-              >
-                <ImagePlus />
-                {f.name}
-              </button>
-            </div>
-          ))}
-        <small>
-          {t(
-            "Eigene Bilder im selben Projekt können eingefügt werden.",
-            "You can insert your own images from the same project.",
-          )}
-        </small>
-      </div>
-    </Modal>
-  );
-}
-export function Word({
-  v,
-  anchor,
-  select,
-  apply,
-  editable,
-  zoom,
-  query,
-  changed,
-}: EditorProps) {
-  const active = v.blocks.find((b: Obj) => b.id === anchor) || v.blocks[0];
-  const [image, show] = useState(false),
-    [outline, set] = useState(false),
-    root = useRef<HTMLDivElement>(null);
-  const op = (kind: string, value: any) =>
-    apply({ op: kind, value, target: active?.id || "P1" });
-  useEffect(() => {
-    const el = root.current?.querySelector(".selected");
-    el?.scrollIntoView({ block: "nearest" });
-  }, [anchor]);
-  useEffect(() => {
-    if (query)
-      root.current
-        ?.querySelector(".match")
-        ?.scrollIntoView({ block: "nearest" });
-  }, [query]);
-  const blocks = (v.blocks as Obj[]).slice().sort((a, b) => {
-    const weight = (x: Obj) =>
-      x.kind === "header" ? -1 : x.kind === "footer" ? 1 : 0;
-    return weight(a) - weight(b);
-  });
-  return (
-    <>
-      <div className="formatBar">
-        <button className="quiet" onClick={() => set(!outline)}>
-          {t("Gliederung", "Outline")}
-        </button>
-        {editable && (
-          <>
-            <select
-              aria-label={t("Formatvorlage", "Style")}
-              value={active?.style || "Normal"}
-              onChange={(e) => op("style", e.target.value)}
-            >
-              {[
-                "Normal",
-                "Title",
-                "Heading 1",
-                "Heading 2",
-                "Heading 3",
-                "List Bullet",
-                "List Number",
-                "Quote",
-              ].map((s, i) => (
-                <option value={s} key={s}>
-                  {t(
-                    [
-                      "Normal",
-                      "Titel",
-                      "Überschrift 1",
-                      "Überschrift 2",
-                      "Überschrift 3",
-                      "Aufzählung",
-                      "Nummeriert",
-                      "Zitat",
-                    ][i],
-                    s,
-                  )}
-                </option>
-              ))}
-            </select>
-            <Icon
-              label={t("Fett", "Bold")}
-              onClick={() => op("bold", !active?.bold)}
-            >
-              <Bold />
-            </Icon>
-            <Icon
-              label={t("Absatz hinzufügen", "Add paragraph")}
-              onClick={() => op("append", "")}
-            >
-              <Plus />
-            </Icon>
-            <Drop
-              items={[
-                {
-                  label: t("Tabelle", "Table"),
-                  icon: Table2,
-                  click: () => op("table", [3, 3]),
-                },
-                {
-                  label: t("Seitenumbruch", "Page break"),
-                  icon: FileText,
-                  click: () => op("pageBreak", ""),
-                },
-                {
-                  label: t("Bild einfügen", "Insert image"),
-                  icon: ImagePlus,
-                  click: () => show(true),
-                },
-                {
-                  label: "Link",
-                  icon: Link,
-                  click: () => {
-                    const x = prompt("URL");
-                    if (x) op("link", x);
-                  },
-                },
-                {
-                  label: t("Kommentar", "Comment"),
-                  icon: MessageSquare,
-                  click: () => {
-                    const x = prompt(t("Kommentar", "Comment"));
-                    if (x) op("comment", x);
-                  },
-                },
-              ]}
-            />
-          </>
-        )}
-      </div>
-      {outline && (
-        <div className="formatBar">
-          {blocks
-            .filter((x) => /Heading|Title/.test(x.style))
-            .map((x) => (
-              <button key={x.id} onClick={() => select(x.id)}>
-                {x.text.slice(0, 40)}
-              </button>
-            ))}
-        </div>
-      )}
-      <div className="paperScroll scroll" ref={root}>
-        <div className="wordPage" style={{ fontSize: zoom * 16 }}>
-          {blocks.map((b: Obj) => (
-            <div
-              key={b.id}
-              className={
-                "paragraph " +
-                b.kind +
-                (active === b ? " selected" : "") +
-                (changed.has(b.id) ? " changed" : "") +
-                (query && b.text.toLowerCase().includes(query.toLowerCase())
-                  ? " match"
-                  : "")
-              }
-              tabIndex={active === b && editable ? undefined : 0}
-              role={active === b && editable ? "group" : "button"}
-              onClick={() => select(b.id)}
-              onKeyDown={(e) => {
-                if (
-                  ["Enter", " "].includes(e.key) &&
-                  e.target === e.currentTarget
-                ) {
-                  e.preventDefault();
-                  select(b.id);
-                  const el = e.currentTarget;
-                  requestAnimationFrame(() =>
-                    el.querySelector("textarea")?.focus(),
-                  );
-                }
-              }}
-            >
-              <small>{b.id}</small>
-              {active === b && editable ? (
-                <Write
-                  label={b.id}
-                  value={b.text}
-                  commit={(v) => op("set", v)}
-                />
-              ) : (
-                <p
-                  className={b.style.replaceAll(" ", "")}
-                  style={{ fontWeight: b.bold ? 650 : undefined }}
-                >
-                  {b.text || "\u00a0"}
-                </p>
-              )}
-              {b.images.map((src: string, i: number) => (
-                <img
-                  key={i}
-                  src={src}
-                  alt={t("Eingebettetes Bild", "Embedded image")}
-                />
-              ))}
-            </div>
-          ))}
-          {v.comments.map((x: Obj) => (
-            <p key={x.id} className="callout">
-              {x.author} · {x.text}
-            </p>
-          ))}
-        </div>
-      </div>
-      {image && (
-        <PickImage close={() => show(false)} set={(s) => op("image", s)} />
-      )}
-    </>
-  );
-}
+import { call, region, t, type Obj, type Item, type Ref } from "./api";
 function SlideChart({ shape }: { shape: Obj }) {
   const series = shape.chart[0];
   const values: number[] = series?.values ?? [];
@@ -323,7 +58,7 @@ function SlideChart({ shape }: { shape: Obj }) {
   const min = Math.min(0, ...values);
   const span = Math.max(0, ...values) - min || 1;
   const zero = (-min / span) * 100;
-  const format = new Intl.NumberFormat(t("de-DE", "en-US"), {
+  const format = new Intl.NumberFormat(region, {
     style: shape.bars.percent ? "percent" : "decimal",
     maximumFractionDigits: 3,
   });
@@ -332,6 +67,9 @@ function SlideChart({ shape }: { shape: Obj }) {
       className="slideChart"
       style={{ fontSize: Math.min(2.1, 23 / labels.length) + "cqw" }}
     >
+      {shape.chartTitle && (
+        <strong className="slideChartTitle">{shape.chartTitle}</strong>
+      )}
       {values.map((value, i) => (
         <span className="slideChartRow" key={i}>
           <span className="ellipsis" title={labels[i]}>
@@ -352,22 +90,96 @@ function SlideChart({ shape }: { shape: Obj }) {
   );
 }
 
+function MarkedText({
+  text,
+  range,
+}: {
+  text: string;
+  range: NonNullable<EditorProps["range"]>;
+}) {
+  const chars = Array.from(text);
+  return (
+    <>
+      {chars.slice(0, range.start).join("")}
+      <mark>{chars.slice(range.start, range.end).join("")}</mark>
+      {chars.slice(range.end).join("")}
+    </>
+  );
+}
 export function Slides({
   v,
   anchor,
+  range,
   select,
   apply,
+  activity,
   editable,
   zoom,
   query,
   changed,
 }: EditorProps) {
   const [image, show] = useState(""),
-    [present, play] = useState(false);
+    [present, play] = useState(false),
+    [insert, inserting] = useState(""),
+    [layout, choose] = useState(""),
+    [into, hover] = useState(-1);
+  const strip = useRef<HTMLDivElement>(null),
+    drag = useRef<string | null>(null),
+    pending = useRef<{ parent: string; old: Set<string> } | null>(null);
   const slides = v.slides as Obj[],
     slide = slides.find((s) => anchor.split(".")[0] === s.id) || slides[0];
   const current = slides.indexOf(slide),
-    active = slide.shapes.find((x: Obj) => x.id === anchor);
+    active = slide.shapes.find(
+      (x: Obj) => x.id === anchor || anchor.startsWith(x.id + "."),
+    ),
+    cell = /\.r(\d+)c(\d+)$/.exec(anchor),
+    layouts: Obj[] = v.layouts?.[slide.master] ?? [];
+  const [offset, setOffset] = useState<{ id: string; x: number; y: number }>();
+  const moving = useRef<{
+    id: string;
+    pointer: number;
+    sx: number;
+    sy: number;
+    dx: number;
+    dy: number;
+  } | null>(null);
+  const bounds = (o: Obj, x: number, y: number) => ({
+    left: Math.max(0, Math.min(v.width - o.w, Math.round(x))),
+    top: Math.max(0, Math.min(v.height - o.h, Math.round(y))),
+  });
+  useEffect(() => {
+    strip.current
+      ?.querySelector(".current")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [current, slide.id]);
+  const add = (operation: Obj) => {
+    const newSlide = ["addSlide", "duplicate"].includes(operation.op);
+    pending.current = {
+      parent: newSlide ? "" : slide.id,
+      old: new Set(
+        (newSlide ? slides : slide.shapes).map((obj: Obj) => obj.id),
+      ),
+    };
+    inserting("");
+    apply(operation);
+  };
+  useEffect(() => {
+    const added = pending.current;
+    if (!added) return;
+    pending.current = null;
+    const items: Obj[] = added.parent
+      ? (slides.find((s) => s.id === added.parent)?.shapes ?? [])
+      : slides;
+    const match = items.find((s) => !added.old.has(s.id));
+    if (match)
+      select(
+        added.parent
+          ? match.table
+            ? match.id + ".r1c1"
+            : match.id
+          : match.shapes[0]?.id || match.id + ".notes",
+      );
+  }, [v]);
   const go = (i: number) => {
     if (slides[i]) select(slides[i].shapes[0]?.id || slides[i].id + ".notes");
   };
@@ -375,12 +187,17 @@ export function Slides({
     apply({ op: kind, value, target });
   useEffect(() => {
     if (query) {
-      const i = slides.findIndex((s) =>
-        s.shapes.some((x: Obj) =>
-          x.text.toLowerCase().includes(query.toLowerCase()),
-        ),
-      );
-      if (i !== -1) go(i);
+      const has = (s: string) => s.toLowerCase().includes(query.toLowerCase());
+      for (const s of slides) {
+        for (const x of s.shapes) {
+          if (has(x.text) || has(x.chartTitle ?? "")) return select(x.id);
+          for (let r = 0; r < (x.table?.length ?? 0); r++) {
+            const c = x.table[r].findIndex(has);
+            if (c >= 0) return select(x.id + ".r" + (r + 1) + "c" + (c + 1));
+          }
+        }
+        if (has(s.notes)) return select(s.id + ".notes");
+      }
     }
   }, [query]);
   const canvas = (
@@ -388,52 +205,151 @@ export function Slides({
       className="slideCanvas"
       style={{
         aspectRatio: v.width + "/" + v.height,
+        maxWidth: present
+          ? "calc((100dvh - 5rem) * " + v.width / v.height + ")"
+          : undefined,
         width: (present ? 100 : zoom * 100) + "%",
       }}
     >
-      {slide.shapes.map((o: Obj) => (
-        <button
-          type="button"
-          disabled={present}
-          aria-label={o.bars ? undefined : o.text || o.name}
-          title={o.name}
-          key={o.id}
-          className={
-            "slideObject " +
-            (active === o ? "selected " : "") +
-            (changed.has(o.id) ? "changed" : "")
-          }
-          style={{
-            left: (o.x / v.width) * 100 + "%",
-            top: (o.y / v.height) * 100 + "%",
-            width: (o.w / v.width) * 100 + "%",
-            height: (o.h / v.height) * 100 + "%",
-            fontSize: (((o.font || 18) * 12700) / v.width) * 100 + "cqw",
-            fontWeight: o.bold || o.title ? 650 : 400,
-          }}
-          onClick={() => select(o.id)}
-        >
-          {o.image ? (
-            <img src={o.image} alt={o.name} />
-          ) : o.table ? (
-            <table>
-              <tbody>
-                {o.table.map((row: string[], i: number) => (
-                  <tr key={i}>
-                    {row.map((x, j) => (
-                      <td key={j}>{x}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : o.chart ? (
-            <SlideChart shape={o} />
-          ) : (
-            o.text || (!present ? o.name : "")
-          )}
-        </button>
-      ))}
+      {slide.shapes.map((o: Obj) => {
+        const style = {
+          left: ((offset?.id === o.id ? offset!.x : o.x) / v.width) * 100 + "%",
+          top: ((offset?.id === o.id ? offset!.y : o.y) / v.height) * 100 + "%",
+          width: (o.w / v.width) * 100 + "%",
+          height: (o.h / v.height) * 100 + "%",
+          fontSize: (((o.font || 18) * 12700) / v.width) * 100 + "cqw",
+          fontWeight: o.bold || o.title ? 650 : 400,
+        };
+        if (o.table)
+          return (
+            <div
+              key={o.id}
+              style={style}
+              className={
+                "slideObject slideTable" +
+                (active === o && !present ? " selected" : "")
+              }
+            >
+              <table aria-label={o.name}>
+                <tbody>
+                  {o.table.map((row: string[], i: number) => (
+                    <tr key={i}>
+                      {row.map((x, j) => {
+                        const id = o.id + ".r" + (i + 1) + "c" + (j + 1);
+                        return (
+                          <td
+                            key={id}
+                            className={changed.has(id) ? "changed" : ""}
+                          >
+                            {present || o.spanned?.includes(id) ? (
+                              x
+                            ) : (
+                              <button
+                                type="button"
+                                aria-pressed={id === anchor}
+                                aria-label={
+                                  t("Zeile", "Row") +
+                                  " " +
+                                  (i + 1) +
+                                  ", " +
+                                  t("Spalte", "Column") +
+                                  " " +
+                                  (j + 1) +
+                                  ": " +
+                                  x
+                                }
+                                onClick={() => select(id)}
+                              >
+                                {x}
+                              </button>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        return (
+          <button
+            type="button"
+            disabled={present}
+            aria-label={o.bars ? undefined : o.text || o.name}
+            title={o.name}
+            key={o.id}
+            className={
+              "slideObject " +
+              (active === o && !present ? "selected " : "") +
+              (offset?.id === o.id ? "moving " : "") +
+              (changed.has(o.id) ? "changed" : "")
+            }
+            style={style}
+            onPointerDown={(e) => {
+              if (
+                !editable ||
+                present ||
+                !e.isPrimary ||
+                e.button !== 0 ||
+                e.pointerType === "touch" ||
+                o.w > v.width ||
+                o.h > v.height
+              )
+                return;
+              const parent = e.currentTarget.parentElement!;
+              moving.current = {
+                id: o.id,
+                pointer: e.pointerId,
+                sx: e.clientX,
+                sy: e.clientY,
+                dx: v.width / parent.clientWidth,
+                dy: v.height / parent.clientHeight,
+              };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const m = moving.current;
+              if (!m || m.id !== o.id || m.pointer !== e.pointerId) return;
+              if (!offset && Math.hypot(e.clientX - m.sx, e.clientY - m.sy) < 4)
+                return;
+              const { left, top } = bounds(
+                o,
+                o.x + (e.clientX - m.sx) * m.dx,
+                o.y + (e.clientY - m.sy) * m.dy,
+              );
+              setOffset({ id: o.id, x: left, y: top });
+            }}
+            onPointerUp={(e) => {
+              const m = moving.current;
+              if (!m || m.id !== o.id || m.pointer !== e.pointerId) return;
+              if (
+                offset &&
+                offset.id === o.id &&
+                (offset.x !== o.x || offset.y !== o.y)
+              ) {
+                select(o.id);
+                op("position", { left: offset.x, top: offset.y }, o.id);
+              }
+              moving.current = null;
+              setOffset(undefined);
+            }}
+            onLostPointerCapture={() => {
+              moving.current = null;
+              setOffset(undefined);
+            }}
+            onClick={() => select(o.id)}
+          >
+            {o.image ? (
+              <img draggable={false} src={o.image} alt={o.name} />
+            ) : o.chart ? (
+              <SlideChart shape={o} />
+            ) : (
+              o.text || (!present ? o.name : "")
+            )}
+          </button>
+        );
+      })}
     </div>
   );
   return (
@@ -461,9 +377,34 @@ export function Slides({
         </Icon>
         {editable && (
           <>
+            <select
+              className="layoutPreset"
+              aria-label={t("Layout für neue Folie", "Layout for new slide")}
+              value={layout}
+              onChange={(e) => choose(e.target.value)}
+            >
+              <option value="">
+                {t("Wie aktuelle Folie", "Like current slide")}
+              </option>
+              {layouts.map((l) => (
+                <option key={l.ref} value={l.ref}>
+                  {l.name || t("Layout", "Layout") + " " + (l.index + 1)}
+                </option>
+              ))}
+            </select>
             <Icon
               label={t("Neue Folie", "New slide")}
-              onClick={() => op("addSlide", t("Titel", "Title"))}
+              onClick={() =>
+                add({
+                  op: "addSlide",
+                  target: slide.id,
+                  layout: (
+                    layouts.find((l) => l.ref === layout) ??
+                    layouts.find((l) => l.ref === slide.layoutRef)
+                  )?.index,
+                  value: t("Titel", "Title"),
+                })
+              }
             >
               <Plus />
             </Icon>
@@ -486,11 +427,22 @@ export function Slides({
                 {
                   label: t("Folie duplizieren", "Duplicate slide"),
                   icon: Copy,
-                  click: () => op("duplicate", true),
+                  click: () =>
+                    add({ op: "duplicate", target: slide.id, value: true }),
                 },
                 {
                   label: t("Textfeld einfügen", "Add text box"),
-                  click: () => op("addText", "Text"),
+                  click: () =>
+                    add({ op: "addText", target: slide.id, value: "Text" }),
+                },
+                {
+                  label: t("Tabelle einfügen", "Insert table"),
+                  icon: Table2,
+                  click: () => inserting("table"),
+                },
+                {
+                  label: t("Diagramm einfügen", "Insert chart"),
+                  click: () => inserting("chart"),
                 },
                 {
                   label: t("Bild einfügen", "Insert image"),
@@ -516,33 +468,124 @@ export function Slides({
         )}
       </div>
       <div className="slidesLayout">
-        <div className="slideStrip scroll">
+        <div className="slideStrip scroll" ref={strip}>
           {slides.map((s, i) => (
             <button
-              className={s === slide ? "current" : ""}
+              className={
+                (s === slide ? "current " : "") +
+                (into === i ? "dropTarget" : "")
+              }
               key={s.id}
               onClick={() => go(i)}
+              draggable={editable}
+              onDragStart={(e) => {
+                if (!editable) return;
+                drag.current = s.id;
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("application/x-chatbob-slide", s.id);
+              }}
+              onDragOver={(e) => {
+                if (!editable || !drag.current) return;
+                e.preventDefault();
+                e.stopPropagation();
+                hover(i);
+                e.dataTransfer.dropEffect = "move";
+              }}
+              onDragEnd={() => {
+                drag.current = null;
+                hover(-1);
+              }}
+              onDrop={(e) => {
+                const source = drag.current;
+                if (!editable || !source) return;
+                e.preventDefault();
+                e.stopPropagation();
+                drag.current = null;
+                hover(-1);
+                const from = slides.findIndex((s) => s.id === source);
+                if (from >= 0 && from !== i) {
+                  if (from !== current) go(from);
+                  op("moveSlide", i, source);
+                }
+              }}
               aria-pressed={s === slide}
             >
-              <span>{i + 1}</span>
-              <b>{s.shapes[0]?.text.slice(0, 40) || s.layout}</b>
+              <SlideMini slide={s} v={v} />
+              <span>
+                {i + 1} ·{" "}
+                {s.shapes[0]?.text.slice(0, 40) ||
+                  s.shapes[0]?.chartTitle ||
+                  s.layout}
+              </span>
             </button>
           ))}
         </div>
         <div className="slideDetail scroll">
           <div className="slideStage">{!present && canvas}</div>
           <div className="stack tight pad">
+            {slide.shapes.length > 1 && (
+              <select
+                aria-label={t("Folienobjekt", "Slide object")}
+                value={active?.id || ""}
+                onChange={(e) => select(e.target.value || slide.id + ".notes")}
+              >
+                <option value="">{t("Notizen", "Notes")}</option>
+                {slide.shapes.map((s: Obj) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                    {s.chartTitle || s.text
+                      ? " · " + (s.chartTitle || s.text).slice(0, 45)
+                      : ""}
+                  </option>
+                ))}
+              </select>
+            )}
             {active && (
               <>
                 <span className="caption">
                   {active.name} · {slide.layout}
                 </span>
+                {active.bars && (
+                  <SlidePoints
+                    shape={active}
+                    anchor={anchor}
+                    editable={editable}
+                    activity={activity}
+                    apply={apply}
+                    changed={changed}
+                    select={select}
+                  />
+                )}
                 {active.editable && (
                   <Write
+                    key={active.id}
                     value={active.text}
-                    commit={(x) => op("set", x)}
+                    mark={select}
+                    target={active.id}
+                    range={range}
+                    apply={apply}
+                    activity={activity}
                     label={active.name}
                     disabled={!editable}
+                  />
+                )}
+                {active.table && cell && (
+                  <Write
+                    key={anchor}
+                    target={anchor}
+                    value={active.table[+cell[1] - 1]?.[+cell[2] - 1] ?? ""}
+                    mark={select}
+                    range={range}
+                    apply={apply}
+                    activity={activity}
+                    disabled={!editable}
+                    label={
+                      t("Zelltext", "Cell text") +
+                      " " +
+                      cell[1] +
+                      ", " +
+                      cell[2]
+                    }
                   />
                 )}
                 {editable && (
@@ -558,24 +601,36 @@ export function Slides({
                         key={i}
                         label={["←", "→", "↑", "↓"][i]}
                         onClick={() =>
-                          op("position", {
-                            left: Math.max(0, active.x + x * 100000),
-                            top: Math.max(0, active.y + y * 100000),
-                          })
+                          op(
+                            "position",
+                            bounds(
+                              active,
+                              active.x + x * 100000,
+                              active.y + y * 100000,
+                            ),
+                          )
                         }
                       >
                         {["←", "→", "↑", "↓"][i]}
                       </Icon>
                     ))}
+                    {!active.table && (
+                      <ObjectSize shape={active} v={v} apply={apply} />
+                    )}
                   </div>
                 )}
               </>
             )}
             <Field label={t("Notizen", "Notes")}>
               <Write
+                key={slide.id + ".notes"}
                 label={t("Notizen", "Notes")}
                 value={slide.notes}
-                commit={(x) => op("set", x, slide.id + ".notes")}
+                mark={select}
+                target={slide.id + ".notes"}
+                range={range}
+                apply={apply}
+                activity={activity}
                 disabled={!editable}
               />
             </Field>
@@ -583,26 +638,31 @@ export function Slides({
         </div>
       </div>
       {present && (
-        <Modal
-          title={current + 1 + " / " + slides.length}
+        <SlideShow
+          current={current}
+          total={slides.length}
+          go={go}
           close={() => play(false)}
-          size="wide"
         >
-          <div className="slideStage">{canvas}</div>
-          <div className="row end">
-            <button onClick={() => go(current - 1)} disabled={current === 0}>
-              ←
-            </button>
-            <button
-              onClick={() => go(current + 1)}
-              disabled={current === slides.length - 1}
-            >
-              →
-            </button>
-          </div>
-        </Modal>
+          {canvas}
+        </SlideShow>
       )}
-      {image && <PickImage close={() => show("")} set={(s) => op(image, s)} />}
+      {insert === "chart" && (
+        <InsertChart slide={slide} close={() => inserting("")} insert={add} />
+      )}
+      {insert === "table" && (
+        <InsertTable slide={slide} close={() => inserting("")} insert={add} />
+      )}
+      {image && (
+        <PickImage
+          close={() => show("")}
+          set={(s) =>
+            image === "addPicture"
+              ? add({ op: image, target: slide.id, value: s })
+              : op(image, s)
+          }
+        />
+      )}
     </>
   );
 }
@@ -611,14 +671,42 @@ export function TextEditor({
   editable,
   zoom,
   apply,
+  activity,
   anchor,
   select,
-  query,
-  changed,
-}: EditorProps) {
+  range,
+  codeSource,
+}: EditorProps & { codeSource?: Ref & { local: boolean } }) {
   const h = useHub();
   const ext = h.doc?.name.split(".").at(-1)?.toLowerCase();
+  const calculator =
+    ext === "json" && /"chatbob"\s*:\s*"calculator\.v1"/.test(v.text);
   const [preview, set] = useState(false);
+  const source = useRef<HTMLPreElement>(null);
+  const line = /^L([1-9]\d*)$/.exec(anchor);
+  const content = v.text.replace(/\r\n?/g, "\n");
+  const input = useDraftInput(
+    content,
+    (text) => {
+      const endings = v.text.match(/\r\n|\r|\n/g) || [];
+      let n = 0;
+      return {
+        target: "text",
+        value: text.replace(/\n/g, () => endings[n++] || endings[0] || "\n"),
+      };
+    },
+    apply,
+    activity,
+  );
+  const number = Number(line?.[1]);
+  const lines = !editable && line ? content.split("\n") : [];
+  useEffect(() => {
+    if (!editable && !preview) {
+      source.current
+        ?.querySelector("mark")
+        ?.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  }, [anchor, range?.start, range?.end, editable, preview, v.text]);
   return (
     <>
       <div className="formatBar">
@@ -627,40 +715,74 @@ export function TextEditor({
             ? t("Editor", "Editor")
             : ext === "html"
               ? t("HTML-Vorschau", "HTML preview")
-              : t("Markdown-Vorschau", "Preview Markdown")}
+              : calculator
+                ? t("Interaktiver Rechner", "Interactive calculator")
+                : t("Markdown-Vorschau", "Preview Markdown")}
         </button>
-        {h.can("code") && ["js", "py", "html"].includes(ext || "") && (
-          <button onClick={() => h.open("code", { src: v.text, lang: ext })}>
-            {t("Code-Arbeitsbereich", "Code workspace")}
-          </button>
-        )}
+        {h.can("code") &&
+          codeSource &&
+          ["js", "py", "html", "json"].includes(ext || "") && (
+            <button
+              onClick={() =>
+                h.open("code", { src: v.text, lang: ext, origin: codeSource })
+              }
+            >
+              {t("Code-Arbeitsbereich", "Code workspace")}
+            </button>
+          )}
       </div>
       <div className="textEditor scroll" style={{ fontSize: zoom * 15 + "px" }}>
         {preview ? (
           ext === "html" ? (
             <StaticHtml source={v.text} />
+          ) : calculator ? (
+            <Calculator source={v.text} />
           ) : (
             <Rich text={v.text} />
           )
+        ) : !editable && lines[number - 1] !== undefined ? (
+          <pre
+            className="sourceText"
+            ref={source}
+            tabIndex={0}
+            aria-label={t("Textquelle", "Text source")}
+          >
+            {number > 1 && lines.slice(0, number - 1).join("\n") + "\n"}
+            {range ? (
+              <MarkedText text={lines[number - 1]} range={range} />
+            ) : (
+              <mark>{lines[number - 1]}</mark>
+            )}
+            {number < lines.length && "\n" + lines.slice(number).join("\n")}
+          </pre>
         ) : (
           <textarea
             spellCheck={false}
-            key={v.text}
-            defaultValue={v.text}
+            value={input.text}
+            onChange={(e) => input.change(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                e.stopPropagation();
+                input.cancel();
+              }
+            }}
             readOnly={!editable}
             aria-label={t("Text bearbeiten", "Edit text")}
-            onSelect={(e) =>
-              select(
-                "L" +
-                  e.currentTarget.value
-                    .slice(0, e.currentTarget.selectionStart)
-                    .split("\n").length,
-              )
-            }
-            onBlur={(e) => {
-              if (e.currentTarget.value !== v.text)
-                apply({ target: "text", value: e.currentTarget.value });
+            onSelect={(e) => {
+              const {
+                selectionStart: start,
+                selectionEnd: end,
+                value,
+              } = e.currentTarget;
+              if (value !== content) return;
+              const prev = value.slice(0, start);
+              const key = "L" + prev.split("\n").length;
+              const offset = prev.lastIndexOf("\n") + 1;
+              const finish = value.indexOf("\n", start);
+              const row = value.slice(offset, finish < 0 ? undefined : finish);
+              select(textAnchor(key, row, start - offset, end - offset));
             }}
+            onBlur={input.blur}
           />
         )}
       </div>
@@ -670,6 +792,9 @@ export function TextEditor({
 export function PDF({
   file,
   ocrAllowed = false,
+  canDownload = false,
+  canUse = false,
+  ops = [],
   anchor,
   select,
   editable,
@@ -678,11 +803,21 @@ export function PDF({
   zoom,
   query,
   ext,
-}: EditorProps & { file: Ref; ocrAllowed?: boolean }) {
+}: EditorProps & {
+  file: Ref;
+  ocrAllowed?: boolean;
+  canDownload?: boolean;
+  canUse?: boolean;
+  ops?: Obj[];
+}) {
   const pages = v.pages || [],
     requested = /^PDF[1-9]\d{0,3}$/.test(anchor) ? Number(anchor.slice(3)) : 1,
     i = pages.length && requested > pages.length ? 1 : requested;
   const [rect, mark] = useState<number[]>(),
+    [extract, openExtract] = useState(false),
+    [area, draw] = useState(
+      () => !window.matchMedia("(pointer: coarse)").matches,
+    ),
     [retry, again] = useState(0),
     [result, setResult] = useState<{
       key: string;
@@ -690,12 +825,29 @@ export function PDF({
       error?: string;
       status?: number;
     }>();
-  const key = "files/" + file.id + "/preview?rev=" + file.rev + "&page=" + i;
+  const path = "files/" + file.id + "/preview?rev=" + file.rev + "&page=" + i;
+  const changes = JSON.stringify(ops.filter((op) => op.target === "PDF" + i));
+  const key = path + changes;
+  const selecting = ext === "pdf" && (editable || (canUse && canDownload));
+  const valid = rect && rect[2] > 0.001 && rect[3] > 0.001;
+  const start = useRef<number[] | undefined>(undefined);
   useEffect(() => {
     const request = new AbortController();
     let src = "";
+    start.current = undefined;
+    mark(undefined);
     setResult(undefined);
-    void call<Blob>(key, "GET", undefined, request.signal, true)
+    const render =
+      changes === "[]"
+        ? call<Blob>(path, "GET", undefined, request.signal, true)
+        : call<Blob>(
+            "files/" + file.id + "/pdf/page",
+            "POST",
+            { base: file.rev, changes: JSON.parse(changes), page: i },
+            request.signal,
+            true,
+          );
+    void render
       .then((blob) => {
         if (request.signal.aborted) return;
         src = URL.createObjectURL(blob);
@@ -710,12 +862,11 @@ export function PDF({
       if (src) URL.revokeObjectURL(src);
     };
   }, [key, retry]);
-  const start = useRef<number[] | undefined>(undefined);
   const h = useHub();
   useEffect(() => {
-    if (query && pages.length) {
+    if (query.trim() && pages.length) {
       const p = pages.find((p: Obj) =>
-        p.text.toLowerCase().includes(query.toLowerCase()),
+        p.text.toLowerCase().includes(query.trim().toLowerCase()),
       );
       if (p) move(p.page);
     }
@@ -729,12 +880,44 @@ export function PDF({
       file={file}
       index={i}
       move={move}
+      query={query}
       pages={pages}
       ocrAllowed={ocrAllowed}
       tools={
         <>
-          {ext === "pdf" && h.catalog.services.ocr && (
+          {ext === "pdf" && canDownload && (
             <button
+              type="button"
+              disabled={!!ops.length}
+              title={
+                ops.length
+                  ? t(
+                      "Zuerst Änderungen speichern oder verwerfen",
+                      "Save or discard changes first",
+                    )
+                  : undefined
+              }
+              onClick={() => openExtract(true)}
+            >
+              <FileOutput />
+              {t("Auszug", "Extract")}
+            </button>
+          )}
+          {selecting && (
+            <Icon
+              label={t("Bereich auswählen", "Select area")}
+              aria-pressed={area}
+              onClick={() => {
+                draw(!area);
+                mark(undefined);
+              }}
+            >
+              <Scan />
+            </Icon>
+          )}
+          {ext === "pdf" && canUse && h.catalog.services.ocr && (
+            <button
+              disabled={!!ops.length}
               onClick={() =>
                 h.open("helper", {
                   body: {
@@ -762,7 +945,7 @@ export function PDF({
               </Icon>
               <Icon
                 label={t("Markieren", "Highlight")}
-                disabled={!rect}
+                disabled={!valid}
                 onClick={() =>
                   apply({ target: "PDF" + i, op: "highlight", value: "", rect })
                 }
@@ -771,10 +954,10 @@ export function PDF({
               </Icon>
               <Icon
                 label={t("Kommentieren", "Comment")}
-                disabled={!rect}
+                disabled={!valid}
                 onClick={() => {
                   const s = prompt(t("Kommentar", "Comment"));
-                  if (s)
+                  if (s?.trim())
                     apply({ target: "PDF" + i, op: "note", value: s, rect });
                 }}
               >
@@ -828,8 +1011,11 @@ export function PDF({
       ) : (
         <div
           className="pdfPage"
+          data-area={area && selecting}
           style={{ width: zoom * 100 + "%" }}
           onPointerDown={(e) => {
+            if (!area || !selecting || e.button !== 0 || !e.isPrimary) return;
+            mark(undefined);
             const r = e.currentTarget.getBoundingClientRect();
             start.current = [
               (e.clientX - r.left) / r.width,
@@ -838,7 +1024,7 @@ export function PDF({
             e.currentTarget.setPointerCapture(e.pointerId);
           }}
           onPointerMove={(e) => {
-            if (!start.current || !e.buttons) return;
+            if (!start.current || !e.buttons || !e.isPrimary) return;
             const [x, y] = start.current,
               r = e.currentTarget.getBoundingClientRect(),
               a = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
@@ -851,6 +1037,10 @@ export function PDF({
             ]);
           }}
           onPointerUp={() => (start.current = undefined)}
+          onPointerCancel={() => {
+            start.current = undefined;
+            mark(undefined);
+          }}
         >
           <img
             draggable={false}
@@ -878,6 +1068,17 @@ export function PDF({
             />
           )}
         </div>
+      )}
+      {extract && canDownload && !ops.length && (
+        <PdfExtract
+          file={file}
+          pages={pages}
+          query={query}
+          index={i}
+          rect={valid ? rect : undefined}
+          canUse={canUse}
+          close={() => openExtract(false)}
+        />
       )}
     </PdfPages>
   );

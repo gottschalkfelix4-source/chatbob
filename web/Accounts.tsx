@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { ArrowRightLeft, Download, FileUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRightLeft, Download, FileUp, TicketX } from "lucide-react";
 import {
+  call,
   date,
   good,
   invalidate,
@@ -12,7 +13,7 @@ import {
   t,
   type Obj,
 } from "./api";
-import { Action, CheckBox, Field, Issue, Modal } from "./ui";
+import { Action, Busy, CheckBox, Field, Issue, Modal } from "./ui";
 import { useHub } from "./state";
 
 type Close = { close: () => void };
@@ -516,12 +517,138 @@ function Lifecycle({ data, close }: { data: Obj } & Close) {
   );
 }
 
+function OpenCodes({ close }: Close) {
+  const [offset, move] = useState(0),
+    [revision, refresh] = useState(0);
+  const [data, show] = useState<Obj>(),
+    [error, fail] = useState<Error>();
+  const reload = () => refresh((n) => n + 1);
+  useEffect(() => {
+    // Keep active invitation metadata outside the shared page cache.
+    const request = new AbortController();
+    show(undefined);
+    fail(undefined);
+    void call<Obj>(
+      "admin/tickets?offset=" + offset,
+      "GET",
+      undefined,
+      request.signal,
+    )
+      .then((result) => {
+        if (request.signal.aborted) return;
+        if (offset > 0 && !result.items.length) move(Math.max(0, offset - 30));
+        else show(result);
+      })
+      .catch((err) => {
+        if (!request.signal.aborted) fail(err);
+      });
+    return () => request.abort();
+  }, [offset, revision]);
+  return (
+    <Modal
+      title={t("Offene Einmalcodes", "Pending one-time codes")}
+      close={close}
+      size="medium"
+    >
+      <div className="stack">
+        <p>
+          {t(
+            "Hier kannst du noch gültige Einladungen und Wiederherstellungscodes widerrufen. Den Code selbst siehst du nur bei der Erstellung.",
+            "Revoke unexpired invitations and recovery codes here. The code itself is only shown at creation.",
+          )}
+        </p>
+        {data?.closed && (
+          <p role="status">
+            {t(
+              "Die Registrierung ist geschlossen. Einladungen sind erst nach erneuter Freigabe und nur bis zum Ablauf nutzbar.",
+              "Registration is closed. Invitations can only be used after reopening and before they expire.",
+            )}
+          </p>
+        )}
+        {error ? (
+          <Issue error={error} retry={reload} />
+        ) : !data ? (
+          <Busy />
+        ) : data.items.length === 0 ? (
+          <p role="status">{t("Keine offenen Codes", "No pending codes")}</p>
+        ) : (
+          <div className="dataList">
+            {data.items.map((row: Obj) => (
+              <div className="entry" key={row.revision}>
+                <div className="entryName grow">
+                  <strong>{row.email}</strong>
+                  <small>
+                    {row.kind === "invite"
+                      ? t("Einladung", "Invitation")
+                      : t("Wiederherstellung", "Recovery")}{" "}
+                    · {t("Gültig bis", "Expires")} {date(row.expires)}
+                  </small>
+                  {row.groups.length > 0 && (
+                    <small>{row.groups.join(" · ")}</small>
+                  )}
+                </div>
+                <Action
+                  className="danger"
+                  aria-label={t("Widerrufen", "Revoke") + " · " + row.email}
+                  onRun={async () => {
+                    if (
+                      !confirm(
+                        row.email +
+                          " · " +
+                          t(
+                            "Einmalcode unwiderruflich sperren?",
+                            "Permanently revoke this code?",
+                          ),
+                      )
+                    )
+                      return;
+                    try {
+                      await post("admin/tickets/" + row.kind + "/revoke", {
+                        email: row.email,
+                        revision: row.revision,
+                      });
+                      good(t("Code widerrufen", "Code revoked"));
+                    } finally {
+                      reload();
+                    }
+                  }}
+                >
+                  {t("Widerrufen", "Revoke")}
+                </Action>
+              </div>
+            ))}
+          </div>
+        )}
+        {data && (
+          <div className="row wrap">
+            <button onClick={reload}>{t("Aktualisieren", "Refresh")}</button>
+            {(offset > 0 || data.more) && (
+              <>
+                <button disabled={!offset} onClick={() => move(offset - 30)}>
+                  {t("Zurück", "Back")}
+                </button>
+                <button disabled={!data.more} onClick={() => move(offset + 30)}>
+                  {t("Weiter", "Next")}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 export default function Accounts({ data }: { data: Obj }) {
   const [mode, show] = useState("");
   const close = () => show("");
   return (
     <>
       <div className="formbar">
+        <button onClick={() => show("codes")}>
+          <TicketX />
+          {t("Offene Einmalcodes", "Pending one-time codes")}
+        </button>
         <button onClick={() => show("import")}>
           <FileUp />
           {t("CSV-Import", "CSV import")}
@@ -550,6 +677,7 @@ export default function Accounts({ data }: { data: Obj }) {
         </button>
       </div>
       {mode === "import" && <Import close={close} />}
+      {mode === "codes" && <OpenCodes close={close} />}
       {mode === "lifecycle" && <Lifecycle data={data} close={close} />}
     </>
   );

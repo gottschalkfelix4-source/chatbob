@@ -51,7 +51,10 @@ class Start(BaseModel):
     parent: str | None = None
     project: str | None = None
     assistant: str | None = None
+    assistantRevision: int | None = Field(default=None, ge=1, le=2**53)
+    assistantRelease: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     collection: str | None = None
+    collectionRevision: int | None = Field(default=None, ge=1, le=2**53, strict=True)
     files: list[Reference] = Field(default_factory=list, max_length=25)
     temporary: bool = False
     local: bool = False
@@ -109,7 +112,10 @@ def _resolve(c, sid, scope):
         temporary=scope.temporary,
         local=scope.local,
         assistant=scope.assistant,
+        assistantRevision=scope.assistantRevision,
+        assistantRelease=scope.assistantRelease,
         collection=scope.collection,
+        collectionRevision=scope.collectionRevision,
         files=[r.model_dump() for r in scope.files],
         noPersonal=True,
         continueFiles=False,

@@ -1,5 +1,12 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useState, Component, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  Component,
+  type ReactNode,
+} from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import "@fontsource-variable/inter/index.css";
 import "@fontsource/ibm-plex-mono/400.css";
@@ -59,6 +66,22 @@ function Auth({
     [busy, setBusy] = useState(false),
     [otp, second] = useState(false),
     [visible, show] = useState(false);
+  const alertId = useId();
+  const form = useRef<HTMLFormElement>(null);
+  const lastMode = useRef(mode);
+  useEffect(() => {
+    // Keep correction keyboard-accessible after a rejected sign-in, even
+    // when the submitting button was temporarily disabled.
+    if (error && mode === "login") {
+      form.current
+        ?.querySelector<HTMLInputElement>(
+          otp ? 'input[name="otp"]' : 'input[name="password"]',
+        )
+        ?.focus();
+    } else if (lastMode.current !== mode)
+      form.current?.querySelector<HTMLInputElement>("input")?.focus();
+    lastMode.current = mode;
+  }, [mode, error, otp]);
   const setup = mode === "setup",
     signup = mode === "register",
     reset = mode === "reset";
@@ -118,14 +141,23 @@ function Auth({
                 {boot.office && (
                   <span>
                     <Check />
-                    Office
+                    {t("Office-Socket vorhanden", "Office socket present")}
                   </span>
                 )}
               </div>
+              {!boot.office && (
+                <small>
+                  {t(
+                    "Office-Konvertierung ist optional. Derzeit wurde kein Office-Socket gefunden.",
+                    "Office conversion is optional. No Office socket was detected.",
+                  )}
+                </small>
+              )}
             </>
           )}
           <form
             className="stack"
+            ref={form}
             key={mode}
             onSubmit={async (e) => {
               e.preventDefault();
@@ -230,12 +262,16 @@ function Auth({
                     mode === "login" ? "current-password" : "new-password"
                   }
                   type={visible ? "text" : "password"}
+                  aria-describedby={
+                    error && !otp && mode === "login" ? alertId : undefined
+                  }
                   name="password"
                   minLength={mode !== "login" ? 12 : 1}
                   required
                 />
                 <Icon
                   label={t("Passwort anzeigen", "Show password")}
+                  aria-pressed={visible}
                   onClick={() => show(!visible)}
                 >
                   {visible ? <EyeOff /> : <Eye />}
@@ -252,6 +288,7 @@ function Auth({
                 <input
                   autoFocus
                   name="otp"
+                  aria-describedby={error ? alertId : undefined}
                   autoComplete="one-time-code"
                   required
                 />
@@ -270,7 +307,7 @@ function Auth({
                 </select>
               </Field>
             )}
-            {error && <Issue error={error} />}
+            {error && <Issue id={alertId} error={error} />}
             <button type="submit" className="primary tall" disabled={busy}>
               {busy
                 ? t("Einen Moment …", "Please wait…")
@@ -415,7 +452,8 @@ function Root() {
       try {
         const scope = new URL("./task-notifications/", document.baseURI).href;
         const expected = new URL("./task-worker.js", document.baseURI).href;
-        const registration = await navigator.serviceWorker.getRegistration(scope);
+        const registration =
+          await navigator.serviceWorker.getRegistration(scope);
         if (
           registration?.scope === scope &&
           registration.active?.scriptURL === expected

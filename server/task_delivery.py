@@ -9,7 +9,9 @@ import json
 import logging
 import re
 import secrets
+from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import http_ece
 import jwt
@@ -124,21 +126,34 @@ def email_connection(c, p, cfg):
     return co
 
 
+def actor(c, p, owner=None, *, tasks=True):
+    """Resolve the current cookie and optional UI account binding under this transaction."""
+    user = current(c, p.session)
+    check(
+        user.scope is None and user.id == p.id and (owner is None or owner == user.id),
+        "Anmeldung geändert · Ansicht neu öffnen",
+        403,
+    )
+    if tasks:
+        user.need("tasks")
+    return user
+
+
 def configuration(c):
     return c.setting("task_delivery", {})
 
 
 @router.get("/task-channels/config")
-def config(p: User):
-    p.require_admin()
+def config(p: User, owner: str | None = None):
     with db() as c:
+        actor(c, p, owner, tasks=False).require_admin()
         return {k: v for k, v in configuration(c).items() if k != "vapid"}
 
 
 @router.put("/task-channels/config")
-def update_config(body: Configuration, p: User):
+def update_config(body: Configuration, p: User, owner: str | None = None):
     with db(True) as c:
-        user = current(c, p.session)
+        user = actor(c, p, owner, tasks=False)
         user.require_admin()
         user.recent()
         old = configuration(c)
@@ -211,9 +226,9 @@ def describe_target(c, p, kind, oid, preview=False):
 
 
 @router.get("/task-channels")
-def channels(p: User):
-    p.need("tasks")
+def channels(p: User, owner: str | None = None):
     with db() as c:
+        p = actor(c, p, owner)
         cfg = configuration(c)
         result = {"email": False, "push": False, "revision": cfg.get("revision", 0), "items": []}
         for kind in ("email", "push"):
@@ -248,10 +263,16 @@ def channels(p: User):
 
 
 @router.delete("/task-channels/{oid}")
-def remove(oid: str, p: User):
+def remove(oid: str, p: User, owner: str | None = None):
     with db(True) as c:
+        p = actor(c, p, owner)
         check(
-            c.run("DELETE FROM task_channels WHERE id=? AND owner=?", oid, p.id),
+            c.run(
+                "DELETE FROM task_channels WHERE id=? AND owner=? AND (session IS NULL OR session=?)",
+                oid,
+                p.id,
+                p.session,
+            ),
             "Kanal nicht vorhanden",
             404,
         )
@@ -331,14 +352,32 @@ async def deliver(prepared, kind, guard):
 
 def charge(c, p, kind, cfg, co, key):
     bill, _ = reserve(c, p, {"cost": cfg[kind + "Price"]}, conn=co)
-    record(c, key, {"owner": p.id, "model": "task-" + kind, "reservation": bill}, False, 0, None)
+    record(
+        c,
+        key,
+        {"owner": p.id, "model": "task-" + kind, "reservation": {**bill, "_held": True}},
+        False,
+        0,
+        None,
+    )
+
+
+def settle(key):
+    # The request may have been accepted even when the acknowledgement is
+    # missing. Keep its estimated cost but free the concurrent slot on exit.
+    with db(True) as c:
+        c.run(
+            "UPDATE usage SET counters=json_remove(counters,'$._held'), duration=max(0,?-at) WHERE id=? AND json_extract(counters,'$._held')=1",
+            now(),
+            key,
+        )
 
 
 @router.post("/task-channels/challenge")
-async def challenge(body: Challenge, p: User):
+async def challenge(body: Challenge, p: User, owner: str | None = None):
     check(body.consent, "Testzustellung ausdrücklich anfordern", 428)
     with db(True) as c:
-        user = current(c, p.session)
+        user = actor(c, p, owner)
         user.recent()
         cfg, co, binding = transport(c, user, body.kind)
         check(cfg["revision"] == body.revision, "Einstellungen geändert · Ziel erneut prüfen", 409)
@@ -394,7 +433,7 @@ async def challenge(body: Challenge, p: User):
 
     def authorize():
         with db(True) as c:
-            user = current(c, p.session)
+            user = actor(c, p, owner)
             row, cfg, co = get_channel(c, user, oid, False)
             check(not row["verified"] and row["created"] > now() - VALID_FOR, "Code abgelaufen", 409)
             charge(c, user, row["kind"], cfg, co, oid)
@@ -408,13 +447,15 @@ async def challenge(body: Challenge, p: User):
         if isinstance(exc, HTTPException):
             raise
         raise HTTPException(504, UNKNOWN) from None
+    finally:
+        settle(oid)
     return {"id": oid, "state": "submitted"}
 
 
 @router.post("/task-channels/verify")
-def verify(body: Proof, p: User):
+def verify(body: Proof, p: User, owner: str | None = None):
     with db(True) as c:
-        user = current(c, p.session)
+        user = actor(c, p, owner)
         row, _, _ = get_channel(c, user, body.id, False)
         check(
             not row["verified"] and row["created"] > now() - VALID_FOR and row["attempts"] < 5,
@@ -433,9 +474,36 @@ def verify(body: Proof, p: User):
     return {"ok": True}
 
 
+def within_window(schedule, due, stamp):
+    """No catch-up or late channel handoff on an explicitly excluded local day."""
+    if due < 0 or stamp <= due:
+        return True
+    wall = datetime.fromtimestamp(stamp / 1000, ZoneInfo(schedule["zone"])).replace(tzinfo=None)
+    if wall.date().isoformat() in schedule.get("exceptDates", []):
+        return False
+    return not (
+        stamp - due > 60_000 and schedule.get("until") and wall > datetime.fromisoformat(schedule["until"])
+    )
+
+
+def task_project(c, user, project, source=None):
+    """Resolve the current project boundary without ever inheriting its audience."""
+    if project is None:
+        return None
+    user.need("tasks")
+    check(isinstance(project, str) and project and user.scope is None, "Projekt nicht verfügbar", 404)
+    item = require(c, user, project, "project", "use")
+    check(not item["expires"] and not item["meta"].get("archive"), "Projekt nicht verfügbar", 404)
+    if source:
+        f = require(c, user, source, "file", "use")
+        check(not f["expires"] and f["project"] == project, "Datei gehört nicht zum Projekt", 404)
+    return {"id": project, "name": item["name"], "rev": item["rev"], "local": policy_local(c, item)}
+
+
 def eligibility(c, oid):
     job = c.one(
-        """SELECT d.*,t.schedule,t.source,t.rev,t.state AS task_state,r.rev AS run_rev
+        """SELECT d.*,t.schedule,t.source,t.rev,t.state AS task_state,r.rev AS run_rev,
+        (t.last=r.executed AND json_extract(r.detail,'$.timeChoice') IS NOT NULL) AS clock_paused
         FROM task_outbox d JOIN tasks t ON t.id=d.task AND d.owner=t.owner
         JOIN runs r ON r.task=d.task AND r.due=d.due
         JOIN notifications n ON n.id=d.notification AND n.owner=d.owner AND n.task=d.task
@@ -445,13 +513,19 @@ def eligibility(c, oid):
     check(
         job
         and job["rev"] == job["run_rev"]
-        and (job["task_state"] in ("active", "done") or (job["task_state"] == "paused" and job["due"] < 0)),
+        and (
+            job["task_state"] in ("active", "done")
+            or (job["task_state"] == "paused" and (job["due"] < 0 or job["clock_paused"]))
+        ),
         "Aufgabe geändert",
         409,
     )
     user = principal(c, job["owner"])
     user.need("tasks")
     schedule = decode(job["schedule"])
+    project = task_project(c, user, schedule.get("project"), job["source"])
+    check(not project or not project["local"], "Nur lokal · externe Zustellung gesperrt")
+    check(within_window(schedule, job["due"], now()), "Zustellfenster abgelaufen", 409)
     check(
         not schedule.get("local") and job["channel"] == schedule.get("destination"), "Zustellung gesperrt"
     )
@@ -533,6 +607,9 @@ async def dispatch_once():
         logger.warning("task delivery failed (%s)", type(exc).__name__)
         status = "unknown" if sent else "failed"
         reason = UNKNOWN if sent else FAILURE
+    finally:
+        if sent:
+            settle(oid)
     with db(True) as c:
         c.run(
             "UPDATE task_outbox SET state=?,updated=?,reason=? WHERE id=? AND state='sending'",

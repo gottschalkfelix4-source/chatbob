@@ -9,6 +9,21 @@
 
 [Desktop mit Arbeitsmappe](screens/desktop/voice.png) · [360 px breiter Bildschirm](screens/mobile/voice.png)
 
+### Wenn die Aufnahme nicht startet
+
+Drücke einmal auf **Diktieren** oder **Sprachchat**. Während der Browser die Freigabe prüft, zeigt die Fokusansicht „Warte auf Mikrofon“. Du kannst bereits auflegen. Eine nachträgliche Freigabe öffnet das Gespräch dann nicht wieder. Bei einem Fehler bleibt das Eingabefeld für Text nutzbar.
+
+| Anzeige | Was hilft |
+| --- | --- |
+| HTTPS oder localhost erforderlich | Verwende die vertrauenswürdige HTTPS-Adresse deiner Installation. Eine unverschlüsselte LAN-Adresse wie `http://192.168.1.20` reicht für die Mikrofonfreigabe nicht aus. |
+| Die Website-Richtlinie sperrt das Mikrofon | Öffne die Anwendung direkt im Browser. Bei eigener Installation prüfe, ob Reverse-Proxy oder Einbettung den Mikrofonzugriff verbieten. Belasse die Freigabe auf dem eigenen Ursprung. |
+| Mikrofon gesperrt | Prüfe die Berechtigung dieser Website und den Mikrofonzugriff des Browsers in den Geräteeinstellungen. |
+| Mikrofon belegt oder getrennt | Schließe andere Aufnahmeprogramme oder verbinde das Gerät wieder. Starte die Aufnahme erneut. |
+| Gewähltes Mikrofon nicht verfügbar | **Einmal mit Standardmikrofon starten** verwendet für diese Sitzung den Systemstandard. Die gespeicherte Auswahl bleibt erhalten. Zum dauerhaften Ändern öffne **Einstellungen → Sprache**. |
+| Audiomodul konnte nicht geladen werden | Prüfe die Auslieferung von `capture.js` über denselben Ursprung einschließlich eines möglichen Pfadpräfixes. |
+
+Die Sprechtaste schaltet die Mikrofonspur nur für die Dauer des Drückens frei. Sehr kurze Tastendrücke unter 160 ms verwirft Chatbob. Bei Fokusverlust während des Drückens entfällt die noch offene Aufnahme. Die Browserfreigabe endet beim Auflegen.
+
 ### Fokusansicht im klassischen Sprachchat
 
 Der Sprachchat öffnet direkt die große Kugel. Bei geöffneten Dokumenten oder Anhängen startet er kompakt. Mit den Pfeilen wechselst du zwischen beiden Ansichten, ohne das Gespräch zu unterbrechen. Das Kreuz verkleinert die Ansicht. Zum Beenden drückst du auf den roten Hörer.
@@ -19,7 +34,7 @@ Die **Untertitel** zeigen den erkannten Satz oder den aktuellen Antwortabschnitt
 
 **Verlauf** zeigt bis zu 30 eigene Frage-Antwort-Paare des aktuellen Sprachgesprächs im aktiven Chat-Zweig. Tippe auf einen Beitrag, um zur entsprechenden Nachricht im Chat zu springen. Beim Zurückscrollen hält die Liste deine Leseposition. „Zum neuesten Beitrag“ setzt das Mitlesen fort. Bei unterbrochenen Antworten lässt sich die ungefähre Wiedergabegrenze aufklappen. Nach dem Auflegen beginnt die nächste Sprachsitzung mit leerer Liste. Die regulären Nachrichten unterliegen weiterhin den Aufbewahrungsregeln des Chats. Die Fokusansicht legt keine zusätzliche Transkriptdatei an.
 
-**Kontext** zeigt die gewählten Sprachdienste, das Chatmodell, den Aufnahmemodus und gegebenenfalls das geöffnete Dokument mit seiner aktuellen Auswahl. Ändert sich die Markierung während einer gesprochenen Frage, verwirft Chatbob das Erkennungsergebnis. Die Zelladresse wird für diesen Vergleich im Browser gehalten. Nach einem Änderungsvorschlag bleibt das Mikrofon aus, bis du „Weiter zuhören“ wählst.
+**Kontext** zeigt die gewählten Sprachdienste, das Chatmodell, den Aufnahmemodus und gegebenenfalls das geöffnete Dokument mit seiner aktuellen Auswahl. Chatbob vergleicht die Auswahl vor jeder Übertragung und erneut beim Eintreffen des Transkripts. Bei einem Zellwechsel bleiben noch ausstehende Aufnahmen im Browser. Ein bereits angefordertes Ergebnis wird verworfen. Die Zelladresse wird für diesen Vergleich im Browser gehalten. Nach einem Änderungsvorschlag bleibt das Mikrofon aus, bis du „Weiter zuhören“ wählst.
 
 Im klassischen Sprachchat öffnet „Öffne die Datei Kosten“ eine eindeutig passende angehängte oder bereits geöffnete Datei. „Öffne einen Entwurf namens Prüfliste“ öffnet ein vorausgefülltes Formular für ein neues Dokument. Beide Befehle beenden die Aufnahme, bevor der Kontext wechselt. Sie übermitteln keine Chatfrage und speichern nichts. Bei einem Diktat bleiben diese Sätze normaler Eingabetext. Nur die endgültige Transkription kann einen solchen Befehl auslösen.
 
@@ -64,7 +79,7 @@ Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien un
 
 ### Vertraulichkeit, Abbruch und Grenzen
 
-* Der Browser verarbeitet Audioblöcke von 20 ms, im Freisprechen mit höchstens 260 ms Vorlauf. Die Aufnahme endet nach maximal 50 Sekunden oder bei hoher Abtastrate früher. Am Limit erscheint der Text zur Prüfung im Eingabefeld. Die Sprechtaste übermittelt keine Blöcke vor dem Drücken.
+* Der Browser verarbeitet Audioblöcke von 20 ms, im Freisprechen mit höchstens 260 ms Vorlauf. Abtastraten über 48 kHz werden im Browser auf 48 kHz reduziert. Damit passt die vollständige Aufnahme von maximal 50 Sekunden in das Limit von 6 MiB. Am Limit erscheint der Text zur Prüfung im Eingabefeld. Die Sprechtaste übermittelt keine Blöcke vor dem Drücken.
 * Zusätzliche Teilaufnahmen sind standardmäßig aus. Wer diese Option aktiviert, erhält nach gut drei Sekunden und danach in wachsenden Abständen vorläufige Transkriptionen. Dabei wird der bisherige Ausschnitt erneut übermittelt. Nur das endgültige Ergebnis gelangt als Frage in den Chat. Teilaufnahmen können separat berechnet werden.
 * Chatbob verarbeitet Mikrofon-WAVs im Arbeitsspeicher und entfernt Zusatzdaten vor der Weitergabe. Sie werden weder als Datei noch als Chatnachricht gespeichert. Ein bewusst hochgeladener Audioclip ist dagegen eine normale Datei. Seine Transkription aktualisiert die Suchdaten dieser Version. Diktattext unterliegt der Entwurfsspeicherung, versendeter Text dem Chatverlauf und ein temporärer Chat seiner eigenen Ablaufzeit. Externe Dienste haben eigene Speicher- und Abrechnungsregeln.
 * Anfragen enthalten das bestätigte Ziel, die Verbindungsrevision, das Dienstmodell und die betroffenen Ressourcen. Der Server prüft Berechtigung und lokale Bindung vor der Weitergabe, während des Wartens und vor Rückgabe. Pro Host serialisiert der Server die Aufrufe. Bei gemeinsamem Host kann die erste Synthese deshalb bis zum Ende eines laufenden Chatstreams warten. Bei getrennten Zielen startet sie schon mit dem ersten passenden Satz.
@@ -75,6 +90,21 @@ Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien un
 * Minutenkontingente berücksichtigen die tatsächliche Mikrofonlaufzeit pro Aufruf und Schätzungen für Sprachausgabe. Ist ein Minutenlimit aktiv, müssen auch hochgeladene Audiodateien als prüfbares PCM-WAV vorliegen. Ein hartes Kostenlimit blockiert Anfragen mit unbekanntem Preis.
 
 ## Prüfprotokoll
+
+Am 29.12.2026 bestanden 27 Chromium-Prüfungen zur klassischen Sprachsteuerung, acht zum [direkten Sprachkanal](REALTIME.md) und sieben [integrierte Fälle](VOICE-CHECKS.md). Die neue Mikrofonprüfung simuliert unsicheres HTTP, eine sperrende Website-Richtlinie, fehlende Browserfunktionen, ein belegtes Gerät, einen veralteten Geräteeintrag, eine späte Freigabe und ein getrenntes Mikrofon. Beim Diktat erschien der vorläufige Text zuerst im Sprachbalken. Nur die endgültige Fassung gelangte in den Entwurf. Eine absichtlich verspätete Zwischenfassung erzeugte keine zweite Chatfrage.
+
+Im Test der Bildvorschau wurden Kamera und Bildschirm durch künstlich erzeugte Videospuren ersetzt. Während des Vorschaudialogs blieb die Sprachspur deaktiviert. Nach dem Schließen des Kameradialogs lief sie in der gleichen Sitzung weiter. Nach dem Auflegen während der Bildschirmvorschau blieb sie beendet. Es erfolgte weder eine Bildübertragung noch eine Transkription.
+
+Die 36 Unit-Tests umfassen Frequenzen von 8 bis 192 kHz. Die API-Prüfungen für klassische und direkte Sprache bestanden in 14 Fällen. Der optionale Test mit veröffentlichtem Loopback-Port war deaktiviert. Die integrierte Reihe nutzte stattdessen einen Sprachcontainer ohne Netzwerk. Der reine Browser-Steuertest mit 20 künstlichen Signalen erreichte p95 von 0,3 ms zwischen erkannter Unterbrechung und Pausieren und 160,9 ms ab dem Aktivieren der Signalquelle. Die Messung bis zur Stille mit lokal erzeugten gesprochenen Rückfragen ergab [p95 von 182,7 ms](VOICE-CHECKS.md#wiederholung-am-29122026).
+
+```sh
+uv run --offline --frozen python -m pytest -q tests/test_voice.py tests/test_realtime.py
+npx vitest run web/microphone.test.ts web/audioGate.test.ts web/realtimeAudio.test.ts web/VoiceFocus.test.ts web/voiceCommands.test.ts
+npx playwright test --config tests/voice/playwright.config.ts
+npx playwright test --config tests/voice/realtime.config.ts
+```
+
+### Frühere Prüfungen
 
 Für 0.6.1 prüfen die Chromium-Tests zusätzlich das Öffnen, Verkleinern und Wiederherstellen der Kugel, die Änderung der gerenderten Bildpunkte und den Wechsel zu reduzierter Bewegung während des Gesprächs. Ein weiterer Test aktiviert die [persönliche Automatik](MEMORY-CHECKS.md), lässt eine Vorliebe aus einer simulierten Spracherkennung übernehmen und entfernt sie wieder. Für die automatisierten Abläufe wird kein echtes Mikrofon benötigt.
 

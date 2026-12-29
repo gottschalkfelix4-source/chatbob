@@ -17,16 +17,27 @@ import {
   PinOff,
   SlidersHorizontal,
 } from "lucide-react";
-import { t, lang, type Obj } from "./api";
+import { t, region as locale, type Obj } from "./api";
 import { Icon, Drop, Modal } from "./ui";
+import { WorkbookChart } from "./WorkbookChart";
+import { SheetSort } from "./SheetSort";
+import { CsvSummary, type CsvSource } from "./CsvSummary";
 import "./grid.css";
 import { useHub } from "./state";
+import {
+  useDraftInput,
+  type ApplyDraft,
+  type FieldActivity,
+} from "./useDraftInput";
 
 export interface EditorProps {
+  csvFile?: CsvSource;
   v: Obj;
   anchor: string;
+  range?: { key: string; start: number; end: number };
   select: (s: string) => void;
-  apply: (op: Obj) => void;
+  apply: ApplyDraft;
+  activity: FieldActivity;
   editable: boolean;
   zoom: number;
   ext: string;
@@ -53,6 +64,9 @@ export function display(c: Obj | undefined, locale: string) {
   if (!c || c.value == null) return c?.state === "unknown" ? "#?" : "";
   if (c.type === "d")
     return new Date(c.value).toLocaleDateString(locale, {
+      // ISO date-only strings are parsed at UTC midnight. A worksheet day
+      // must not move to the previous day in a browser west of UTC.
+      timeZone: /^\d{4}-\d\d-\d\d$/.test(c.value) ? "UTC" : undefined,
       day: "2-digit",
       month: "2-digit",
       year: "numeric",
@@ -74,44 +88,6 @@ export function display(c: Obj | undefined, locale: string) {
     minimumFractionDigits: fmt.includes(".00") ? 2 : 0,
   });
 }
-function Chart({ chart }: { chart: Obj }) {
-  const max = Math.max(1, ...chart.data.map((a: Obj) => Math.abs(+a.value)));
-  return (
-    <figure className="chart">
-      <figcaption>{chart.title || chart.range}</figcaption>
-      <div className="plot">
-        {chart.data.slice(0, 40).map((a: Obj, i: number) => (
-          <div className="column" key={i} title={a.name + " · " + a.value}>
-            <div
-              className="bar"
-              style={{
-                height: Math.max(1, (Math.abs(+a.value) / max) * 80) + "%",
-              }}
-            >
-              <span>{Number(a.value).toLocaleString(lang)}</span>
-            </div>
-            <b className="ellipsis">{a.name}</b>
-          </div>
-        ))}
-      </div>
-      <details>
-        <summary>
-          {t("Datentabelle", "Data table")} · {chart.range}
-        </summary>
-        <table>
-          <tbody>
-            {chart.data.map((a: Obj, i: number) => (
-              <tr key={i}>
-                <th>{a.name}</th>
-                <td>{a.value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </details>
-    </figure>
-  );
-}
 function range(first: string, last: string) {
   const [a, b] = coord(first),
     [c, d] = coord(last);
@@ -123,16 +99,102 @@ function range(first: string, last: string) {
     Math.max(b, d)
   );
 }
-function asNumber(n: any) {
-  if (typeof n === "number") return n;
-  if (typeof n !== "string" || !n.trim()) return NaN;
-  return Number(n.replace("€", "").replace(/\s/g, "").replace(/,/, "."));
+function CellInput({
+  cell,
+  csv,
+  chart,
+  value,
+  apply,
+  activity,
+  readOnly,
+  close,
+}: {
+  cell: string;
+  csv?: boolean;
+  chart?: boolean;
+  value: string;
+  apply: ApplyDraft;
+  activity: FieldActivity;
+  readOnly?: boolean;
+  close?: () => void;
+}) {
+  const field = useDraftInput(
+    value,
+    (v) => ({ target: cell, value: v }),
+    apply,
+    activity,
+  );
+  if (csv)
+    return (
+      <textarea
+        className="csvCellField"
+        autoFocus={!!close}
+        aria-label={
+          close ? t("Zellwert", "Cell value") : t("Formelzeile", "Formula bar")
+        }
+        title={t(
+          "Neue Zeile mit Umschalt + Eingabe",
+          "Shift + Enter for a new line",
+        )}
+        rows={1}
+        readOnly={readOnly}
+        value={field.text}
+        onFocus={close ? (e) => e.target.select() : undefined}
+        onChange={(e) => field.change(e.target.value)}
+        onBlur={() => {
+          field.blur();
+          close?.();
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          e.stopPropagation();
+          if (e.key === "Escape") field.cancel();
+          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Escape") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    );
+  return (
+    <input
+      autoFocus={!!close}
+      aria-label={
+        chart
+          ? t("Diagrammtitel", "Chart title")
+          : close
+            ? t("Zellwert", "Cell value")
+            : t("Formelzeile", "Formula bar")
+      }
+      maxLength={chart ? 150 : undefined}
+      readOnly={readOnly}
+      value={field.text}
+      onFocus={close ? (e) => e.target.select() : undefined}
+      onChange={(e) => field.change(e.target.value)}
+      onBlur={() => {
+        field.blur();
+        close?.();
+      }}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          field.cancel();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
 }
+
 export function Grid({
   v,
+  csvFile,
   anchor,
   select,
   apply,
+  activity,
   editable,
   zoom,
   ext,
@@ -143,20 +205,23 @@ export function Grid({
   const sheets = v.sheets as Obj[];
   const ix = anchor.lastIndexOf("!"),
     sheet = sheets.find((x) => x.name === anchor.slice(0, ix)) || sheets[0];
+  const activeChart = sheet.charts.find(
+    (ch: Obj) => ch.anchor && ch.anchor === anchor,
+  );
+  const cellTarget = ix >= 0 ? anchor.slice(ix + 1) : "A1";
   const cells = sheet.cells,
-    adr = (ix >= 0 ? anchor.slice(ix + 1) : "A1").toUpperCase();
+    adr = activeChart ? "A1" : cellTarget.toUpperCase();
   const [first, end] = adr.split(":"),
     [a, b] = coord(first),
     [c, d] = coord(end || first);
-  const cell = cells[first],
-    value = cell?.raw ?? "";
-  const [formula, type] = useState(String(value)),
-    [address, go] = useState(adr),
+  const cell = activeChart ? undefined : cells[first],
+    value = activeChart ? activeChart.title : (cell?.raw ?? "");
+  const editTarget = activeChart ? anchor : sheet.name + "!" + first;
+  const [address, go] = useState(adr),
     [start, row] = useState(0),
     [left, column] = useState(0);
   const [filterCol, setFilterCol] = useState("");
   const inputFilter = useRef<HTMLInputElement>(null);
-  const cancelFormula = useRef(false);
   const extension = useRef<{
     from: string;
     to: string;
@@ -168,10 +233,8 @@ export function Grid({
   const [edit, enter] = useState(""),
     [plot, plotShow] = useState(false);
   const wrap = useRef<HTMLDivElement>(null),
-    drag = useRef(""),
-    formulaRef = useRef<HTMLInputElement>(null);
+    drag = useRef("");
   const csv = ext !== "xlsx";
-  const locale = h.user.prefs.locale || (lang === "de" ? "de-DE" : "en-US");
   const choose = (x: string) => select(sheet.name + "!" + x);
   const count = Math.min(50000, Math.max(sheet.rows + 5, 42, b, d)),
     cols = Math.min(512, Math.max(sheet.cols + 3, 13, a, c));
@@ -223,16 +286,20 @@ export function Grid({
   const columnSize = (l: string) =>
     sheet.widths?.[l] ? Math.round((sheet.widths[l] * 7 + 8) * zoom) : width;
   useLayoutEffect(() => {
-    go(adr);
-    type(String(value));
+    go(activeChart ? cellTarget : adr);
+    if (activeChart) {
+      graph(true);
+      return;
+    }
     const offset = rows.indexOf(b);
     if (offset >= 0) row(Math.floor(offset / 80) * 80);
     column(Math.max(0, Math.floor((a - 1) / 20) * 20));
-  }, [anchor, value]);
+  }, [anchor]);
   useEffect(() => {
     if (query || !anchor) row(0);
   }, [query]);
   useEffect(() => {
+    if (activeChart) return;
     const el = wrap.current?.querySelector("[aria-selected=true]");
     if (el && !drag.current)
       el.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -245,24 +312,29 @@ export function Grid({
     return () => window.removeEventListener("pointerup", off);
   }, []);
   const rows = useMemo(() => {
-    const s = (filter || query).toLocaleLowerCase();
-    if (!s) return Array.from({ length: count }, (_, i) => i + 1);
+    const word = filter.trim().toLocaleLowerCase();
+    const term = query.trim().toLocaleLowerCase();
+    if (!word && !term) return Array.from({ length: count }, (_, i) => i + 1);
     const hits = new Set<number>();
-    if (filterCol && filter)
-      for (let i = 1; i <= Math.min(filterRow, count); i++) hits.add(i);
-    for (const [k, v] of Object.entries(cells) as [string, Obj][])
+    const matches = new Set<number>();
+    for (const [k, v] of Object.entries(cells) as [string, Obj][]) {
+      const n = coord(k)[1];
+      const contents = [String(v.value ?? ""), String(v.raw ?? "")];
+      if (typeof v.value === "number" || v.type === "d")
+        contents.push(display(v, locale));
+      const values = contents.map((x) => x.toLocaleLowerCase());
+      if (term && values.some((x) => x.includes(term))) matches.add(n);
       if (
-        (!filterCol ||
-          !filter ||
-          (k === filterCol + coord(k)[1] && coord(k)[1] <= filterLast)) &&
-        (String(v.value ?? "")
-          .toLocaleLowerCase()
-          .includes(s) ||
-          String(v.raw ?? "")
-            .toLocaleLowerCase()
-            .includes(s))
+        word &&
+        (!filterCol || (k === filterCol + n && n <= filterLast)) &&
+        values.some((x) => x.includes(word))
       )
-        hits.add(coord(k)[1]);
+        hits.add(n);
+    }
+    if (!word) return [...matches].sort((a, b) => a - b);
+    if (term) for (const n of hits) if (!matches.has(n)) hits.delete(n);
+    if (filterCol)
+      for (let i = 1; i <= Math.min(filterRow, count); i++) hits.add(i);
     return [...hits].sort((a, b) => a - b);
   }, [filter, filterCol, filterRow, filterLast, query, cells, count]);
   function update(s: string, key = first) {
@@ -298,21 +370,49 @@ export function Grid({
   }
   const numeric: number[] = [],
     labels: Obj[] = [];
-  if ((c - a + 1) * (d - b + 1) <= 50000) {
-    for (let j = b; j <= d; j++)
+  const filtered = !!(filter.trim() || query.trim());
+  const visible = useMemo(
+    () => (filtered ? new Set(rows) : undefined),
+    [filtered, rows],
+  );
+  let hidden = 0;
+  const overLimit = (c - a + 1) * (d - b + 1) > 50000;
+  let uncertain = 0;
+  if (!activeChart && !overLimit) {
+    for (let j = b; j <= d; j++) {
+      if (visible && !visible.has(j)) {
+        hidden++;
+        continue;
+      }
       for (let i = a; i <= c; i++) {
         const k = col(i) + j,
-          n = asNumber(cells[k]?.value);
-        if (Number.isFinite(n)) {
+          source = cells[k];
+        if (source?.state || source?.type === "e") {
+          uncertain++;
+          continue;
+        }
+        const n = source?.value;
+        if (typeof n === "number" && Number.isFinite(n)) {
           numeric.push(n);
           labels.push({
-            name: i > a ? cells[col(a) + j]?.value || k : k,
+            name: i > a ? (cells[col(a) + j]?.value ?? k) : k,
             value: n,
           });
         }
       }
+    }
   }
-  const sum = numeric.reduce((x, y) => x + y, 0);
+  let sum = 0,
+    compensation = 0;
+  for (const n of numeric) {
+    const next = sum + n;
+    compensation +=
+      Math.abs(sum) >= Math.abs(n) ? sum - next + n : n - next + sum;
+    sum = next;
+  }
+  sum += compensation;
+  if (!Number.isFinite(sum)) uncertain++;
+  const total = sum.toLocaleString(locale, { maximumFractionDigits: 10 });
   const letters = Array.from({ length: Math.min(cols - left, 20) }, (_, i) =>
     col(i + 1 + left),
   );
@@ -341,30 +441,48 @@ export function Grid({
   const pinnedCols = letters.filter(
     (l, i) => i + left + 1 < freezeCol && offsets[i + 1] <= space.width - width,
   ).length;
+  const focusCursor = () =>
+    requestAnimationFrame(() =>
+      wrap.current?.querySelector<HTMLElement>(".cursor")?.focus(),
+    );
   const chooseAddress = () => {
+    const chart = sheet.charts.find(
+      (ch: Obj) =>
+        ch.anchor?.toUpperCase() === (sheet.name + "!" + address).toUpperCase(),
+    );
+    if (chart) {
+      select(chart.anchor);
+      return;
+    }
     const addresses = address.split(":");
     if (
       !/^[A-Z]{1,2}[1-9]\d{0,4}(:[A-Z]{1,2}[1-9]\d{0,4})?$/.test(address) ||
       !addresses.every((k) => coord(k)[0] <= 512 && coord(k)[1] <= 50000)
     ) {
-      go(adr);
+      go(activeChart ? cellTarget : adr);
       return;
     }
+    extension.current = null;
     choose(
       addresses[1]
         ? range(addresses[0], addresses[1])
         : spans.get(address)?.key || address,
     );
+    focusCursor();
   };
   useEffect(() => {
     const el = wrap.current?.querySelector(".cursor");
     if (el && !drag.current && space.height)
       el.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [space.height, space.width, pinnedRows, pinnedCols, height, width]);
+  function showCharts(next: boolean) {
+    if (!next && activeChart) choose("A1");
+    graph(next);
+  }
   return (
     <div className={"workGrid" + (tools ? " toolsShown" : "")}>
       <div className="formatBar">
-        {editable && !csv && (
+        {editable && !csv && !activeChart && (
           <>
             <Icon
               label={t("Fett", "Bold")}
@@ -380,7 +498,7 @@ export function Grid({
                 </button>
               }
               items={Object.entries({
-                general: "Standard",
+                general: t("Standard", "General"),
                 euro: "Euro",
                 number: t("Zahl", "Number"),
                 percent: t("Prozent", "Percent"),
@@ -419,14 +537,40 @@ export function Grid({
         >
           <Filter />
         </Icon>
-        {editable && (
+        {editable && !activeChart && !csv && (
+          <SheetSort
+            sheet={sheet}
+            column={col}
+            point={a}
+            range={[a, b, c, d]}
+            table={
+              sheet.filter
+                ? [filterLeft, filterRow, filterRight, filterLast]
+                : undefined
+            }
+            apply={apply}
+            filtered={filtered}
+          />
+        )}
+        {editable && !activeChart && csv && (
           <Drop
             trigger={
-              <Icon label={t("Sortieren", "Sort")}>
+              <Icon
+                label={
+                  filtered
+                    ? t(
+                        "Zum Sortieren Filter löschen",
+                        "Clear filters before sorting",
+                      )
+                    : t("Sortieren", "Sort")
+                }
+                disabled={filtered}
+              >
                 <ArrowDownAZ />
               </Icon>
             }
             items={["asc", "desc"].map((x, i) => ({
+              disabled: filtered,
               label: i
                 ? t("Absteigend", "Descending")
                 : t("Aufsteigend", "Ascending"),
@@ -434,14 +578,27 @@ export function Grid({
             }))}
           />
         )}
-        <Icon
-          label={t("Diagramm der Auswahl", "Chart selection")}
-          disabled={!numeric.length}
-          onClick={() => plotShow(true)}
-        >
-          <ChartColumn />
-        </Icon>
-        {editable && !csv && (
+        {csv && csvFile && !csvFile.dirty ? (
+          <CsvSummary
+            key={csvFile.id + ":" + csvFile.rev}
+            file={csvFile}
+            sheet={sheet}
+            headers={!!v.options?.headers}
+            numberToColumn={col}
+            rows={rows}
+            filtered={filtered}
+            range={[a, b, c, d]}
+          />
+        ) : (
+          <Icon
+            label={t("Diagramm der Auswahl", "Chart selection")}
+            disabled={!numeric.length || uncertain > 0}
+            onClick={() => plotShow(true)}
+          >
+            <ChartColumn />
+          </Icon>
+        )}
+        {editable && !csv && !activeChart && (
           <Drop
             items={[
               {
@@ -478,6 +635,7 @@ export function Grid({
                 },
               },
               ...["bar", "line", "pie"].map((x, i) => ({
+                disabled: filtered,
                 label: [
                   t("Säulendiagramm", "Bar chart"),
                   t("Liniendiagramm", "Line chart"),
@@ -493,7 +651,7 @@ export function Grid({
           <button
             className="quiet"
             aria-pressed={charts}
-            onClick={() => graph(!charts)}
+            onClick={() => showCharts(!charts)}
           >
             {t("Diagramme", "Charts")}
           </button>
@@ -550,36 +708,32 @@ export function Grid({
         </Icon>
         <input
           aria-label={t("Zelladresse", "Cell address")}
+          style={activeChart ? { width: "110px" } : undefined}
           value={address}
           onChange={(e) => go(e.target.value.toUpperCase())}
           onKeyDown={(e) => {
-            if (e.key === "Enter") chooseAddress();
+            if (e.key === "Enter") {
+              e.preventDefault();
+              chooseAddress();
+            }
             if (e.key === "Escape") {
               e.stopPropagation();
-              go(adr);
+              go(activeChart ? cellTarget : adr);
             }
           }}
         />
-        <i>fx</i>
-        <input
-          aria-label={t("Formelzeile", "Formula bar")}
-          ref={formulaRef}
-          readOnly={!editable}
-          value={formula}
-          onChange={(e) => type(e.target.value)}
-          onBlur={() => {
-            if (!cancelFormula.current) update(formula);
-            cancelFormula.current = false;
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              cancelFormula.current = true;
-              type(String(value));
-              e.currentTarget.blur();
-            }
-          }}
+        <i>
+          {activeChart ? <ChartColumn aria-hidden="true" size={16} /> : "fx"}
+        </i>
+        <CellInput
+          key={editTarget}
+          csv={csv}
+          cell={editTarget}
+          chart={!!activeChart}
+          value={String(value)}
+          apply={apply}
+          activity={activity}
+          readOnly={!editable || (!!activeChart && !activeChart.editable)}
         />
       </div>
       {cell?.state && (
@@ -680,6 +834,7 @@ export function Grid({
                   const key = l + r,
                     z = cells[key] || {},
                     selected =
+                      !activeChart &&
                       r >= b &&
                       r <= d &&
                       i + 1 + left >= a &&
@@ -740,7 +895,7 @@ export function Grid({
                         (changed.has(sheet.name + "!" + key)
                           ? "changed "
                           : "") +
-                        (key === first ? "cursor" : "")
+                        (key === first && !activeChart ? "cursor" : "")
                       }
                       style={style}
                       title={key + " · " + (z.raw ?? "")}
@@ -786,11 +941,7 @@ export function Grid({
                           e.preventDefault();
                           const [x, y] = moves[e.key];
                           move(x, y, e.shiftKey);
-                          requestAnimationFrame(() =>
-                            wrap.current
-                              ?.querySelector<HTMLElement>(".cursor")
-                              ?.focus(),
-                          );
+                          focusCursor();
                         }
                         if ((e.key === "Enter" || e.key === "F2") && editable) {
                           e.preventDefault();
@@ -800,20 +951,15 @@ export function Grid({
                       }}
                     >
                       {edit === key ? (
-                        <input
-                          autoFocus
-                          aria-label={t("Zellwert", "Cell value")}
-                          defaultValue={z.raw ?? ""}
-                          onFocus={(e) => e.target.select()}
-                          onBlur={(e) => update(e.target.value, key)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") e.currentTarget.blur();
-                            if (e.key === "Escape") {
-                              e.stopPropagation();
-                              e.currentTarget.value = z.raw ?? "";
-                              enter("");
-                            }
-                          }}
+                        <CellInput
+                          key={sheet.name + "!" + key}
+                          csv={csv}
+                          cell={sheet.name + "!" + key}
+                          value={String(z.raw ?? "")}
+                          apply={apply}
+                          activity={activity}
+                          readOnly={!editable}
+                          close={() => enter("")}
                         />
                       ) : (
                         <>
@@ -838,26 +984,30 @@ export function Grid({
                               {filterCol === l ? <Filter /> : <ChevronDown />}
                             </button>
                           )}
-                          {editable && options && key === first && !end && (
-                            <select
-                              className="cellChoice"
-                              aria-label={
-                                t("Auswahl für ", "Options for ") + key
-                              }
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => e.stopPropagation()}
-                              onDoubleClick={(e) => e.stopPropagation()}
-                              value={z.raw ?? ""}
-                              onChange={(e) => update(e.target.value, key)}
-                            >
-                              <option value="">{t("Leer", "Blank")}</option>
-                              {options.map((v, i) => (
-                                <option key={i} value={v}>
-                                  {v}
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                          {editable &&
+                            !activeChart &&
+                            options &&
+                            key === first &&
+                            !end && (
+                              <select
+                                className="cellChoice"
+                                aria-label={
+                                  t("Auswahl für ", "Options for ") + key
+                                }
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                value={z.raw ?? ""}
+                                onChange={(e) => update(e.target.value, key)}
+                              >
+                                <option value="">{t("Leer", "Blank")}</option>
+                                {options.map((v, i) => (
+                                  <option key={i} value={v}>
+                                    {v}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                         </>
                       )}
                     </td>
@@ -867,11 +1017,25 @@ export function Grid({
             ))}
           </tbody>
         </table>
-        {charts &&
-          sheet.charts.map((ch: Obj, i: number) => (
-            <Chart chart={ch} key={i} />
-          ))}
       </div>
+      {charts && sheet.charts.length > 0 && (
+        <div
+          className="chartDock scroll"
+          role="region"
+          aria-label={t("Diagramme", "Charts")}
+        >
+          {sheet.charts.map((ch: Obj, i: number) => (
+            <WorkbookChart
+              key={ch.anchor + "-" + i}
+              chart={ch}
+              selected={ch.anchor === anchor}
+              select={() => select(ch.anchor)}
+              close={() => showCharts(false)}
+              changed={changed.has(ch.anchor)}
+            />
+          ))}
+        </div>
+      )}
       <div className="bottomSheet">
         <div className="row">
           {sheets.map((s) => (
@@ -890,6 +1054,14 @@ export function Grid({
               {s.name}
             </button>
           ))}
+          {sheet.charts.length > 0 && !charts && (
+            <Icon
+              label={t("Diagramme einblenden", "Show charts")}
+              onClick={() => showCharts(true)}
+            >
+              <ChartColumn />
+            </Icon>
+          )}
           {editable && !csv && (
             <Icon
               label={t("Blatt hinzufügen", "Add sheet")}
@@ -935,12 +1107,40 @@ export function Grid({
           </div>
         )}
       </div>
-      {(numeric.length > 0 || end) && (
+      {(numeric.length > 0 || end || uncertain > 0) && (
         <div className="sheetStats">
-          {adr} · {numeric.length} {t("Zahlen", "numbers")} · Σ{" "}
-          {sum.toLocaleString(locale)}
-          {numeric.length > 1 &&
-            " · Ø " + (sum / numeric.length).toLocaleString(locale)}
+          {adr} ·{" "}
+          {hidden > 0 && (
+            <>
+              {hidden} {t("ausgeblendete Zeilen", "hidden rows")} ·{" "}
+            </>
+          )}
+          {overLimit ? (
+            t(
+              "Mehr als 50.000 Zellen, für Berechnungen Analyse öffnen",
+              "Over 50,000 cells, open analysis for calculations",
+            )
+          ) : uncertain ? (
+            uncertain.toLocaleString(locale) +
+            " " +
+            t(
+              "ungeprüfte Zellen, Summe nicht verfügbar",
+              "unverified cells, total unavailable",
+            )
+          ) : (
+            <>
+              {numeric.length.toLocaleString(locale)}{" "}
+              {numeric.length === 1
+                ? t("Zahl", "number")
+                : t("Zahlen", "numbers")}
+              {numeric.length > 0 && " · Σ " + total}
+              {numeric.length > 1 &&
+                " · Ø " +
+                  (sum / numeric.length).toLocaleString(locale, {
+                    maximumFractionDigits: 10,
+                  })}
+            </>
+          )}
         </div>
       )}
       {plot && (
@@ -949,11 +1149,24 @@ export function Grid({
           close={() => plotShow(false)}
         >
           <p>
-            {numeric.length} {t("numerische Werte", "numeric values")} ·{" "}
-            {(c - a + 1) * (d - b + 1) - numeric.length}{" "}
-            {t("ausgeschlossen", "excluded")} · Σ {sum.toLocaleString(locale)}
+            {numeric.length.toLocaleString(locale)}{" "}
+            {numeric.length === 1
+              ? t("numerischer Wert", "numeric value")
+              : t("numerische Werte", "numeric values")}{" "}
+            ·{" "}
+            {((c - a + 1) * (d - b + 1) - numeric.length).toLocaleString(
+              locale,
+            )}{" "}
+            {t("ausgeschlossen", "excluded")} · Σ {total}
           </p>
-          <Chart chart={{ title: sheet.name, data: labels, range: adr }} />
+          <WorkbookChart
+            chart={{
+              kind: "BarChart",
+              title: sheet.name,
+              data: labels,
+              range: adr,
+            }}
+          />
         </Modal>
       )}
     </div>

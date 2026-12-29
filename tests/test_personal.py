@@ -83,8 +83,8 @@ def test_T17_T18(stream):
         assert not ok(b.get("/api/memory"))
         assert a.put("/api/memory/new", json={"text": "Mein Passwort ist 123"}).status_code == 422
 
-        def ask(**opts):
-            r = ok(a.post("/api/send", json=question(m, **opts)))
+        def ask(text="Was kostet ein Server?", **opts):
+            r = ok(a.post("/api/send", json=question(m, text, **opts)))
             assert finish(a, r)[0]["state"] == "done"
             return stream[-1][0]["content"]
 
@@ -94,6 +94,9 @@ def test_T17_T18(stream):
         pr = ok(a.post("/api/items", json={"kind": "project", "name": "Beta"}))
         assert "Euro" not in ask(project=pr["id"])
         ok(a.put("/api/memory/" + mem["id"], json={"text": "Beträge in Dollar"}))
-        assert "Dollar" in ask()
+        updated = ask()
+        assert "Dollar" in updated and "Euro" not in updated
+        assert "Dollar" not in ask("Test")
         ok(a.delete("/api/memory/" + mem["id"]))
-        assert not ok(a.get("/api/memory")) and "Dollar" not in ask()
+        forgotten = ask()
+        assert not ok(a.get("/api/memory")) and "Dollar" not in forgotten and "Euro" not in forgotten

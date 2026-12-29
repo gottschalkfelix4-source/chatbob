@@ -1,6 +1,58 @@
 # Chatbob · Abnahmebericht
 
-Stand 28. Dezember 2026. Dieser Bericht ordnet die Nachweise den Abnahmefällen T01 bis T28 zu. Er gilt für die geprüfte Vorabversion. **Eine uneingeschränkte Produktionsfreigabe steht aus.** Physische Mobilgeräte, akustische Hörproben und die einsatzspezifische Abnahme auf einem echten Unraid-Host stehen aus.
+## 0.7.0 · Ergebnis vom 29. Dezember 2026
+
+**Vorschau für den eigenen Server.** Die wiederholbaren Prüfungen verwenden temporäre Instanzen, synthetische Dokumente und getrennte Konten. Dazu gehören ein Administrator, ein ausstehendes Konto, mehrere Mitglieder, getrennte Gruppen, zwei Modellziele und eingeschränkte Modelle. Die einzelnen Fälle unten dokumentieren Ausgangsdaten, Schritte und Erwartungen. Diese Tabelle ergänzt sie um den Stand für 0.7.0.
+
+| Fälle | Geprüfter Ablauf | Beobachtung | Details |
+| --- | --- | --- | --- |
+| T01–T02 | Schutz der Einrichtung, ausstehendes Konto, gleiche Modell-ID an zwei Zielen und deaktivierte Liste | Einrichtung nur einmal. Die manuell hinterlegte ID bleibt nutzbar. Änderungen an einem Ziel betreffen keine gleichnamige Verbindung. | [Anbieter](PROVIDER-CHECKS.md) · [Betrieb](OPERATIONS-TESTS.md) |
+| T03–T06 | Bild, Sprache und Tabelle mit Textmodell, Rechteentzug, Kontowechsel, fremde Suche und Vorschau | OCR und Sprache lieferten Text. Ein Kontowechsel beendete die Aufnahme und verbarg den alten Entwurf. Geprüfte gesperrte Daten blieben unzugänglich. | [Sprachkette](VOICE-CHECKS.md) · [Suche](SEARCH.md) · [Konten](ACCOUNTS.md) |
+| T07–T09 | Abbruch, Netzverlust, neue Zweige und Limits mit bekannten und unbekannten Preisen | Kein doppelter Versand. Alte Zweige erreichbar. Bei Ablehnung blieb der Entwurf erhalten. Auch beim Nachladen der Modellwahl blieb die Eingabe stabil. | [Ausgabe](REPLIES.md) · [Verlauf](CONVERSATIONS.md) |
+| T10–T11 | Markierung in Word, Tabellenwerte per Sprache und Tastatur, Diagramm, Sprung zur Quelle | Kopfzeile, Bild und Formatierung im Word-Beispiel erhalten. Excel meldete nach erneutem Einlesen 3.300 €, 3.360 € und 3.525 €. Änderungen erreichten dieselbe Arbeitsmappe. | [Dateiprüfung](DOCUMENT-CHECKS.md) · [Arbeitsablauf](WORKDAY.md) |
+| T12–T14 | Folie 3 bearbeiten und verschieben, Konflikte zwischen zwei Tabs, Scans und eingeschränkte Formate | Folienmaster, Notizen und eingebettete Werte geprüft. Kein stilles Überschreiben des zweiten Entwurfs. Die OCR-Fundstelle verweist auf die richtige Seite. | [PDF](PDF-CHECKS.md) · [Import](INTAKE.md) · [Bearbeitung](DOCUMENT-CHECKS.md) |
+| T15–T16 | Laufende Sprachausgabe unterbrechen, nachfragen, fehlendes Mikrofon oder ausgefallene Dienste | Unterbrechung am virtuellen Audioausgang gemessen. Keine verspätete Wiedergabe in den geprüften Abläufen. Texteingabe und expliziter Gerätewechsel funktionierten. | [Audiomessung](VOICE-CHECKS.md) · [Echtzeit](REALTIME.md) |
+| T17–T18 | Merken, Korrigieren, Vergessen, temporärer Chat und isoliertes Teamprojekt | Vorlieben blieben kontogebunden. Die Vorschau löste keine Speicherung aus. Gesperrte oder vergessene Einträge blieben aus dem geprüften Kontext. | [Gedächtnis](MEMORY-CHECKS.md) · [Projekte](LIBRARY.md) |
+| T19–T21 | Termin über Zeitwechsel und Neustart, entzogene Dateirechte und Ausfall lokaler Dienste | Ein logischer Lauf je Fälligkeit. Entzogene Dateiinhalte fehlen in der Zustellung. Die beobachteten lokalen Fälle blieben ohne unzulässigen externen Ersatzdienst. | [Aufgaben](TASKS.md) · [Daten](DATA.md) |
+| T22–T24 | Widersprüche, nicht erreichbare Quellen, fremde Anweisungen im Dokument und geänderte Werkzeugparameter | Recherche fortgesetzt, Quellen geprüft und Bericht exportiert. Dokumenttext erteilte keine Freigabe. Geänderte Aktionen wurden mit alter Freigabe abgewiesen. | [Recherche](RESEARCH.md) · [Konnektoren](CONNECTORS.md) |
+| T25–T26 | Fehlerhafte Anmeldung, Drosselung, Zeitüberschreitung, Tastatur, Touch und 200 % Zoom | Dienstfehler waren unterscheidbar. Keine Testschlüssel in den geprüften Ausgaben. Die Ansichten blieben in den geprüften Browsern bedienbar. | [Anbieter](PROVIDER-CHECKS.md) · [Bedienung](ACCESSIBILITY.md) |
+| T27–T28 | Upgrade von 0.6.1, Rückkehr und vier Wiederherstellungen. Modellvergleich und Folgefrage | Sperren und Verbrauch blieben erhalten. Keine doppelte Zustellung. Die Folgefrage nutzte nur den gewählten Zweig. Schreibende Aktionen blieben im Vergleich gesperrt. | [Upgrade](UPGRADE-CHECKS.md) · [Vergleich](CONVERSATIONS.md) |
+
+**Testumfang.** 997 reguläre Python-Tests unter Windows und nochmals unter Linux. Die beiden optionalen Prüfungen mit lokaler Spracherkennung und Video-OCR bestanden separat. Im Frontend bestanden 351 Vitest-Fälle. Für den echten OpenAI-kompatiblen Anbieter bestanden zehn Tests mit neutralen Daten. Alle Anfragen wurden einzeln ausgeführt. Der Dienst lieferte acht Modelle. Die Prüfungen umfassten Chat, Sprache, Einbettungen, Neusortierung und mehrere Office-Änderungen. Sie messen die Korrektheit der geprüften Ergebnisse. Die Laufzeitmessungen unten benutzen kontrollierte lokale Quellen.
+
+**Grenzen.** Der Test mit einem echten Anbieter ersetzt keine zweite unabhängige Anbindung im Alltag. Die weiteren Protokolle nutzten Testgegenstellen. Weder physische Mikrofone und Lautsprecher noch iOS, Android oder Safari auf Originalgeräten oder eine durchgängige Bedienung mit Screenreader sind abgenommen. Komplexe Office-Dateien können je nach Struktur schreibgeschützt sein. Das Testen einzelner nativer Dateien ersetzt keine vollständige Prüfung aller Funktionen in Microsoft Office. Die [Arbeitsliste](PLAN.md) verlinkt weitere Einschränkungen pro Bereich.
+
+### Messungen für 0.7.0
+
+Testsystem Windows 11 mit 12 logischen Kernen, 31,8 GiB Arbeitsspeicher, Python 3.12.14 und einem Serverprozess. Browserläufe mit [Chromium](compatibility/chromium.json), [Firefox](compatibility/firefox.json) und [WebKit](compatibility/webkit.json). Die Kompatibilitätsprüfung umfasst 360 × 800, 768 × 1024, 1366 × 768, 1920 × 1080 sowie 683 × 384 Pixel. Die [Bedienprüfung](ACCESSIBILITY.md) enthält zusätzlich echten Browserzoom und emulierte Touch-Eingaben.
+
+Alle Werte in der Tabelle sind 95. Perzentile in Millisekunden. Die [einzelne Arbeitsoberfläche](ui-performance.json) verwendet Chromium bei 1440 × 900. Der [Browser-Lasttest](browser-load.json) führt auf demselben Rechner drei Runden mit je acht geöffneten Chats, zwei Testkonten mit je 1.200 Einträgen, zwei Arbeitsmappen und einer kontrollierten Gegenstelle aus. Dieser Test misst die Reaktion nach Eingabe der Nachricht. Der sichtbare Prüfbalken und die vom Server bestätigte Antwortzeile sind getrennte Messpunkte.
+
+| Messpunkt | Stichprobe | p95 in ms |
+| --- | ---: | ---: |
+| Modellmenü sichtbar | 20 | 31,5 |
+| Eingabe einer neuen Zahl bis zum neu berechneten Excel-Ergebnis | 20 | 210,9 |
+| Davon Zeit der Serverprüfung einschließlich Netzwerk | 20 | 51,4 |
+| Validierte Excel-Antwort bis zur sichtbaren Aktualisierung | 20 | 35,3 |
+| Eingangssignal bis zur Stille am [virtuellen Audioausgang](VOICE-CHECKS.md) | 20 | 182,7 |
+| Erste sichtbare Reaktion auf Enter unter Last | 24 | 32,7 |
+| Erste sichtbare Antwortzeile nach Bestätigung unter Last | 24 | 1.410,2 |
+| Erster Antworttext unter Last | 24 | 2.359,9 |
+| In der Warteschlange vor der Modellanfrage | 24 | 1.895 |
+| Modellstart bis zum ersten Datenstück der Testquelle | 24 | 113 |
+| Sichtbares Stoppen einer Antwort | 20 | 109,4 |
+| Verlauf abrufen unter Last | 30 | 367,2 |
+| Office-Vorschau unter Last | 24 | 395,5 |
+
+Die drei Zielwerte für direkte Rückmeldung, Unterbrechung der Audioausgabe und sichtbare Aktualisierung nach Dateiprüfung wurden im Testaufbau erreicht. Die Perzentile der Einzelschritte lassen sich nicht addieren. Die kontrollierte Quelle wartet je neun Zeichen 8 ms. Es lief jeweils höchstens eine Modellanfrage. Der Server belegte beim Browser-Lasttest 132,6 bis 198,7 MiB, die 44 Aufrufe einschließlich Abbrüchen blieben ohne erfasste Fehler. Die Bestätigung und der Text brauchen unter Last deutlich länger als der lokale Rückmeldebalken. Die Werte hängen von Auslastung und Antwortlänge ab.
+
+Der [separate Servertest](load.json) mit derselben Konten- und Verlaufsgröße lief ebenfalls ohne Fehler. Servermaximum 138,1 MiB, Datenbankmaximum 2,9 MiB. Beide Lastläufe sind mit `uv run --frozen python -m tests.benchmark` und `uv run --frozen python -m tests.browser_matrix load` reproduzierbar.
+
+Die [41 Browserkonfigurationen](BROWSER-REGRESSION.md) umfassen 400 bestandene Fälle in mehreren Läufen. Das sind Ausführungen pro Konfiguration, mit Überschneidungen. Die Tests wurden schrittweise während der Entwicklung wiederholt. Nach Korrekturen an der Tastaturbedienung und der Formatierung bestanden auch die gezielten Wiederholungen. Abgebrochene lokale Testserver für Erweiterungen, Sprache und Last wurden in getrennten Läufen erneut geprüft. Die Kontrastprüfung wartet auf das Ende der kurzen Einblendung und die Aufteilungsprüfung misst die tatsächlich verfügbare Breite.
+
+## Frühere Prüfläufe
+
+Die folgenden Angaben vom 28. Dezember 2026 gelten für die damaligen Versionen und Prüfaufbauten. Für 0.7.0 gelten die Messungen und Grenzen oben.
 
 ## Ergänzung für 0.2.0
 

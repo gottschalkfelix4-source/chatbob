@@ -1,0 +1,190 @@
+.wordBar {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  max-width: 100%;
+}
+.wordBar select {
+  flex: 1 1 98px;
+  max-width: 168px;
+}
+.wordBar [aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.wordPage .paragraph small {
+  max-width: 11%;
+  width: max-content;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.wordPage .wordGrid {
+  border: 1px solid var(--edge);
+  margin: 1em 0;
+  max-width: 100%;
+  overflow: auto;
+}
+.wordGrid table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.925em;
+}
+.wordGrid td {
+  vertical-align: top;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+}
+.wordGrid td:last-child {
+  border-right: none;
+}
+.wordGrid tr:last-child td {
+  border-bottom: none;
+}
+.wordGrid tr:first-child td {
+  background: var(--soft);
+}
+.wordGrid .paragraph.table {
+  padding: 0.45em 0.65em;
+  min-height: 2em;
+  border: none;
+  outline-offset: -1px;
+}
+.wordPage .wordGrid .paragraph small {
+  display: none;
+}
+@container (max-width: 425px) {
+  .wordGrid .paragraph.table {
+    padding: 0.4em;
+  }
+  .wordPage .paragraph small {
+    font-size: 0.6em;
+    max-width: 12%;
+  }
+}
+.wordGrid textarea {
+  max-width: 100%;
+  min-width: 0;
+}
+.wordPage .paragraph .wordInput textarea {
+  font: inherit;
+  line-height: 1.55;
+  display: block;
+  text-align: inherit;
+  text-decoration: inherit;
+  resize: vertical;
+  min-height: 3em;
+  width: 100%;
+  padding: 0.28em 0.45em;
+}
+.wordPage .paragraph .wordInput {
+  margin-top: 0;
+}
+.wordPage .paragraph .wordInput.ListBullet::before {
+  content: none;
+}
+.wordPage .paragraph p {
+  margin-block: 0;
+  line-height: 1.6;
+  font-synthesis: style;
+}
+.wordPage .paragraph .Heading3 {
+  font-weight: 620;
+  font-size: 1.1em;
+}
+.wordPage .paragraph .Quote {
+  padding-left: 1em;
+  border-left: 3px solid var(--edge);
+  font-style: italic;
+}
+.wordPage .wordInput.styled {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.wordPage .wordInput.styled > * {
+  grid-area: 1/1;
+}
+.wordPage .wordInput.styled textarea:not(:focus) {
+  opacity: 0;
+}
+.wordPage .wordInput.styled:focus-within .wordReview {
+  visibility: hidden;
+}
+.wordPage .wordInput .wordReview {
+  line-height: 1.55;
+  font-weight: 400;
+  font-style: normal;
+  padding: 0.28em 0.45em;
+  pointer-events: none;
+  border: 1px solid transparent;
+}
+.wordBreak {
+  font-size: 0.76em;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+}
+.wordBreak::before,
+.wordBreak::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--edge);
+}
+.wordLink {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.wordAddresses {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 72px;
+  overflow: auto;
+  padding: 6px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
+.wordComments {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding: 12px 0;
+}
+.wordComments h3 {
+  font-size: 0.86em;
+  color: var(--muted);
+  font-weight: 550;
+}
+.commentNote {
+  font-size: 0.875em;
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.commentNote strong {
+  font-weight: 600;
+}
+.commentNote p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.commentNote .link {
+  margin-right: 8px;
+  font-family: var(--mono);
+}
+.wordSelection {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 6em;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  border-inline-start: 2px solid var(--edge);
+  padding-inline-start: 12px;
+}
+.wordNumber {
+  font-variant-numeric: tabular-nums;
+}

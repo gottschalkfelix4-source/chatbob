@@ -4,6 +4,8 @@ Ein Klick auf das Echtzeitsymbol startet den Sprachbalken im aktiven Chat. Der B
 
 [Desktop](screens/desktop/realtime.png) · [Mobil mit Sprechtaste](screens/mobile/realtime.png) · [Sprachchat mit getrennter Erkennung und Synthese](VOICE.md)
 
+Wenn das gespeicherte Mikrofon fehlt, kannst du einmal mit dem Systemstandard starten. Die Auswahl für den nächsten Anruf bleibt erhalten. Für HTTPS, Berechtigungen und Gerätefehler gilt die [Mikrofonhilfe](VOICE.md#wenn-die-aufnahme-nicht-startet).
+
 ## Einrichtung
 
 1. Eine gemeinsame OpenAI-kompatible Verbindung für Chat mit passender Basisadresse, beispielsweise `https://audio.example.invalid/v1`, einrichten. Erforderliche Zugangsdaten gehören ausschließlich in den serverseitigen Tresor. Der Anbieter muss die Realtime-WebSocket-Schnittstelle unterstützen. Eine Chat- oder Transkriptions-API allein genügt dafür nicht.
@@ -17,6 +19,8 @@ Ein Klick auf das Echtzeitsymbol startet den Sprachbalken im aktiven Chat. Der B
 Der Sprachbalken zeigt Dienst, Zieltyp, Kostenobergrenze, Kontingentwarnungen, Eingangspegel sowie korrigierbare Teiltranskripte der Frage und der Antwort. Die Transkriptteile kommen aus demselben Datenstrom. Der Schalter für zusätzliche Teilaufnahmen in der klassischen Erkennung hat hier keine Auswirkung.
 
 Bei fehlender Echounterdrückung startet die Sprechtaste. Zum Sprechen gedrückt halten, auch mit Leertaste oder Enter. Während der Wiedergabe stoppt der nächste erkannte Spracheinsatz alle geplanten Audioblöcke. Der Server beendet eine laufende Antwort und teilt dem Dienst, soweit der Kanal noch offen ist, die bisherige Abspielposition mit. Währenddessen bleibt die nächste Aufnahme lokal gepuffert. Stummgeschalteter Ton lässt das Transkript weiterlaufen.
+
+**Mikrofon stumm** deaktiviert die Eingabespur. Hat eine fertige Aufnahme noch keine Verbindungsfreigabe, wird sie verworfen. Weder eine verspätete Freigabe noch das anschließende Einschalten löst ihren Versand aus. Während einer laufenden Echtzeitübertragung können bereits gesendete Audioblöcke beim Dienst angekommen sein. **Ton ausschalten** betrifft nur die Ausgabe.
 
 Erst die endgültige Eingabetranskription und die zugehörige Antwort erzeugen ein Nachrichtenpaar im aktiven Zweig. Bei einem Abbruch nach der erkannten Frage kann eine Teilantwort als unterbrochen erscheinen. Die im Browser abgespielte Zeit ist eine Schätzung, die tatsächliche Hörbarkeit am Gerät lässt sich daraus nicht ableiten. Unterbrochene Antworten werden bei späteren Kontexten ausgelassen. Ohne endgültig erkannte Frage bleibt der Chat unverändert.
 
@@ -39,4 +43,6 @@ npx vitest run web/realtimeAudio.test.ts
 npx playwright test --config tests/voice/realtime.config.ts
 ```
 
-Am 28.12.2026 bestanden neun API-Fälle, drei Audiotests und sechs Chromium-Szenarien. Die Tests verwenden ausschließlich die lokale Protokollgegenstelle auf einer dynamischen Loopback-Adresse, künstliche Mikrofonblöcke und stumme Wiedergabe. Die App des Browsertests läuft auf 18837 und 18838. Geprüft sind unter anderem Einmaltickets, Quellrechte, Origin, Pfadpräfix, Kontosperren, externe Zielsperre im lokalen Modus, Preisgrenzen, Abbruch, unterdrückte Altantworten, nicht angezeigte Schlüssel, zwei aufeinanderfolgende Beiträge und die gemeinsame Warteschlange mit HTTP. Ein realer Echtzeitanbieter und physische Audiogeräte wurden für diese Tests nicht verwendet.
+Am 29.12.2026 bestanden neun API-Fälle, drei Audiotests und acht Chromium-Szenarien. Die Tests verwenden ausschließlich die lokale Protokollgegenstelle auf einer dynamischen Loopback-Adresse, künstliche Mikrofonblöcke und stumme Wiedergabe. Die App des Browsertests läuft auf 18837 und 18838. Geprüft sind unter anderem Einmaltickets, Quellrechte, Origin, Pfadpräfix, Kontosperren, externe Zielsperre im lokalen Modus, Preisgrenzen, Abbruch, unterdrückte Altantworten, nicht angezeigte Schlüssel, zwei aufeinanderfolgende Beiträge und die gemeinsame Warteschlange mit HTTP. Ein realer Echtzeitanbieter und physische Audiogeräte wurden für diese Tests nicht verwendet.
+
+Zwei neue Gegenproben betreffen den Mikrofonzugriff. Wenn die Gerätekennung nicht mehr existiert, startet der Wechsel zum Systemstandard nur durch den ausdrücklich dafür vorgesehenen Knopf. Im zweiten Fall blockiert der Test eine neue Freigabe, bis der Satz fertig aufgenommen ist. Nach Stummschalten und verspäteter Freigabe entsteht auch beim späteren Einschalten weder eine zweite Verbindung noch ein zusätzliches Audiopaket.

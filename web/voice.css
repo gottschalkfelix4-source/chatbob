@@ -25,6 +25,25 @@
   gap: 6px 12px;
   justify-content: space-between;
 }
+.voiceBox .defaultMic {
+  background: var(--voice-bg);
+  color: var(--voice);
+  justify-content: center;
+  align-self: flex-start;
+  min-height: 42px;
+  max-width: 100%;
+  padding: 8px 14px;
+  border-radius: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.voiceBox .issue {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.directVoice.voiceBox:has(.issue) {
+  overflow: auto;
+}
 .voiceBox .voiceState {
   gap: 9px;
   flex-wrap: wrap;

@@ -20,7 +20,16 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import network
-from .auth import User, cookie_path, issue, normalize_email, second_factor, throttle, verify
+from .auth import (
+    User,
+    cookie_path,
+    invalidate_challenges,
+    issue,
+    normalize_email,
+    second_factor,
+    throttle,
+    verify,
+)
 from .db import check, db, decode, digest, encode, ident, now, seal, unseal
 from .policy import current, make, session_id
 
@@ -292,6 +301,13 @@ def disable(body: Disable, p: User):
     return {"ok": True}
 
 
+def local_binding(account):
+    # This digest stays inside the sealed flow. In-flight callbacks must see
+    # the very same local credentials used for the proof, even if a password
+    # rotation kept the current browser session alive.
+    return digest(encode([account[key] for key in ("id", "email", "role", "password", "totp", "identity")]))
+
+
 def live_config(c, flow=None):
     cfg = c.setting("oidc")
     check(cfg and cfg.get("callback") and cfg["callback"] == callback_url(), FAIL)
@@ -304,7 +320,8 @@ def live_config(c, flow=None):
                 linked.scope is None
                 and not linked.account["identity"]
                 and linked.id == flow["owner"]
-                and linked.account["email"] == flow["localMail"],
+                and linked.account["email"] == flow["localMail"]
+                and match_secret(flow.get("proof"), local_binding(linked.account)),
                 FAIL,
             )
     return cfg
@@ -345,7 +362,7 @@ def save_ticket(c, kind, token, flow):
         "INSERT INTO tickets VALUES(?,?,?,?,?)",
         ticket_key(kind, token),
         kind,
-        "",
+        "oidc:" + flow["owner"] if flow["owner"] else "",
         flow["expiry"],
         seal(encode(flow)),
     )
@@ -390,6 +407,7 @@ def unlink(body: Credentials, req: Request, p: User):
         who = current(c, p.session)
         local_proof(c, req, who, body)
         check((who.account["identity"] or "").startswith("oidc:"), FAIL)
+        invalidate_challenges(c, who.account)
         c.run("UPDATE accounts SET identity=NULL WHERE id=?", p.id)
         c.run("DELETE FROM sessions WHERE owner=? AND id!=?", p.id, p.session)
         c.run("UPDATE sessions SET scope='{}',confirmed=? WHERE id=?", now(), p.session)
@@ -426,6 +444,7 @@ def start(body: Start, req: Request, res: Response):
             "sid": who.session if who else "",
             "owner": who.id if who else "",
             "localMail": who.account["email"] if who else "",
+            "proof": local_binding(who.account) if who else "",
         }
         save_ticket(c, "oidc.start", state, flow)
     set_flow_cookie(res, binding, FLOW_MS, True)
@@ -585,10 +604,11 @@ async def callback(req: Request):
         check(issuer is None or issuer == cfg["issuer"], FAIL)
         stable, mail = await exchange(flow, code)
         challenge_token = secrets.token_urlsafe(32)
-        finish_flow = {k: flow[k] for k in ("revision", "owner", "sid", "localMail")}
+        finish_flow = {k: flow[k] for k in ("revision", "owner", "sid", "localMail", "proof")}
         finish_flow.update(identity=stable, email=mail, expiry=min(flow["expiry"], now() + FINISH_MS))
         with db(True) as c:
-            target(c, finish_flow)
+            account = target(c, finish_flow)
+            finish_flow.update(owner=account["id"], proof=local_binding(account))
             save_ticket(c, "oidc.finish", challenge_token, finish_flow)
         response = RedirectResponse(cookie_path() + "#oidc", 303)
         set_flow_cookie(response, challenge_token, FINISH_MS, False)
@@ -613,6 +633,7 @@ async def callback(req: Request):
 def pending(c, req):
     key, flow = ticket(c, "oidc.finish", get_cookie(req))
     acct = target(c, flow)
+    check(flow["owner"] == acct["id"] and match_secret(flow.get("proof"), local_binding(acct)), FAIL)
     if flow["sid"]:
         check(match_secret(session_id(req), flow["sid"]), FAIL)
     else:
@@ -647,7 +668,7 @@ def finish(body: Finish, req: Request, res: Response):
                     == 1,
                     FAIL,
                 )
-                c.run("DELETE FROM tickets WHERE kind='reset' AND email=?", account["email"])
+                invalidate_challenges(c, account)
                 c.run("DELETE FROM sessions WHERE owner=? AND id!=?", uid, flow["sid"])
                 c.audit(uid, "oidc.link")
             else:

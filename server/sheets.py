@@ -18,6 +18,10 @@ from openpyxl.utils import get_column_letter
 from .db import check
 from .fileguard import xml
 from .formula import Calculator, addresses, bounds, safe, split_ref
+from .sheet_sort import sort_records
+from .sheet_structure import Insertion
+from .table_growth import coordinates, extend_charts, growth_limit
+from .table_math import unit
 
 CURRENCY = '#,##0.00 "€"'
 formats = {
@@ -87,6 +91,37 @@ def value(v):
     return str(v)
 
 
+def chart_label(chart):
+    """A plain literal title can be edited without losing theme or rich-text runs."""
+    if not chart.title:
+        return "", True
+    title = chart.title.tx
+    if not title or not title.rich or title.strRef:
+        return "", False
+    lines = title.rich.p
+    label = "\n".join("".join((run.t or "") for run in line.r) for line in lines)
+    return label, len(lines) == 1 and len(lines[0].r) == 1 and not lines[0].fld
+
+
+def rename_chart(sheet, number, value):
+    check(1 <= number <= len(sheet._charts), "Diagramm fehlt", 422)
+    chart = sheet._charts[number - 1]
+    check(chart_label(chart)[1], "Verknüpfte oder formatierte Titel in Office ändern", 422)
+    check(
+        isinstance(value, str)
+        and 1 <= len(value) <= 150
+        and value.strip()
+        and not value.strip().startswith("=")
+        and not re.search(r"[\x00-\x1f]", value),
+        "Diagrammtitel als kurzen Text angeben",
+        422,
+    )
+    if chart.title:
+        chart.title.tx.rich.p[0].r[0].t = value
+    else:
+        chart.title = value
+
+
 def render_book(raw):
     book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
     calc = Calculator(book)
@@ -149,14 +184,18 @@ def render_book(raw):
                 text = f"{title} = {rawval}" + (f" → {display}" if c.data_type == "f" else "")
                 if status:
                     text += " (nicht neu berechnet)"
-                out["anchors"].append({"anchor": title, "text": text, "raw": rawval})
+                record = {"anchor": title, "text": text, "raw": rawval}
+                if status is None and type(display) in (float, int):
+                    if c.data_type == "f":
+                        record["numeric"] = display
+                    if marker := unit(c.number_format):
+                        record["unit"] = marker
+                out["anchors"].append(record)
         charts = []
-        for ch in s._charts:
-            title = (
-                "".join(ch.title.tx.rich.p[0].r[0].t or "")
-                if ch.title and ch.title.tx and ch.title.tx.rich and ch.title.tx.rich.p[0].r
-                else ""
-            )
+        for number, ch in enumerate(s._charts, 1):
+            title, writable = chart_label(ch)
+            anchor = f"{s.title}!Diagramm {number}"
+            start = len(charts)
             for serie in ch.series:
                 try:
                     vr = serie.val.numRef.f
@@ -167,6 +206,10 @@ def render_book(raw):
                     charts.append(
                         {
                             "kind": type(ch).__name__,
+                            "anchor": anchor,
+                            "editable": writable and not s.protection.sheet,
+                            "direction": getattr(ch, "barDir", None),
+                            "position": coordinates(ch),
                             "title": title,
                             "range": vr,
                             "categories": cr,
@@ -178,6 +221,27 @@ def render_book(raw):
                     )
                 except (AttributeError, KeyError, TypeError, ValueError, IndexError, ArithmeticError):
                     out["warnings"].append("Diagramm in der Druckansicht prüfen")
+            if len(charts) > start:
+                details = []
+                for part in charts[start : start + 3]:
+                    details.append(
+                        part["range"]
+                        + " · "
+                        + ", ".join(
+                            f"{str(d['name'])[:48]} = {str(d['value'])[:48]}" for d in part["data"][:16]
+                        )
+                    )
+                    if len(part["data"]) > 16:
+                        details.append("Weitere Daten im Zellbereich")
+                out["anchors"].append(
+                    {
+                        "anchor": anchor,
+                        "raw": title,
+                        "chart": True,
+                        "editable": charts[start]["editable"],
+                        "text": f"{anchor} ({type(ch).__name__}) · {title} · " + " · ".join(details),
+                    }
+                )
         choices = []
         # Literal lists only. Do not evaluate expressions, names, or external references.
         for rule in s.data_validations.dataValidation:
@@ -199,6 +263,7 @@ def render_book(raw):
                 "rows": s.max_row,
                 "cols": s.max_column,
                 "charts": charts,
+                "growthLimit": growth_limit(s),
                 "freeze": s.freeze_panes,
                 "filter": s.auto_filter.ref,
                 "merged": [str(r) for r in s.merged_cells.ranges],
@@ -315,6 +380,7 @@ def _extend_rows(sheet, last):
         "Tabellenbereich prüfen",
         422,
     )
+    extend_charts(sheet, bottom, last)
     for row in range(bottom + 1, last + 1):
         source = bottom if (row - bottom) % 2 == 0 or bottom == header + 1 else bottom - 1
         sheet.row_dimensions[row].height = sheet.row_dimensions[source].height
@@ -355,7 +421,7 @@ def _extend_column(sheet, table, label):
         and width == table["columns"]
         and width < 64
         and not sheet.protection.sheet
-        and not sheet._charts
+        and growth_limit(sheet) >= bottom
         and bottom - header <= 5000,
         "Tabelle zu groß oder nicht sicher erweiterbar",
         422,
@@ -383,8 +449,13 @@ def _extend_column(sheet, table, label):
 
 
 def edit_book(raw, ops, *, extend=None, table=None):
-    book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
+    book = xl.load_workbook(io.BytesIO(raw), keep_links=False, rich_text=True)
     check(not book.security or not book.security.lockStructure, "Arbeitsmappe geschützt", 422)
+    check(
+        sum(op.get("op") in ("addRow", "addColumn") for op in ops) <= 16,
+        "Bis zu 16 Einfügungen pro Version. Bitte zuerst speichern.",
+        422,
+    )
     if extend:
         name, last = extend
         check(name in book.sheetnames and not book[name].protection.sheet, "Blatt geschützt", 422)
@@ -402,12 +473,25 @@ def edit_book(raw, ops, *, extend=None, table=None):
         name, coord = split_ref(change["target"], book.worksheets[0].title)
         val = change.get("value")
         if k == "addSheet":
-            check(val not in book.sheetnames and 0 < len(val) <= 31, "Blattname ungültig", 422)
+            check(
+                isinstance(val, str)
+                and val.strip() == val
+                and 0 < len(val) <= 31
+                and not val.startswith("'")
+                and not val.endswith("'")
+                and not re.search(r"[\[\]:*?/\\\x00-\x1f]", val)
+                and val.casefold() not in {s.casefold() for s in book.sheetnames},
+                "Blattname ungültig oder bereits vergeben",
+                422,
+            )
             book.create_sheet(val)
             continue
         check(name in book.sheetnames, "Blatt nicht gefunden", 422)
         sheet = book[name]
         check(not sheet.protection.sheet, "Blatt geschützt", 422)
+        if k == "set" and (match := re.fullmatch(r"DIAGRAMM ([1-9]\d{0,3})", coord)):
+            rename_chart(sheet, int(match.group(1)), val)
+            continue
         a, b, c, d = bounds(coord)
         check(c <= 512 and d <= 50000 and (d - b + 1) * (c - a + 1) <= 20000, "Bereich zu groß", 413)
         if k == "set":
@@ -442,36 +526,17 @@ def edit_book(raw, ops, *, extend=None, table=None):
             )
         elif k == "chart":
             add_chart(sheet, coord, val, "Diagramm", f"A{d + 2}")
-        elif k in ("addRow", "addColumn", "sort"):
-            # Never silently invalidate references on structural edits.
-            check(
-                not any(
-                    s._charts
-                    or s.merged_cells.ranges
-                    or s.tables
-                    or any(x.data_type == "f" for x in s._cells.values())
-                    for s in book
-                ),
-                "Formeln, Diagramme oder Verbünde vorhanden · Strukturänderung in Office vornehmen",
-                409,
-            )
-            if k == "sort":
-                rows = [
-                    [(cell.value, copy.copy(cell._style)) for cell in row]
-                    for row in sheet.iter_rows(min_row=b, max_row=d, min_col=a, max_col=c)
-                ]
-                rows.sort(key=lambda r: (isinstance(r[0][0], str), r[0][0] or 0), reverse=val == "desc")
-                for i, row in enumerate(rows, b):
-                    for j, (v, style) in enumerate(row, a):
-                        cell = sheet.cell(i, j)
-                        cell.value, cell._style = v, style
-            elif k == "addRow":
-                sheet.insert_rows(b)
-            else:
-                sheet.insert_cols(a)
+        elif k in ("addRow", "addColumn"):
+            Insertion.from_op(change, book.worksheets[0].title).apply(book)
+        elif k == "sort":
+            sort_records(sheet, (a, b, c, d), val, change.get("sortBy"))
         else:
             raise HTTPException(422, "Unbekannte Tabellenaktion")
-    return save(book)
+    from .office_checks import verify_cells
+
+    raw = save(book)
+    verify_cells(book, xl.load_workbook(io.BytesIO(raw), rich_text=True, keep_links=False))
+    return raw
 
 
 def csv_options(opts):
@@ -514,23 +579,39 @@ def csv_options(opts):
 
 
 def csv_delimiter(text, ext):
+    from itertools import pairwise
+
     if ext == "tsv":
         return "\t"
 
     # Count parsed fields instead of punctuation inside quoted text or decimal numbers.
     def score(char):
         counts = {}
+        decimal_only = char == ","
         try:
             for n, row in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=char, strict=True)):
                 if row:
                     counts[len(row)] = counts.get(len(row), 0) + 1
+                if decimal_only and len(row) > 1:
+                    decimal_only = all(
+                        left[-1:].isdigit() and right[:1].isdigit() for left, right in pairwise(row)
+                    )
                 if n >= 31:
                     break
         except csv.Error:
-            return (-1, 0, 0)
+            return (-1, 0, 0, 0, 0, 0)
         matches = max((n for width, n in counts.items() if width > 1), default=0)
         first = next(iter(counts), 0)
-        return (matches, -len(counts) if matches else 0, int(first > 1))
+        width = max((size for size, n in counts.items() if n == matches), default=0)
+        # A decimal comma within every value can tie with a real column separator.
+        return (
+            matches,
+            -len(counts) if matches else 0,
+            int(first > 1),
+            int(not decimal_only),
+            width,
+            int(char != ","),
+        )
 
     return max((";", ",", "\t", "|"), key=score)
 
@@ -577,10 +658,22 @@ def csv_rows(raw, ext, opts):
     return rows, delim, enc
 
 
+_CSV_NUMBERS = {
+    decimal: re.compile(
+        r"[+-]?(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:"
+        + re.escape(group)
+        + r"[0-9]{3})+)(?:"
+        + re.escape(decimal)
+        + r"[0-9]+)?"
+    )
+    for decimal, group in ((",", "."), (".", ","))
+}
+
+
 def csv_expression(v):
     start = re.sub(r"^[\s\ufeff\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f]+", "", v)
-    return start.startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) and not re.fullmatch(
-        r"[+-]?[0-9]+(?:[.,][0-9]+)?", start.strip()
+    return start.startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) and not any(
+        pattern.fullmatch(start.strip()) for pattern in _CSV_NUMBERS.values()
     )
 
 
@@ -600,15 +693,9 @@ def csv_value(v, mode, decimal):
             pass
     if mode in ("number", "auto") and len(s) <= 40:
         sep = "." if decimal == "," else ","
-        groups = re.escape(sep)
-        pattern = (
-            r"[+-]?(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:"
-            + groups
-            + r"[0-9]{3})+)(?:"
-            + re.escape(decimal)
-            + r"[0-9]+)?"
-        )
-        if re.fullmatch(pattern, s) and sum(ch.isdigit() for ch in s) <= 15:
+        if s.startswith("−"):
+            s = "-" + s[1:]
+        if _CSV_NUMBERS[decimal].fullmatch(s) and sum(ch.isdigit() for ch in s) <= 15:
             normalized = s.replace(sep, "").replace(decimal, ".")
             return "number", float(normalized) if "." in normalized else int(normalized)
     return "text", v
@@ -645,6 +732,8 @@ def csv_content(raw, ext, opts, preview=False):
                 info = summary[j - 1]
                 info["counts"][hint] = info["counts"].get(hint, 0) + 1
                 info["mismatch"] += int(mode not in ("auto", hint))
+                if mode not in ("auto", hint):
+                    info.setdefault("firstMismatch", i)
             if preview:
                 if i <= 12:
                     sample.append(
@@ -667,7 +756,14 @@ def csv_content(raw, ext, opts, preview=False):
                 "format": fmt,
                 "bold": i == 1 and config["headers"],
             }
-            anchors.append({"anchor": "Daten!" + coord, "text": f"Daten!{coord} = {v}", "raw": v})
+            anchors.append(
+                {
+                    "anchor": "Daten!" + coord,
+                    "text": f"Daten!{coord} = {v}",
+                    "raw": v,
+                    **({"numeric": parsed} if hint == "number" else {}),
+                }
+            )
         if preview and i <= 12:
             samples.append(sample)
     mismatches = sum(x["mismatch"] for x in summary)
@@ -703,7 +799,20 @@ def csv_content(raw, ext, opts, preview=False):
         }
     return {
         "type": "sheet",
-        "sheets": [{"name": "Daten", "cells": cells, "cols": width, "rows": len(rows), "charts": []}],
+        "sheets": [
+            {
+                "name": "Daten",
+                "cells": cells,
+                "cols": width,
+                "rows": len(rows),
+                "charts": [],
+                **(
+                    {"filter": f"A1:{get_column_letter(width)}{len(rows)}", "freeze": "A2"}
+                    if config["headers"]
+                    else {}
+                ),
+            }
+        ],
         "anchors": anchors,
         "options": config,
         "warnings": warnings,
@@ -729,6 +838,11 @@ def csv_serialize(rows, delim, enc):
 
 def csv_export(raw, ext, opts, format):
     rows, delim, _ = csv_rows(raw, ext, opts)
+    return csv_export_rows(rows, delim, opts, format)
+
+
+def csv_export_rows(rows, delim, opts, format):
+    check(format in ("csv", "tsv"), "Textformat prüfen", 422)
     if format == "tsv":
         delim = "\t"
     elif delim == "\t":
@@ -746,14 +860,24 @@ def edit_csv(raw, ext, opts, ops):
         check(d <= 50000 and c <= 512, "Bereich zu groß", 413)
         if op.get("op") == "sort":
             check(op["value"] in ("asc", "desc"), "Sortierung prüfen", 422)
+            if a == c and b == d:
+                b, d = 1, len(rows)
             start = max(b - 1, int(config["headers"]))
+            check(
+                d <= len(rows) and start + 1 < d and a <= max(map(len, rows)),
+                "Mindestens zwei Datenzeilen zum Sortieren wählen",
+                422,
+            )
 
             def order(row, idx=a):
                 raw = row[idx - 1] if len(row) >= idx else ""
                 hint, v = csv_value(raw, csv_kind(config, 2, idx), config["decimal"])
                 return hint, v.casefold() if isinstance(v, str) else v
 
-            rows[start:d] = sorted(rows[start:d], key=order, reverse=op["value"] == "desc")
+            data, empty = [], []
+            for record in rows[start:d]:
+                (data if len(record) >= a and record[a - 1].strip() else empty).append(record)
+            rows[start:d] = sorted(data, key=order, reverse=op["value"] == "desc") + empty
             continue
         check(op.get("op", "set") == "set" and b == d and a == c, "Ungültige CSV-Änderung", 422)
         while len(rows) < b:
@@ -767,10 +891,25 @@ def edit_csv(raw, ext, opts, ops):
 def csv_book(raw, ext, opts):
     rows, _, _ = csv_rows(raw, ext, opts)
     config = csv_options(opts)
+    return save(csv_workbook(rows, config))
+
+
+def csv_workbook(rows, config):
+    """Write typed cells once for full, filtered and selected-row downloads."""
+    from openpyxl.styles import Alignment
+
     book = xl.Workbook()
     s = book.active
     s.title = "Daten"
+    widths = {}
+    normal = Alignment(vertical="center")
+    wrap = Alignment(vertical="center", wrap_text=True)
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="19576A")
+    stripe = PatternFill("solid", fgColor="F0F6F8")
+    s.sheet_view.showGridLines = False
     for i, row in enumerate(rows, 1):
+        lines = 1
         for j, v in enumerate(row, 1):
             check(len(v) <= 32767, "XLSX unterstützt hier höchstens 32.767 Zeichen je Zelle", 422)
             cell = s.cell(i, j)
@@ -781,9 +920,24 @@ def csv_book(raw, ext, opts):
                 cell.number_format = "@"
             if hint == "date":
                 cell.number_format = "DD.MM.YYYY"
+            if hint == "number" and config["decimal"] in v:
+                cell.number_format = "#,##0." + "0" * len(v.strip().rsplit(config["decimal"], 1)[1])
+            parts = v.splitlines() or [""]
+            widest = max(map(len, parts))
+            widths[j] = max(widths.get(j, 12), min(54, widest + 5))
+            lines = max(lines, len(parts), (widest + 47) // 48)
+            cell.alignment = wrap if len(parts) > 1 or widest > 48 else normal
             if i == 1 and config["headers"]:
-                cell.font = Font(bold=True)
+                cell.font = header_font
+                cell.fill = header_fill
+            elif i % 2 == 0:
+                cell.fill = stripe
+        if lines > 1:
+            s.row_dimensions[i].height = min(210, lines * 16 + 6)
+    for j, width in widths.items():
+        s.column_dimensions[get_column_letter(j)].width = width
     if config["headers"]:
+        s.row_dimensions[1].height = max(23, s.row_dimensions[1].height or 0)
         s.freeze_panes = "A2"
         s.auto_filter.ref = s.dimensions
-    return save(book)
+    return book

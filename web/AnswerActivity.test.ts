@@ -189,6 +189,73 @@ it("renders allowlisted details without queries, model messages, filenames, URLs
   expect(status({ ...meta, phase: "fetch" })).not.toContain("private");
 });
 
+it("labels only delimited thinking time, separate from queue, tools, typing and total", () => {
+  const steps = [
+    { phase: "thinking", ms: 7200 },
+    { phase: "writing", ms: 56900 },
+    { phase: "code", ms: 58700 },
+  ];
+  const meta = { steps, durationMs: 105900 };
+  const compact = status(meta, false);
+  expect(compact).toContain("50s nachgedacht");
+  expect(compact).not.toContain("106s nachgedacht");
+  expect(compact).not.toContain("lucide-activity");
+  expect(compact).toContain("lucide-chevron-right");
+  expect(compact).toContain("1 min 46 s");
+  expect(compact).toContain("Aktivität · 3");
+  expect(
+    status(
+      {
+        ...meta,
+        steps: [
+          { phase: "thinking", ms: 0 },
+          { phase: "writing", ms: 1000 },
+        ],
+      },
+      false,
+    ),
+  ).toContain("1s nachgedacht");
+  language.en = true;
+  try {
+    expect(status(meta, false)).toContain("Thought for 50s");
+  } finally {
+    language.en = false;
+  }
+});
+it("never labels total duration or incomplete, malformed or pruned steps as thinking", () => {
+  const first = { phase: "thinking", ms: 500 };
+  const last = { phase: "writing", ms: 10000 };
+  for (const steps of [
+    [first],
+    [first, { phase: "writing", ms: 1499 }],
+    [first, { phase: "unknown", ms: 980 }, last],
+    [
+      first,
+      ...Array.from({ length: 95 }, (_, i) => ({
+        phase: "writing",
+        ms: 10000 + i,
+      })),
+    ],
+    [last, first],
+  ]) {
+    const html = status({ steps, durationMs: 105000 }, false);
+    expect(html).toContain("Antwortdetails");
+    expect(html).not.toContain("nachgedacht");
+  }
+  expect(status({ steps: [first, last], durationMs: 42 }, false)).not.toContain(
+    "nachgedacht",
+  );
+  expect(
+    status({ steps: [{ phase: "search", ms: 0 }], durationMs: 105000 }, false),
+  ).toContain("Im Web gesucht");
+  expect(
+    status({ steps: [{ phase: "build", ms: 0 }], durationMs: 105000 }, false),
+  ).toContain("Dateierstellung");
+  expect(
+    status({ steps: [{ phase: "save", ms: 0 }], outputs: [{}, {}] }, false),
+  ).toContain("Dateien erstellt");
+});
+
 it("ignores malformed offsets and avoids invented durations on unfinished or interrupted steps", () => {
   const meta = {
     steps: [

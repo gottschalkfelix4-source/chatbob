@@ -6,7 +6,7 @@ import {
 } from "react";
 import { Box, Minus, Plus, RotateCcw, Waypoints } from "lucide-react";
 import { Icon } from "./ui";
-import { lang, t, type Ref } from "./api";
+import { region, t, type Ref } from "./api";
 import {
   camera,
   readGeometry,
@@ -21,7 +21,7 @@ const clamp = (v: number, min: number, max: number) =>
   Math.max(min, Math.min(max, v));
 const zoom = (n: number) => clamp(n, 0.35, 5);
 const digits = (n: number) =>
-  n.toLocaleString(lang === "de" ? "de-DE" : "en-US", {
+  n.toLocaleString(region, {
     maximumSignificantDigits: 6,
   });
 type Point = [number, number];

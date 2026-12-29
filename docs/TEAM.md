@@ -21,12 +21,16 @@ Zusätzlich benötigt das Konto das Funktionsrecht **Chat** und eine aktive Brow
 
 ## Gemeinsam arbeiten
 
+- **@Name** schlägt Personen aus der aktuellen Projektgruppe vor. Mit ↑ oder ↓ auswählen und mit Eingabe übernehmen. Der Beitrag bleibt für die Gruppe sichtbar. Die Erwähnung verschickt keine gesonderte Benachrichtigung und erteilt keine Berechtigungen. Der Server vergleicht die Konto-ID und den Namen vor dem Speichern mit der aktuellen Mitgliederliste. Bei späterem Entzug der Mitgliedschaft zeigt der Verweis keinen alten Namen mehr.
+- Bei einem Verbindungsfehler bleibt der persönliche Entwurf bis zur Rückkehr der Verbindung im geöffneten Tab. **Zustellung prüfen** klärt eine fehlende Empfangsbestätigung über Konto, Raum, Auftragsart und Anfragenummer. Dabei wird kein Text erneut übertragen. Nur ein bewusster Sendeversuch kann einen neuen Beitrag oder Modellauftrag anlegen. Ein erfolgreich eingegangener Beitrag wird dem bestehenden Verlauf zugeordnet.
 - **Beitrag senden** veröffentlicht die Nachricht im Raum. Der Pfeil an einer Nachricht setzt einen Antwortbezug. Ein Klick auf das Zitat springt zum Original. Korrekturen erfolgen als neue Antworten, damit frühere Beiträge und Verweise nachvollziehbar bleiben.
 - **Suchen** springt zu einem gefundenen Beitrag und hebt ihn hervor. Für den nächsten Beitrag bleibt das aktuelle Gesprächsende maßgeblich.
 - Zwei gleichzeitig gesendete Nachrichten auf demselben Stand erhalten eine eindeutige Reihenfolge. Die zweite Person prüft nach dem Aktualisieren ihren Entwurf und sendet erneut. Ein identischer Wiederholungsversuch mit derselben Anfragenummer erzeugt keinen weiteren Beitrag.
 - **Projektnotiz** öffnet einen Text für das gesamte Projekt. Alle Leser können frühere Fassungen aufrufen. Bei gleichzeitigen Änderungen zeigt der Dialog die neu gespeicherte Fassung neben dem eigenen Entwurf. Nach dem Vergleich lässt sich die neuere Fassung laden oder der eigene Text weiterbearbeiten. Erst **Version speichern** schreibt eine neue Revision. Die Zusammenarbeit erfolgt versionsweise. Private Entwürfe bleiben im offenen Tab.
 
 ## Wann die KI mitliest
+
+Bei einer **@KI**-Frage lässt sich eine lesbare Projektdatei in der angezeigten Version hinzufügen. Die Liste enthält bis zu 500 aktuelle Einträge des Projekts und zeigt nur nutzbare Dateien mit Text. Eine nicht mehr verfügbare Version muss erneut ausgewählt oder entfernt werden. Über den Dateinamen im Verlauf öffnet sich die Quelle. Bei aktiviertem Projektwissen oder isolierter Suche können bis zu acht weitere berechtigte Dateien aus dem Projekt einfließen.
 
 Normale Beiträge starten keinen Modellauftrag. Eine Frage mit **@KI** oder **@AI** am Anfang richtet sich ausdrücklich an ein für das Konto freigegebenes Modell. Dabei kann der bisherige Gruppenverlauf einschließlich früherer Personenbeiträge übertragen werden. Der ausgewählte Antwortbezug wird zusätzlich als Zitat mit höchstens 1.500 Zeichen gekennzeichnet. Die Projektanweisungen und gegebenenfalls das konfigurierte Projektwissen gehören zum Kontext. Die gemeinsame Notiz wird nicht automatisch angehängt.
 

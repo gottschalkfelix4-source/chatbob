@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync, existsSync } from "node:fs";
 import { login } from "./research_ui_support";
+import { addChatFiles, openAttachment } from "./chatAttachment";
 
 const area = (p: Page) => p.getByRole("region", { name: "Medienzeitleiste" });
 const button = (p: Page, name: string) =>
@@ -50,9 +51,8 @@ for (const width of [1440, 360]) {
     async ({ page: p }) => {
       const { errors, requests } = await open(p, width);
       const name = "Zeitmarken-" + width + ".wav";
-      await p
-        .locator(".chat input[type=file][multiple]")
-        .setInputFiles({ name, mimeType: "audio/wav", buffer: silence() });
+      await addChatFiles(p, { name, mimeType: "audio/wav", buffer: silence() });
+      await openAttachment(p, name);
       await button(p, "Transkribieren").click();
       await expect(p.locator(".editor .docTools")).toHaveCount(0);
       await expect(
@@ -105,11 +105,12 @@ for (const width of [1440, 360]) {
         "The synthetic video generator needs ffmpeg",
       );
       const { errors, requests } = await open(p, width);
-      await p.locator(".chat input[type=file][multiple]").setInputFiles({
+      await addChatFiles(p, {
         name: "Blau-" + width + ".webm",
         mimeType: "video/webm",
         buffer: readFileSync(fixture),
       });
+      await openAttachment(p, "Blau-" + width + ".webm");
       await button(p, "Standbilder untersuchen").click();
       const player = area(p).locator("video");
       await expect

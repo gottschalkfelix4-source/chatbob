@@ -1,4 +1,5 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
+import { displayError } from "./errorMessages";
 export type Obj = Record<string, any>;
 export interface User {
   id: string;
@@ -91,19 +92,23 @@ export interface List {
 }
 
 export let lang = "de";
-let dateLocale: string | undefined;
+// Numbers and dates are a profile preference independent of the UI language.
+export let region = "de-DE";
 let dateZone: string | undefined;
 export function locale(code: string, prefs?: Obj) {
   lang = code;
   document.documentElement.lang = lang;
-  dateLocale = prefs?.locale;
+  region = prefs?.locale || (lang === "en" ? "en-US" : "de-DE");
   dateZone = prefs?.zone;
+}
+export function decimalMark() {
+  return (1.5).toLocaleString(region).includes(",") ? "," : ".";
 }
 export const t = (de: string, en: string) => (lang === "en" ? en : de);
 export function date(v: number, zone?: string) {
   if (!v) return "–";
   try {
-    return new Date(v).toLocaleString(dateLocale || lang, {
+    return new Date(v).toLocaleString(region, {
       dateStyle: "medium",
       timeStyle: "short",
       timeZone: zone || dateZone,
@@ -113,11 +118,15 @@ export function date(v: number, zone?: string) {
   }
 }
 export function size(v: number) {
-  return v < 1024
-    ? v + " B"
-    : v < 1048576
-      ? (v / 1024).toFixed(1) + " KB"
-      : (v / 1048576).toFixed(1) + " MB";
+  if (v < 1024) return v + " B";
+  const mb = v >= 1048576;
+  const value = v / (mb ? 1048576 : 1024);
+  return (
+    value.toLocaleString(region, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }) + (mb ? " MB" : " KB")
+  );
 }
 export function id() {
   return (
@@ -142,9 +151,12 @@ export function invalidate(...paths: string[]) {
 export class ApiError extends Error {
   constructor(
     public status: number,
-    message: string,
+    public detail: string,
+    public meter?: string,
+    public limitUntil?: number,
+    public limitCurrency?: string,
   ) {
-    super(message);
+    super(displayError(detail, lang));
   }
 }
 export function notify(message: string, kind = "error") {
@@ -171,6 +183,7 @@ export async function call<T = any>(
   body?: unknown,
   signal?: AbortSignal,
   raw = false,
+  ifMatch?: string,
 ): Promise<T> {
   const form = body instanceof FormData;
   const r = await fetch(url(path), {
@@ -178,6 +191,7 @@ export async function call<T = any>(
     body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     headers: {
       "X-Chatbob": "1",
+      ...(ifMatch ? { "If-Match": '"' + ifMatch + '"' } : {}),
       ...(!form && body !== undefined
         ? { "Content-Type": "application/json" }
         : {}),
@@ -188,10 +202,26 @@ export async function call<T = any>(
   if (!r.ok) {
     if (r.status === 401 && !["login", "confirm", "setup"].includes(path))
       window.dispatchEvent(new Event("bob:exit"));
-    const message = (await r.json().catch(() => ({}))).detail || r.statusText;
+    let message = String(
+      (await r.json().catch(() => ({}))).detail || r.statusText,
+    );
+    const support = r.headers.get("X-Support-Code");
+    if (
+      r.status >= 500 &&
+      support &&
+      /^[0-9a-f]{12}$/.test(support) &&
+      !message.includes(support)
+    )
+      message += " · " + support;
     if (r.status === 428 && message.includes("Anmeldung erneut"))
       window.dispatchEvent(new Event("bob:confirm"));
-    throw new ApiError(r.status, message);
+    throw new ApiError(
+      r.status,
+      message,
+      r.headers.get("X-Chatbob-Limit") || undefined,
+      Number(r.headers.get("X-Chatbob-Limit-Until")) || undefined,
+      r.headers.get("X-Chatbob-Limit-Currency") || undefined,
+    );
   }
   return raw
     ? ((await r.blob()) as T)

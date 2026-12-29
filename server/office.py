@@ -6,21 +6,20 @@ from copy import deepcopy
 from io import BytesIO
 
 from docx import Document
-from docx.opc.constants import RELATIONSHIP_TYPE as RT
-from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches as WordInches
-from docx.table import Table
+from docx.text.hyperlink import Hyperlink
 from docx.text.paragraph import Paragraph
 from fastapi import HTTPException
 from pptx import Presentation
-from pptx.chart.data import ChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Inches, Pt
 
+from . import slide_data, word_content
 from .db import check
 from .fileguard import picture
+from .slide_objects import add_chart, add_table, position, table_cell, table_view
 
 
 def binary(doc):
@@ -36,7 +35,26 @@ def thumb(data):
 def replace_runs(p, text):
     """Retain paragraph, run attributes and embedded objects where possible."""
     check(isinstance(text, str) and len(text) <= 50000, "Text zu lang", 422)
-    runs = [r for r in p.runs if r.text]
+    word = isinstance(p, Paragraph)
+    if p.text == text:
+        return
+    linked = set()
+    if word:
+        runs = []
+        for item in p.iter_inner_content():
+            if isinstance(item, Hyperlink):
+                inner = [r for r in item.runs if r.text]
+                linked.update(id(r) for r in inner)
+                runs.extend(inner)
+            elif item.text:
+                runs.append(item)
+    else:
+        runs = [r for r in p.runs if r.text]
+    check(
+        "".join(r.text for r in runs) == p.text,
+        "Absatz mit Feldern oder besonderen Umbrüchen geschützt",
+        422,
+    )
     if not runs:
         p.add_run(text) if isinstance(p, Paragraph) else setattr(p, "text", text)
         return
@@ -60,9 +78,14 @@ def replace_runs(p, text):
             mid = "" if inserted else text[start : len(text) - end if end else None]
             updated = before + mid + after
             if updated != segment:
-                if isinstance(p, Paragraph):
+                if word:
+                    check(id(r) not in linked, "Hyperlink im Absatz geschützt", 422)
                     check(
-                        not r._r.xpath(".//w:drawing|.//w:fldChar|.//w:instrText"),
+                        not r._r.xpath(
+                            ".//w:drawing|.//w:fldChar|.//w:instrText|.//w:object|.//w:pict"
+                            "|.//w:footnoteReference|.//w:endnoteReference|.//w:commentReference"
+                            "|.//w:br[@w:type='page']|.//w:br[@w:type='column']"
+                        ),
                         "Absatz mit eingebettetem Feld geschützt",
                         422,
                     )
@@ -87,25 +110,8 @@ def new_doc(title="", text=""):
 
 
 def doc_parts(doc):
-    i = 0
-    j = 0
-    for block in doc.iter_inner_content():
-        if isinstance(block, Paragraph):
-            i += 1
-            yield f"P{i}", block, "paragraph"
-        elif isinstance(block, Table):
-            j += 1
-            check(len(block.rows) * len(block.columns) <= 5000, "Tabelle zu groß", 413)
-            for a, row in enumerate(block.rows, 1):
-                for b, cell in enumerate(row.cells, 1):
-                    for k, p in enumerate(cell.paragraphs, 1):
-                        yield f"T{j}.R{a}C{b}.P{k}", p, "table"
-    for idx, sec in enumerate(doc.sections, 1):
-        for kind in ("header", "footer"):
-            part = getattr(sec, kind)
-            if not part.is_linked_to_previous:
-                for n, p in enumerate(part.paragraphs, 1):
-                    yield f"{kind}{idx}.P{n}", p, kind
+    for key, p, kind, _ in word_content.parts(doc):
+        yield key, p, kind
 
 
 def render_doc(raw):
@@ -113,7 +119,8 @@ def render_doc(raw):
     blocks = []
     anchors = []
     pics = 0
-    for key, p, kind in doc_parts(doc):
+    comments = {}
+    for key, p, kind, layout in word_content.parts(doc):
         text = p.text
         item = {
             "id": key,
@@ -122,8 +129,12 @@ def render_doc(raw):
             "style": p.style.name if p.style else "Normal",
             "images": [],
             "bold": bool(p.runs and p.runs[0].bold),
+            **layout,
+            **word_content.metadata(p),
             "links": [a.url for a in p.hyperlinks if a.url.startswith(("http://", "https://"))],
         }
+        for marker in p._p.xpath("./w:commentRangeStart"):
+            comments[marker.get(qn("w:id"))] = key
         for blip in p._p.xpath(".//a:blip"):
             rel = blip.get(qn("r:embed"))
             if rel and rel in p.part.related_parts and pics < 25:
@@ -140,55 +151,49 @@ def render_doc(raw):
         "blocks": blocks,
         "anchors": anchors,
         "warnings": [],
-        "comments": [{"id": c.comment_id, "text": c.text, "author": c.author} for c in doc.comments],
+        "comments": [
+            {
+                "id": c.comment_id,
+                "text": c.text,
+                "author": c.author,
+                "anchor": comments.get(str(c.comment_id)),
+            }
+            for c in doc.comments
+        ],
     }
 
 
 def edit_doc(raw, ops):
     doc = Document(BytesIO(raw))
+    paragraphs = None
     for op in ops:
         k, v = op.get("op", "set"), op.get("value", "")
-        paragraphs = {key: p for key, p, _ in doc_parts(doc)}
-        p = paragraphs.get(op["target"])
         if k == "append":
             doc.add_paragraph(str(v))
+            paragraphs = None
         elif k == "pageBreak":
             doc.add_page_break()
+            paragraphs = None
         elif k == "table":
-            rows, cols = map(int, v)
-            check(1 <= rows <= 100 and 1 <= cols <= 30, "Tabellenmaße prüfen", 422)
-            table = doc.add_table(rows, cols)
-            if "Table Grid" in doc.styles:
-                table.style = "Table Grid"
+            word_content.insert_table(doc, v)
+            paragraphs = None
         else:
+            if paragraphs is None:
+                paragraphs = {key: p for key, p, _ in doc_parts(doc)}
+            p = paragraphs.get(op["target"])
             check(p is not None, "Absatz nicht vorhanden", 422)
             if k == "set":
                 check(
-                    not p.hyperlinks and not p._p.xpath(".//w:fldSimple|.//w:instrText"),
-                    "Hyperlink oder Feld im Absatz geschützt",
+                    not p._p.xpath(".//w:fldSimple|.//w:instrText|.//w:fldChar|.//w:sdt"),
+                    "Feld im Absatz geschützt",
                     422,
                 )
                 replace_runs(p, str(v))
             elif k == "style":
                 check(v in doc.styles, "Formatvorlage fehlt", 422)
                 p.style = v
-            elif k == "bold":
-                for r in p.runs:
-                    r.bold = bool(v)
-            elif k == "comment":
-                check(p.runs and v, "Für einen Kommentar Text auswählen", 422)
-                doc.add_comment(runs=p.runs, text=str(v), author="Chatbob", initials="CB")
-            elif k == "link":
-                check(re.fullmatch(r"https?://[^\s]+", v), "Webadresse prüfen", 422)
-                rid = p.part.relate_to(v, RT.HYPERLINK, is_external=True)
-                link = OxmlElement("w:hyperlink")
-                link.set(qn("r:id"), rid)
-                run = OxmlElement("w:r")
-                text = OxmlElement("w:t")
-                text.text = op.get("label") or v
-                run.append(text)
-                link.append(run)
-                p._p.append(link)
+            elif k in (*word_content.MARKS, "link", "align", "comment"):
+                word_content.change_paragraph(doc, p, op)
             elif k == "image":
                 p.add_run().add_picture(BytesIO(op["image"]), width=WordInches(3))
             else:
@@ -250,12 +255,15 @@ def render_slides(raw):
                 except HTTPException:
                     warnings.append("Bild in der Druckansicht prüfen")
             if shape.has_table:
-                item["table"] = [[cell.text for cell in row.cells] for row in shape.table.rows]
+                table_view(shape, item, anchors, i + 1)
                 text = "\n".join("\t".join(row) for row in item["table"])
             if shape.has_chart:
                 try:
                     chart = shape.chart
                     item["chart"] = [{"name": s.name, "values": list(s.values)} for s in chart.series]
+                    if chart.has_title and chart.chart_title.has_text_frame:
+                        item["chartTitle"] = chart.chart_title.text_frame.text
+                    text = "\n".join(f"{s['name']}: {s['values']}" for s in item["chart"])
                     if len(item["chart"]) == 1 and chart.chart_type == XL_CHART_TYPE.BAR_CLUSTERED:
                         values = item["chart"][0]["values"]
                         plot = chart.plots[0]
@@ -263,36 +271,100 @@ def render_slides(raw):
                             labels = [str(cat.label) for cat in plot.categories]
                             fmt = plot.data_labels.number_format if plot.has_data_labels else ""
                             item["bars"] = {"labels": labels, "percent": "%" in (fmt or "")}
-                            text = "\n".join(
+                            if slide_data.values(shape):
+                                item["editablePoints"] = True
+                                for j, (name, value) in enumerate(zip(labels, values, strict=True), 1):
+                                    anchors.append(
+                                        {
+                                            "anchor": f"{ident}.v{j}",
+                                            "text": f"Folie {i + 1} · {item.get('chartTitle') or shape.name} · {name}: {value}",
+                                            "raw": value,
+                                            "chartPoint": True,
+                                        }
+                                    )
+                            text = (item.get("chartTitle", "") + "\n").lstrip() + "\n".join(
                                 f"{label}: {v}" for label, v in zip(labels, values, strict=True)
                             )
                 except (ValueError, TypeError, KeyError, AttributeError, IndexError, NotImplementedError):
                     warnings.append("Diagramm in der Druckansicht prüfen")
             for other in shapes:
                 if (
-                    text
-                    and other["text"]
+                    (text or item.get("image"))
+                    and (other["text"] or other.get("image") or other.get("chart") or other.get("table"))
                     and min(x + c, other["x"] + other["w"]) - max(x, other["x"]) > min(c, other["w"]) * 0.5
                     and min(y + d, other["y"] + other["h"]) - max(y, other["y"]) > min(d, other["h"]) * 0.5
                 ):
                     warnings.append(f"Folie {i + 1} · mögliche Überlagerung")
             shapes.append(item)
-            anchors.append({"anchor": ident, "text": f"Folie {i + 1} · {shape.name}: {text}", "raw": text})
+            anchors.append(
+                {
+                    "anchor": ident,
+                    "text": f"Folie {i + 1} · {shape.name}: {text}",
+                    "raw": text,
+                    "editable": item["editable"],
+                }
+            )
         notes = (
             slide.notes_slide.notes_text_frame.text
             if slide.has_notes_slide and slide.notes_slide.notes_text_frame
             else ""
         )
-        result.append({"id": key, "shapes": shapes, "notes": notes, "layout": slide.slide_layout.name})
+        result.append(
+            {
+                "id": key,
+                "shapes": shapes,
+                "notes": notes,
+                "layout": slide.slide_layout.name,
+                "layoutRef": str(slide.slide_layout.part.partname),
+                "master": str(slide.slide_layout.slide_master.part.partname),
+            }
+        )
         anchors.append({"anchor": key + ".notes", "text": f"Folie {i + 1} Notizen: {notes}", "raw": notes})
     return {
         "type": "slides",
         "width": w,
         "height": h,
+        "layouts": {
+            str(master.part.partname): [
+                {"index": n, "name": layout.name, "ref": str(layout.part.partname)}
+                for n, layout in enumerate(master.slide_layouts)
+            ]
+            for master in prs.slide_masters
+        },
         "slides": result,
         "anchors": anchors,
         "warnings": warnings,
     }
+
+
+def replace_frame(frame, text):
+    """Keep unmodified paragraphs, bullets, notes and inline styling in place."""
+    check(frame is not None and len(text) <= 50000, "Text oder Platzhalter prüfen", 422)
+    lines = text.split("\n")
+    paragraphs = list(frame.paragraphs)
+    # Keep both the prefix and suffix when lines are inserted or removed.
+    prefix = 0
+    while prefix < min(len(lines), len(paragraphs)) and paragraphs[prefix].text == lines[prefix]:
+        prefix += 1
+    paragraphs, lines = paragraphs[prefix:], lines[prefix:]
+    following = None
+    while lines and paragraphs and paragraphs[-1].text == lines[-1]:
+        following = paragraphs.pop()._p
+        lines.pop()
+    for para, line in zip(paragraphs, lines):
+        replace_runs(para, line)
+    for para in paragraphs[len(lines) :]:
+        check(
+            not para._p.xpath(".//a:fld|.//a:hlinkClick|.//a:hlinkMouseOver"),
+            "Verknüpfte Inhalte im Absatz geschützt",
+            422,
+        )
+        para._p.getparent().remove(para._p)
+    for line in lines[len(paragraphs) :]:
+        p = frame.add_paragraph()
+        p.text = line
+        if following is not None:
+            following.addprevious(p._p)
 
 
 def edit_slides(raw, ops):
@@ -303,10 +375,11 @@ def edit_slides(raw, ops):
         slide = next((s for s in prs.slides if "S" + str(s.slide_id) == sid), None)
         check(slide is not None, "Folie nicht vorhanden", 422)
         if k == "addSlide":
-            index = int(op.get("layout", 1))
-            check(0 <= index < len(prs.slide_layouts), "Layout prüfen", 422)
-            fresh = prs.slides.add_slide(prs.slide_layouts[index])
-            if fresh.shapes.title:
+            layouts = slide.slide_layout.slide_master.slide_layouts
+            index = op.get("layout", min(1, len(layouts) - 1))
+            check(type(index) is int and 0 <= index < len(layouts), "Layout prüfen", 422)
+            fresh = prs.slides.add_slide(layouts[index])
+            if fresh.shapes.title is not None:
                 fresh.shapes.title.text = str(v)
         elif k == "duplicate":
             check(
@@ -318,8 +391,16 @@ def edit_slides(raw, ops):
             for sh in list(fresh.shapes):
                 sh.element.getparent().remove(sh.element)
             for sh in slide.shapes:
+                check(
+                    not sh.element.xpath(".//a:hlinkClick|.//a:hlinkMouseOver"),
+                    "Duplizieren mit Verknüpfungen nicht unterstützt",
+                    422,
+                )
                 if sh.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                    fresh.shapes.add_picture(BytesIO(sh.image.blob), sh.left, sh.top, sh.width, sh.height)
+                    _, rid = fresh.part.get_or_add_image_part(BytesIO(sh.image.blob))
+                    element = deepcopy(sh.element)
+                    element.blipFill.blip.rEmbed = rid
+                    fresh.shapes._spTree.insert_element_before(element, "p:extLst")
                 else:
                     check(
                         not sh.element.xpath(".//a:hlinkClick|.//a:blip"),
@@ -327,12 +408,20 @@ def edit_slides(raw, ops):
                         422,
                     )
                     fresh.shapes._spTree.insert_element_before(deepcopy(sh.element), "p:extLst")
-            if slide.has_notes_slide:
-                fresh.notes_slide.notes_text_frame.text = slide.notes_slide.notes_text_frame.text
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+                source = slide.notes_slide.notes_text_frame
+                dest = fresh.notes_slide.notes_text_frame
+                check(
+                    dest is not None
+                    and not source._txBody.xpath(".//a:hlinkClick|.//a:hlinkMouseOver|.//a:blip"),
+                    "Notizen mit Verknüpfungen können nicht dupliziert werden",
+                    422,
+                )
+                dest._txBody.getparent().replace(dest._txBody, deepcopy(source._txBody))
         elif k == "moveSlide":
             ids = prs.slides._sldIdLst
             src = next(i for i, s in enumerate(prs.slides) if s.slide_id == slide.slide_id)
-            check(0 <= int(v) < len(prs.slides), "Position prüfen", 422)
+            check(type(v) is int and 0 <= v < len(prs.slides), "Position prüfen", 422)
             elem = ids[src]
             ids.remove(elem)
             ids.insert(int(v), elem)
@@ -342,31 +431,26 @@ def edit_slides(raw, ops):
         elif k == "addPicture":
             slide.shapes.add_picture(BytesIO(op["image"]), Inches(1), Inches(1), width=Inches(4))
         elif k == "chart":
-            chart = ChartData()
-            chart.categories = v["names"]
-            chart.add_series(v["title"], [float(n) for n in v["values"]])
-            slide.shapes.add_chart(
-                XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2), Inches(8), Inches(4), chart
-            )
+            add_chart(slide, prs, v)
+        elif k == "addTable":
+            add_table(slide, prs, v)
         elif obj == "notes" and k == "set":
-            slide.notes_slide.notes_text_frame.text = str(v)
+            replace_frame(slide.notes_slide.notes_text_frame, str(v))
         else:
+            obj, suffix, key = obj.partition(".")
             sh = next((s for s in slide.shapes if str(s.shape_id) == obj), None)
             check(sh is not None, "Objekt fehlt", 422)
-            if k == "set" and sh.has_text_frame:
-                lines = str(v).split("\n")
-                paras = sh.text_frame.paragraphs
-                if len(lines) == len(paras):
-                    for p, line in zip(paras, lines):
-                        replace_runs(p, line)
+            if suffix:
+                check(k == "set", "Nur Zelltext oder Diagrammwert ändern", 422)
+                if match := slide_data.TARGET.fullmatch(op["target"]):
+                    check(sh.has_chart, "Diagramm fehlt", 422)
+                    slide_data.write_value(sh, int(match[2]) - 1, v)
                 else:
-                    sh.text = str(v)
+                    replace_frame(table_cell(sh, key).text_frame, str(v))
+            elif k == "set" and sh.has_text_frame:
+                replace_frame(sh.text_frame, str(v))
             elif k == "position":
-                for prop in ("left", "top", "width", "height"):
-                    if prop in v:
-                        n = int(v[prop])
-                        check(0 <= n <= 100000000, "Ungültige Position", 422)
-                        setattr(sh, prop, n)
+                position(sh, prs, v)
             elif k == "font" and sh.has_text_frame:
                 check(5 <= int(v) <= 140, "Schriftgröße prüfen", 422)
                 for p in sh.text_frame.paragraphs:

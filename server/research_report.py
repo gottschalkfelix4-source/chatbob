@@ -19,6 +19,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 from .db import check
 from .research import Search, public_url
+from .research_flow import quality, timestamp
 
 CITATION = re.compile(r"\[(\d{1,2})\]\(#source-\1\)")
 KIND = {
@@ -57,6 +58,19 @@ def sections(text, packet, state):
     yield "title", [("Recherchebericht", "")]
     if state != "done":
         yield "note", [("Zwischenstand · Die Auswertung wurde noch nicht abgeschlossen.", "")]
+    flow = packet.get("research", {})
+    if flow.get("status") == "partial":
+        yield (
+            "note",
+            [
+                (
+                    "Vorzeitig ausgewertet · Es wurden nur die bis dahin verfügbaren Belege berücksichtigt.",
+                    "",
+                )
+            ],
+        )
+    elif flow.get("status") == "timeout":
+        yield "note", [("Zeitlimit erreicht · Der Plan wurde nicht vollständig abgearbeitet.", "")]
     if text:
         yield "note", [("Modellschlussfolgerung · Bitte prüfe die Aussagen anhand der Belege.", "")]
     if packet.get("uncited"):
@@ -66,6 +80,27 @@ def sections(text, packet, state):
             heading = bool(re.match(r"^#{1,6}\s+", line))
             line = re.sub(r"^#{1,6}\s+", "", line).replace("**", "")
             yield "heading" if heading else "body", list(fragments(line, urls))
+    stats = quality(packet["sources"])
+    if stats["domains"] or flow:
+        yield "heading", [("Prüfstand der Quellen", "")]
+    if stats["domains"]:
+        description = (
+            f"Webseiten aus {stats['domains']} Domains · {stats['originals']} Volltextauszüge · "
+            f"{stats['snippets']} Suchauszüge · {stats['undated']} ohne Veröffentlichungsdatum"
+        )
+        yield "body", [(description, "")]
+    if flow:
+        steps = flow.get("steps", [])
+        runs = sum(s["status"] in ("done", "empty", "failed") for s in steps)
+        skipped = sum(s["status"] == "skipped" for s in steps)
+        progress = (
+            f"Suchläufe abgeschlossen {runs}/{len(steps)} · abgewählt {skipped} · "
+            f"Seitenabrufe {flow['pages']}/{flow['pageLimit']} · "
+            f"übernommene Belege {flow['reused']} · Dubletten {flow['duplicates']}"
+        )
+        yield "note", [(progress, "")]
+        if flow.get("undatedRejected"):
+            yield "note", [(f"Ohne überprüfbares Datum verworfen · {flow['undatedRejected']}", "")]
     if packet.get("conflicts"):
         yield "heading", [("Mögliche Widersprüche", "")]
         for item in packet["conflicts"]:
@@ -83,8 +118,14 @@ def sections(text, packet, state):
             source["origin"],
             KIND[source["kind"]],
             source.get("author"),
-            source.get("published"),
+            source.get("published")
+            if timestamp(source.get("published")) is not None
+            else "ohne bekanntes Veröffentlichungsdatum"
+            if source["kind"] != "connector"
+            else None,
             "Abruf " + at,
+            "Übernommener Beleg · kein neuer Abruf" if i <= flow.get("reused", 0) else None,
+            "Im Bericht zitiert" if i in packet.get("citations", []) else None,
         ]
         yield "note", [(" · ".join(clean(x) for x in parts if x), "")]
         yield "body", [(clean(source["text"]), "")]

@@ -1,7 +1,8 @@
-"""T27: run a local 0.1.1 or 0.1.2 and the working tree in one disposable, isolated container.
+"""T27: isolated upgrades from a trusted local image or an exact local Git release.
 
-The only accepted input is an existing local image name or digest. Nothing is mounted.
-The current app files are passed through stdin to a tmpfs with the synthetic fixture.
+Never contact a registry or fetch Git objects. The source-only path uses this Python
+environment for both generations and new directories under the OS temporary directory.
+A Docker run uses only one local runtime, receives test inputs via stdin and has no mounts.
 """
 
 from __future__ import annotations
@@ -10,57 +11,89 @@ import argparse
 import io
 import re
 import subprocess
+import sys
 import tarfile
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 LOADER = r"""
 import os,subprocess,sys,tarfile
-assert os.geteuid()!=0 and not sys.flags.optimize
+assert os.geteuid()==10001 and not sys.flags.optimize
 os.umask(0o077)
 with tarfile.open(fileobj=sys.stdin.buffer,mode="r|gz") as bundle:
     bundle.extractall("/tmp",filter="data")
-env={k:v for k,v in os.environ.items() if not k.startswith("CHATBOB_")}
-env.update(PYTHONDONTWRITEBYTECODE="1",HOME="/tmp",TMPDIR="/tmp")
-for action,program,slot in (
-    ("seed","/app","live"),
-    ("upgrade","/tmp/current","live"),
-    ("reject","/app","live"),
-    ("rollback","/app","absent"),
-    ("rollforward","/tmp/current","rollback"),
-    ("changes","/tmp/current","live"),
-    ("offline","/tmp/current","absent"),
-    ("verify","/tmp/current","restore-old-online"),
-    ("verify","/tmp/current","restore-new-online"),
-    ("verify","/tmp/current","restore-old-offline"),
-    ("verify","/tmp/current","restore-new-offline"),
-):
-    env["CHATBOB_DATA"]="/tmp/"+slot
-    subprocess.run([sys.executable,"-c","import runpy;runpy.run_path('/tmp/scenario.py',run_name='__main__')",action],
-                   cwd=program,check=True,env=env,timeout=90)
-print("T27 OK")
+subprocess.run([sys.executable,"-I","-B","/tmp/driver.py",sys.argv[1]],cwd="/tmp",check=True)
 """
 
 
-def payload():
+def reference_source(commit):
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Provide the full trusted release commit hash.")
+    archive = subprocess.check_output(
+        ["git", "--no-lazy-fetch", "archive", "--format=tar", commit, "--", "server"],
+        cwd=ROOT,
+        timeout=30,
+    )
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as source:
+        for member in source:
+            if member.isdir():
+                continue
+            if not member.isfile() or not re.fullmatch(
+                r"server/(?:[\w-]+/)*[\w-]+\.(?:py|sql)", member.name
+            ):
+                if member.name.endswith((".py", ".sql")):
+                    raise RuntimeError("Unexpected archive path")
+                continue
+            files["legacy/" + member.name] = source.extractfile(member).read()
+    if not {"legacy/server/main.py", "legacy/server/schema.sql"} <= files.keys():
+        raise ValueError("Incomplete release source")
+    print("Local reference", commit, flush=True)
+    return files
+
+
+def payload(commit=None, *, candidate=False):
     out = io.BytesIO()
     with tarfile.open(mode="w:gz", fileobj=out) as bundle:
         paths = {
             "scenario.py": ROOT / "tests" / "ops_upgrade_scenario.py",
-            "current/server/schema.sql": ROOT / "server" / "schema.sql",
+            "driver.py": ROOT / "tests" / "ops_upgrade_runner.py",
         }
-        for source in sorted((ROOT / "server").rglob("*.py")):
-            paths["current/" + source.relative_to(ROOT).as_posix()] = source
+        if not candidate:
+            paths["current/server/schema.sql"] = ROOT / "server" / "schema.sql"
+            for source in sorted((ROOT / "server").rglob("*.py")):
+                paths["current/" + source.relative_to(ROOT).as_posix()] = source
+        content = reference_source(commit) if commit else {}
         for name, source in paths.items():
             source.resolve().relative_to(ROOT)
             if source.is_symlink() or not source.is_file():
                 raise RuntimeError("Only ordinary source files are permitted.")
-            body = source.read_bytes()
+            content[name] = source.read_bytes()
+        digest = sha256()
+        for name, body in sorted(content.items()):
+            if name.startswith("current/"):
+                digest.update(name.encode() + b"\x00" + sha256(body).digest())
             info = tarfile.TarInfo(name)
             info.size = len(body)
             info.mode = 0o600
             bundle.addfile(info, io.BytesIO(body))
+    if not candidate:
+        print("Current server source digest", digest.hexdigest(), flush=True)
     return out.getvalue()
+
+
+def sources(commit):
+    with TemporaryDirectory(prefix="chatbob-t27-") as workdir:
+        with tarfile.open(fileobj=io.BytesIO(payload(commit)), mode="r:gz") as bundle:
+            bundle.extractall(workdir, filter="data")
+        subprocess.run(
+            [sys.executable, "-I", "-B", "driver.py", "sources"],
+            cwd=workdir,
+            check=True,
+            timeout=300,
+        )
 
 
 def main():
@@ -68,20 +101,35 @@ def main():
     parser.add_argument(
         "--image", action="append", help="Local reference image. Repeat to check multiple generations."
     )
-    images = parser.parse_args().image or ["chatbob-web:rollback-0.1.1", "chatbob-web:release-0.1.2"]
+    parser.add_argument("--source-commit", help="Exact trusted local release SHA, no remote access")
+    parser.add_argument(
+        "--candidate-image", help="Use this local candidate image instead of the current source"
+    )
+    opts = parser.parse_args()
+    if opts.source_commit:
+        if opts.image:
+            parser.error("Choose a reference commit or reference images, not both.")
+        if opts.candidate_image:
+            run(parser, opts.candidate_image, commit=opts.source_commit)
+        else:
+            sources(opts.source_commit)
+        return
+    if opts.candidate_image:
+        parser.error("--candidate-image requires --source-commit")
+    images = opts.image or ["chatbob-web:rollback-0.1.1", "chatbob-web:release-0.1.2"]
     for image in images:
         run(parser, image)
 
 
-def run(parser, image):
+def run(parser, image, *, commit=None):
     if not re.fullmatch(r"[a-z0-9][A-Za-z0-9_./:@-]{0,255}", image):
-        parser.error("Expected a local 0.1.1 or 0.1.2 image.")
+        parser.error("Expected a local image.")
     content_id = subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Id}}", image], text=True, timeout=15
     ).strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", content_id):
         raise RuntimeError("No matching local image.")
-    print("Local reference", image, content_id, flush=True)
+    print("Candidate image" if commit else "Local reference", image, content_id, flush=True)
     subprocess.run(
         [
             "docker",
@@ -105,8 +153,9 @@ def run(parser, image):
             content_id,
             "-c",
             LOADER,
+            "candidate" if commit else "reference",
         ],
-        input=payload(),
+        input=payload(commit, candidate=bool(commit)),
         check=True,
         timeout=300,
     )

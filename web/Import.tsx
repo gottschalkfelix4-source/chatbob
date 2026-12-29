@@ -31,6 +31,19 @@ type Candidate = Item & {
   index: number;
   duplicate: boolean;
   conflict: boolean;
+  blocked?: boolean;
+  settings?: {
+    description?: string;
+    format?: string;
+    fields?: {
+      mode?: "standard" | "learn" | "write" | "copy";
+      tone?: string;
+      audience?: string;
+      length?: string;
+      correction?: string;
+    };
+  };
+  omitted?: number;
   leaf: number | null;
   files: Attachment[];
   rows: {
@@ -39,10 +52,16 @@ type Candidate = Item & {
     parent: number | null;
   }[];
 };
-type Preview = { entries: Candidate[]; skipped: number; approval: string };
+type Preview = {
+  entries: Candidate[];
+  skipped: number;
+  protected?: number;
+  approval: string;
+};
 type Report = {
   created: number;
   skipped: number;
+  protected?: number;
   unselected: number;
   entries: (Item & {
     status: "created" | "renamed" | "duplicate" | "conflict";
@@ -53,6 +72,50 @@ type Report = {
   })[];
 };
 type Links = Record<string, string>;
+
+function protectedWarning(count?: number) {
+  if (!count) return null;
+  return (
+    <small role="status">
+      {t(
+        "Wegen möglicher Zugangsdaten ausgeschlossen",
+        "Excluded due to possible credentials",
+      )}{" "}
+      · {count}.{" "}
+      {t(
+        "Entferne vertrauliche Angaben vor einem neuen Import.",
+        "Remove confidential details before importing again.",
+      )}
+    </small>
+  );
+}
+
+function reportFile(report: Report) {
+  // Keep the downloadable report free of titles, texts and internal identifiers.
+  return JSON.stringify(
+    {
+      created: report.created,
+      skipped: report.skipped,
+      protected: report.protected,
+      unselected: report.unselected,
+      entries: report.entries.map(
+        ({ kind, source, status, rows, files, ignored, linked, local }, i) => ({
+          number: i + 1,
+          kind,
+          source,
+          status,
+          rows,
+          files,
+          ignored,
+          linked,
+          local,
+        }),
+      ),
+    },
+    null,
+    2,
+  );
+}
 
 function ReportView({ report, close }: { report: Report; close: () => void }) {
   const h = useHub();
@@ -116,12 +179,17 @@ function ReportView({ report, close }: { report: Report; close: () => void }) {
         {report.unselected} {t("nicht ausgewählt", "not selected")} ·{" "}
         {report.skipped} {t("unbekannt oder leer", "unknown or empty")}
       </span>
+      {protectedWarning(report.protected)}
+      <small>
+        {t(
+          "Der gespeicherte Bericht enthält nur Reihenfolge, Ergebnis und Zählwerte.",
+          "The saved report includes only order, outcomes and counts.",
+        )}
+      </small>
       <div className="formbuttons">
         <button
           type="button"
-          onClick={() =>
-            saveText(JSON.stringify(report, null, 2), "Chatbob-Import.json")
-          }
+          onClick={() => saveText(reportFile(report), "Chatbob-Import.json")}
         >
           <Download />
           {t("Bericht speichern", "Save report")}
@@ -150,6 +218,26 @@ function TextPreview({
     assistant: t("Antwort", "Answer"),
     template: t("Vorlage", "Template"),
   };
+  const fields = entry.settings?.fields;
+  const mode = fields?.mode;
+  const details = [
+    [t("Beschreibung", "Description"), entry.settings?.description],
+    [t("Ausgabeformat", "Output format"), entry.settings?.format],
+    [
+      t("Modus", "Mode"),
+      mode &&
+        {
+          standard: t("Standard", "Standard"),
+          learn: t("Lernen", "Learning"),
+          write: t("Schreiben", "Writing"),
+          copy: t("Dateikopie", "File copy"),
+        }[mode],
+    ],
+    [t("Ton", "Tone"), fields?.tone],
+    [t("Zielgruppe", "Audience"), fields?.audience],
+    [t("Länge", "Length"), fields?.length],
+    [t("Korrektur", "Correction"), fields?.correction],
+  ].filter(([, value]) => !!value);
   return (
     <section
       className="importText scroll"
@@ -176,6 +264,38 @@ function TextPreview({
           <p dir="auto">{row.text}</p>
         </div>
       ))}
+      {!!details.length && (
+        <dl className="importFields">
+          {details.map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd dir="auto">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {!!entry.omitted && (
+        <small>
+          {t(
+            "Bereits beim Export ausgelassene Anhänge",
+            "Attachments omitted on export",
+          )}{" "}
+          · {entry.omitted}
+        </small>
+      )}
+      {mode === "copy" && (
+        <p className="caption">
+          {entry.blocked
+            ? t(
+                "Die Dateivorlage benötigt eine passende private DOCX- oder PPTX-Datei sowie Office- und Exportrechte. Prüfe die Datei und öffne die Vorschau erneut.",
+                "This file template requires a matching private DOCX or PPTX file and Office and export rights. Check the file and preview again.",
+              )
+            : t(
+                "Für diese Vorlage ist eine Dateizuordnung erforderlich.",
+                "This template requires a file mapping.",
+              )}
+        </p>
+      )}
       {entry.files.length > 0 && (
         <div className="stack tight importFileLinks">
           <strong>{t("Anhänge zuordnen", "Map attachments")}</strong>
@@ -231,6 +351,11 @@ function Wizard({ done }: { done: () => void }) {
   const [skip, setSkip] = useState(false);
   const entries = preview?.entries || [];
   const chosen = entries.filter((item) => selected.has(item.index));
+  const required = chosen.filter(
+    (item) =>
+      item.settings?.fields?.mode === "copy" &&
+      !item.files.some((f) => links[f.key]),
+  );
   const visible = entries.filter((item) =>
     item.name.toLowerCase().includes(q.trim().toLowerCase()),
   );
@@ -311,7 +436,7 @@ function Wizard({ done }: { done: () => void }) {
       if (!controller.signal.aborted) setBusy(undefined);
     }
   }
-  const eligible = visible.filter((item) => !item.duplicate);
+  const eligible = visible.filter((item) => !item.duplicate && !item.blocked);
   const heading = report
     ? t("Importbericht", "Import report")
     : preview
@@ -426,7 +551,7 @@ function Wizard({ done }: { done: () => void }) {
                         <input
                           type="checkbox"
                           aria-label={item.name}
-                          disabled={item.duplicate}
+                          disabled={item.duplicate || item.blocked}
                           checked={selected.has(item.index)}
                           onChange={(e) => {
                             const next = new Set(selected);
@@ -467,7 +592,14 @@ function Wizard({ done }: { done: () => void }) {
                                   : t("Anhänge", "attachments")}
                               </small>
                             )}
-                            {item.duplicate ? (
+                            {item.blocked ? (
+                              <small>
+                                {t(
+                                  "Datei oder Freigabe fehlt",
+                                  "File or permission missing",
+                                )}
+                              </small>
+                            ) : item.duplicate ? (
                               <small>
                                 {t("Bereits importiert", "Already imported")}
                               </small>
@@ -493,6 +625,13 @@ function Wizard({ done }: { done: () => void }) {
                 )}
               </div>
               <div className="stack tight">
+                {protectedWarning(preview.protected)}
+                {!!required.length && (
+                  <small role="status">
+                    {t("Bitte Datei zuordnen", "Map a file first")} ·{" "}
+                    {required[0].name}
+                  </small>
+                )}
                 {preview.skipped > 0 && (
                   <small>
                     {preview.skipped}{" "}
@@ -585,7 +724,11 @@ function Wizard({ done }: { done: () => void }) {
               <button
                 type="button"
                 className="primary"
-                disabled={!!busy || !file || (!!preview && !selected.size)}
+                disabled={
+                  !!busy ||
+                  !file ||
+                  (!!preview && (!selected.size || !!required.length))
+                }
                 onClick={submit}
               >
                 {preview ? (

@@ -20,8 +20,16 @@ import {
   useData,
 } from "./api";
 import { useHub } from "./state";
+import {
+  FileProgress,
+  readyState,
+  sendFile,
+  type UploadProgress,
+} from "./FileUpload";
+import { ProtectedPreview } from "./ProtectedPreview";
 import { Page } from "./Page";
 import { StartTeam } from "./TeamStart";
+import ProjectTasks from "./ProjectTasks";
 import {
   Field,
   Find,
@@ -76,43 +84,44 @@ import {
   History,
 } from "lucide-react";
 
+import {
+  useLibrary,
+  LibraryFilters,
+  CatalogSummary,
+  CatalogPages,
+  Organize,
+  FileDetails,
+  favorite,
+} from "./LibraryTools";
 function LibraryView({
-  kind = "file",
   attach = false,
-  media = false,
+  project,
 }: {
-  kind?: string;
   attach?: boolean;
-  media?: boolean;
+  project?: Item;
 }) {
   const h = useHub(),
-    [q, search] = useState(""),
-    [trash, show] = useState(false),
-    [grid, display] = useState(media),
-    [selected, select] = useState<string[]>([]),
-    [folder, move] = useState(""),
-    [error, err] = useState(""),
-    [limit, more] = useState(100);
-  const query = useData<List>(
-    "items?kind=" + kind + "&limit=" + limit + "&trash=" + trash,
-  );
-  const all = query.data?.items || [],
-    folders = Array.from(
-      new Set(all.map((i) => i.meta.folder).filter(Boolean)),
-    );
-  const list = all
-    .filter(
-      (o) =>
-        !o.meta.archive &&
-        (!media || ["image", "video", "audio"].includes(o.meta.type)) &&
-        (!folder || o.meta.folder === folder) &&
-        [o.name, o.meta.folder, ...(o.meta.tags || [])]
-          .join(" ")
-          .toLowerCase()
-          .includes(q.toLowerCase()),
-    )
-    .sort((a, b) => Number(!!b.meta.pinned) - Number(!!a.meta.pinned));
+    scope = project || (attach ? h.project : undefined),
+    writable = !scope || scope.editable,
+    lib = useLibrary(scope?.id),
+    { q, trash, query, selected, check, change } = lib,
+    [grid, display] = useState(false),
+    [error, err] = useState("");
+  const list = query.data?.items || [];
   const input = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState<
+    UploadProgress & { name: string; index: number; total: number }
+  >();
+  const [failedUploads, setFailedUploads] = useState<
+    { file: File; options?: Obj; error: string }[]
+  >([]);
+  const inFlight = useRef<XMLHttpRequest | null>(null);
+  useEffect(
+    () => () => {
+      inFlight.current?.abort();
+    },
+    [],
+  );
   async function upload(files: File[]) {
     if (files.some((f) => /\.(csv|tsv)$/i.test(f.name))) {
       h.open("csvImport", {
@@ -125,16 +134,24 @@ function LibraryView({
     await uploadEntries(files.map((file) => ({ file })));
   }
   async function uploadEntries(entries: { file: File; options?: Obj }[]) {
+    if (inFlight.current) return;
     err("");
-    for (const { file: f, options } of entries) {
+    for (const [index, { file: f, options }] of entries.entries()) {
+      const req = new XMLHttpRequest();
+      inFlight.current = req;
+      const status = { name: f.name, index: index + 1, total: entries.length };
+      setUploading({ ...status, progress: 0 });
+      setFailedUploads((old) => old.filter((item) => item.file !== f));
       try {
         const form = new FormData();
         form.append("file", f);
         if (options) form.append("options", JSON.stringify(options));
-        if (attach && h.project) form.append("project", h.project.id);
+        if (scope) form.append("project", scope.id);
         if (attach) form.append("temporary", String(h.temp));
-        form.append("local", String(h.local));
-        const result = await post("files", form);
+        form.append("local", String(!!(scope?.local || h.local)));
+        const result = await sendFile(req, form, h.user.id, (stage) =>
+          setUploading({ ...status, ...stage }),
+        );
         if (attach && result.id) h.attach(result);
         if (result.duplicate)
           good(
@@ -144,24 +161,16 @@ function LibraryView({
             ),
           );
       } catch (e) {
-        err(f.name + " · " + (e as Error).message);
+        if ((e as Error).name === "AbortError") break;
+        setFailedUploads((old) => [
+          ...old,
+          { file: f, options, error: (e as Error).message },
+        ]);
+      } finally {
+        inFlight.current = null;
+        setUploading(undefined);
       }
     }
-    await invalidate("items");
-  }
-  function check(id: string, v: boolean) {
-    select(v ? [...selected, id] : selected.filter((x) => x !== id));
-  }
-  async function bulk() {
-    const dest = prompt(
-      t("Zielordner eingeben", "Enter destination folder"),
-      folder,
-    );
-    if (dest === null) return;
-    for (const key of selected)
-      await patch("items/" + key, { meta: { folder: dest.trim() } });
-    select([]);
-    move(dest.trim());
     await invalidate("items");
   }
   function open(o: Item) {
@@ -169,14 +178,14 @@ function LibraryView({
     if (attach) {
       h.attach(o);
       h.close();
-    } else h.show(o);
+    } else if (!project || h.fresh(project.id) !== false) h.show(o);
   }
   return (
     <div className="stack">
-      <div className="formbar">
+      <div className="formbar" ref={lib.top}>
         <Find
           value={q}
-          onChange={search}
+          onChange={(v) => change({ q: v.slice(0, 300) })}
           placeholder={t(
             "Dateien und Tags durchsuchen",
             "Search files and tags",
@@ -193,18 +202,24 @@ function LibraryView({
             <Icon
               label={t("Papierkorb", "Trash")}
               className={trash ? "active" : ""}
-              onClick={() => {
-                show(!trash);
-                select([]);
-                move("");
-              }}
+              onClick={() =>
+                change({
+                  trash: !trash,
+                  filter: "active",
+                  folder: "",
+                  ext: "",
+                  q: "",
+                  sort: "updated",
+                })
+              }
             >
               <Trash2 />
             </Icon>
-            {h.can("upload") && (
+            {writable && h.can("upload") && (
               <>
                 <Icon
                   label={t("Dateien hochladen", "Upload files")}
+                  disabled={!!uploading}
                   onClick={() => input.current?.click()}
                 >
                   <Upload />
@@ -222,8 +237,14 @@ function LibraryView({
                 />
               </>
             )}
-            {h.can("office") && (
-              <button className="primary" onClick={() => h.open("newFile")}>
+            {writable && h.can("office") && (
+              <button
+                className="primary"
+                onClick={() => {
+                  if (!project || h.fresh(project.id) !== false)
+                    h.open("newFile");
+                }}
+              >
                 <Plus />
                 {t("Neu", "New")}
               </button>
@@ -232,48 +253,41 @@ function LibraryView({
         )}
       </div>
       {error && <Issue error={error} />}
-      {folders.length > 0 && (
+      {uploading && (
         <div className="row wrap">
-          <button
-            className={"quiet " + (!folder ? "active" : "")}
-            onClick={() => move("")}
-          >
-            {t("Alle", "All")}
+          <FileProgress
+            name={
+              uploading.index + " / " + uploading.total + " · " + uploading.name
+            }
+            stage={uploading}
+          />
+          <button onClick={() => inFlight.current?.abort()}>
+            {t("Abbrechen", "Cancel")}
           </button>
-          {folders.map((s) => (
-            <button
-              key={s}
-              className={"quiet " + (folder === s ? "active" : "")}
-              onClick={() => move(s)}
-            >
-              <Folder />
-              {s}
-            </button>
-          ))}
         </div>
       )}
-      {!attach && (
-        <div className="formbar caption">
-          <span>
-            {trash
-              ? t("Papierkorb", "Trash")
-              : list.length + " " + t("Dateien", "files")}{" "}
-            · {size(list.reduce((n, x) => n + x.meta.size, 0))}
-          </span>
-          {selected.length > 0 && (
-            <div className="row wrap">
-              <b>{selected.length}</b>
-              <Action onRun={bulk}>
-                <Folder />
-                {t("Ablegen", "Organize")}
-              </Action>
-              <button onClick={() => h.open("collection", { ids: selected })}>
-                {t("Sammlung erstellen", "Create collection")}
-              </button>
-            </div>
-          )}
+      {failedUploads.map((entry, i) => (
+        <div key={i} className="row wrap">
+          <Issue error={entry.file.name + " · " + entry.error} />
+          <ProtectedPreview file={entry.file} error={entry.error} />
+          <button
+            disabled={!!uploading}
+            onClick={() => run(() => uploadEntries([entry]))}
+          >
+            {t("Erneut versuchen", "Retry")}
+          </button>
+          <button
+            onClick={() =>
+              setFailedUploads((old) => old.filter((x) => x !== entry))
+            }
+          >
+            {t("Entfernen", "Remove")}
+          </button>
         </div>
-      )}
+      ))}
+      <LibraryFilters lib={lib} pick={attach} />
+      <CatalogSummary lib={lib} />
+      {!attach && selected.length > 0 && <Organize lib={lib} />}
       {query.error ? (
         <Issue error={query.error} retry={query.refetch} />
       ) : !query.data ? (
@@ -288,15 +302,15 @@ function LibraryView({
           </p>
         </Empty>
       ) : (
-        <div className={grid ? "listGrid" : "dataList"}>
+        <div className={"libraryEntries " + (grid ? "listGrid" : "dataList")}>
           {list.map((o) => (
             <div key={o.id} className="entry">
               {!trash && !attach && o.actions?.includes("edit") && (
                 <input
                   type="checkbox"
-                  checked={selected.includes(o.id)}
+                  checked={selected.some((f) => f.id === o.id)}
                   aria-label={o.name + " " + t("auswählen", "select")}
-                  onChange={(e) => check(o.id, e.target.checked)}
+                  onChange={(e) => check(o, e.target.checked)}
                 />
               )}
               <button className="grow" onClick={() => open(o)} disabled={trash}>
@@ -309,15 +323,7 @@ function LibraryView({
                       style={{ maxWidth: "100%", maxHeight: 130 }}
                     />
                   )}
-                  <strong>{o.name}</strong>
-                  <small>
-                    v{o.rev} · {size(o.meta.size)} · {date(o.updated)}
-                  </small>
-                  <small>
-                    {o.ownerName || ""}{" "}
-                    {o.local ? " · " + t("Nur lokal", "Local only") : ""}{" "}
-                    {o.meta.folder} {o.meta.tags?.join(", ")}
-                  </small>
+                  <FileDetails o={o} compact={attach} />
                 </div>
               </button>
               {trash ? (
@@ -336,31 +342,32 @@ function LibraryView({
                 </Icon>
               ) : (
                 <>
-                  {!grid && (
-                    <span className="tag">
-                      {o.meta.searchable
-                        ? t("Durchsuchbar", "Searchable")
-                        : t("Vorschau", "Preview")}
-                    </span>
-                  )}
+                  {!grid && <span className="tag">{readyState(o)}</span>}
                   <Drop
                     align="end"
                     items={[
-                      {
-                        icon: MessageSquare,
-                        label: t("Im Chat verwenden", "Use in chat"),
-                        click: () => h.attach(o),
-                      },
-                      o.actions?.includes("download") && {
-                        icon: Download,
-                        label: t("Herunterladen", "Download"),
-                        click: () =>
-                          save(
-                            "files/" + o.id + "/download?rev=" + o.rev,
-                            o.name,
-                          ),
-                      },
-                      {
+                      o.actions?.includes("use") &&
+                        writable && {
+                          icon: MessageSquare,
+                          label: t("Im Chat verwenden", "Use in chat"),
+                          click: () => {
+                            if (!project) h.attach(o);
+                            else if (h.fresh(project.id) !== false)
+                              requestAnimationFrame(() => h.attach(o));
+                          },
+                        },
+                      o.actions?.includes("download") &&
+                        h.can("export") && {
+                          icon: Download,
+                          label: t("Herunterladen", "Download"),
+                          click: () =>
+                            save(
+                              "files/" + o.id + "/download?rev=" + o.rev,
+                              o.name,
+                            ),
+                        },
+                      o.actions?.includes("edit") && favorite(o),
+                      o.actions?.includes("edit") && {
                         label: t("Ordner und Tags", "Folder and tags"),
                         icon: Folder,
                         click: () => h.open("folder", { o }),
@@ -374,35 +381,161 @@ function LibraryView({
           ))}
         </div>
       )}
-      {query.data && query.data.count > limit && (
-        <button onClick={() => more(limit + 100)}>
-          {t("Weitere laden", "Load more")}
-        </button>
-      )}
+      <CatalogPages lib={lib} />
     </div>
   );
 }
 export function FilePicker() {
   return <LibraryView attach />;
 }
+function ProjectDetails({ project: o }: { project: Item }) {
+  const h = useHub();
+  const [tab, pick] = useState("recent"),
+    [start, page] = useState(0);
+  const recent = tab === "recent";
+  const chats = useData<List>(
+    recent
+      ? "items?kind=chat&project=" + o.id + "&limit=24&offset=" + start
+      : "",
+  );
+  const files = useData<List>(
+    recent ? "items/library/files?project=" + o.id + "&limit=4" : "",
+  );
+  return (
+    <div className="stack projectDetails">
+      <Tabs
+        tabs={{
+          recent: t("Übersicht", "Overview"),
+          files: t("Dateien", "Files"),
+          ...(h.can("knowledge")
+            ? { knowledge: t("Wissen", "Knowledge") }
+            : {}),
+          ...(h.can("tasks") && !o.meta.archive && o.usable
+            ? { tasks: t("Aufgaben", "Tasks") }
+            : {}),
+        }}
+        value={tab}
+        change={pick}
+      />
+      {recent && (
+        <>
+          {o.meta.instructions && (
+            <div className="projectInstructions">{o.meta.instructions}</div>
+          )}
+          <div className="row wrap">
+            {o.editable && h.can("chat") && <StartTeam project={o} />}
+            {o.editable && h.can("office") && (
+              <button
+                onClick={() => {
+                  if (h.fresh(o.id) !== false) h.open("newFile");
+                }}
+              >
+                <FilePlus2 />
+                {t("Datei erstellen", "Create file")}
+              </button>
+            )}
+          </div>
+          {(files.error || chats.error) && (
+            <Issue error={files.error || chats.error} />
+          )}
+          {!!files.data?.count && (
+            <div className="stack tight">
+              <small>{t("Zuletzt geändert", "Recently modified")}</small>
+              {files.data.items.map((f) => (
+                <button
+                  key={f.id}
+                  className="quiet"
+                  onClick={() => {
+                    if (h.fresh(o.id) !== false) h.show(f);
+                  }}
+                >
+                  <FileText />
+                  {f.name} · v{f.rev}
+                </button>
+              ))}
+              {files.data.count > 4 && (
+                <button className="quiet" onClick={() => pick("files")}>
+                  {t("Alle Dateien", "All files")} ({files.data.count})
+                </button>
+              )}
+            </div>
+          )}
+          {chats.data && (chats.data.count > 0 || start > 0) && (
+            <div className="stack tight">
+              <small>
+                {t("Gespräche", "Chats")} · {chats.data.count}
+              </small>
+              {chats.data.items.map((c) => (
+                <button
+                  key={c.id}
+                  className="quiet"
+                  onClick={() => h.select(c.id)}
+                >
+                  {c.meta.team ? <Users /> : <MessageSquare />}
+                  {c.name}
+                </button>
+              ))}
+              <div className="row wrap">
+                {start > 0 && (
+                  <button onClick={() => page(Math.max(0, start - 24))}>
+                    {t("Zurück", "Back")}
+                  </button>
+                )}
+                {chats.data.count > start + 24 && (
+                  <button onClick={() => page(start + 24)}>
+                    {t("Weitere Chats", "More chats")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {tab === "files" && <LibraryView project={o} />}
+      {tab === "knowledge" && <OtherResources kind="collection" project={o} />}
+      {tab === "tasks" && <ProjectTasks project={o} />}
+    </div>
+  );
+}
 function Projects() {
   const h = useHub(),
     [q, set] = useState(""),
     [archive, show] = useState(false),
     [project, select] = useState<string>();
-  const rows = h.projects.filter(
-    (p) =>
-      !!p.meta.archive === archive &&
-      p.name.toLowerCase().includes(q.toLowerCase()),
-  );
-  const files = useData<List>(
-      project ? "items?kind=file&project=" + project : "",
-    ),
-    chats = useData<List>(project ? "items?kind=chat&project=" + project : "");
+  const [favorites, restrict] = useState(false);
+  const rows = h.projects
+    .filter(
+      (p) =>
+        !!p.meta.archive === archive &&
+        (!favorites || p.meta.favorite) &&
+        [
+          p.name,
+          p.meta.description,
+          p.meta.instructions,
+          ...(p.meta.tags || []),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q.toLowerCase()),
+    )
+    .sort(
+      (a, b) =>
+        Number(!!b.meta.pinned) - Number(!!a.meta.pinned) ||
+        Number(!!b.meta.favorite) - Number(!!a.meta.favorite) ||
+        b.updated - a.updated,
+    );
   return (
     <>
       <div className="formbar">
         <Find value={q} onChange={set} />
+        <button
+          className="quiet"
+          aria-pressed={favorites}
+          onClick={() => restrict(!favorites)}
+        >
+          {favorites ? <Check /> : <Pin />}
+          {t("Favoriten", "Favorites")}
+        </button>
         <button onClick={() => show(!archive)}>
           {archive ? t("Aktive", "Active") : t("Archiv", "Archive")}
         </button>
@@ -427,6 +560,7 @@ function Projects() {
             <div className="entry">
               <button
                 className="grow"
+                aria-expanded={o.id === project}
                 onClick={() => select(o.id === project ? undefined : o.id)}
               >
                 <Folder />
@@ -435,7 +569,9 @@ function Projects() {
                   <small>
                     {o.local
                       ? t("Nur lokal", "Local only")
-                      : t("Projektkontext", "Project context")}{" "}
+                      : o.meta.isolated
+                        ? t("Nur Projektwissen", "Project knowledge only")
+                        : t("Projektkontext", "Project context")}{" "}
                     · {date(o.updated)}
                   </small>
                 </div>
@@ -443,52 +579,49 @@ function Projects() {
               <button onClick={() => h.fresh(o.id)} disabled={!o.editable}>
                 <Plus /> Chat
               </button>
-              <Icon
-                label={t("Projekt bearbeiten", "Edit project")}
-                onClick={() => h.open("project", { o })}
-              >
-                <Pencil />
-              </Icon>
-              <Drop align="end" items={itemOptions(h, o)} />
-            </div>
-            {project === o.id && (
-              <div className="stack tight block">
-                <p>{o.meta.instructions}</p>
-                {o.editable && h.can("chat") && <StartTeam project={o} />}
-                {chats.data?.items.map((c) => (
-                  <button
-                    key={c.id}
-                    className="quiet"
-                    onClick={() => h.select(c.id)}
-                  >
-                    {c.meta.team ? <Users /> : <MessageSquare />}
-                    {c.name}
-                  </button>
-                ))}
-                {files.data?.items.map((f) => (
-                  <button
-                    key={f.id}
-                    className="quiet"
-                    onClick={() => {
-                      h.fresh(o.id);
-                      h.show(f);
-                    }}
-                  >
-                    <FileText />
-                    {f.name} · v{f.rev}
-                  </button>
-                ))}
-                <button
-                  onClick={() => {
-                    h.fresh(o.id);
-                    setTimeout(() => h.open("newFile"), 5);
-                  }}
+              {o.editable && (
+                <Icon
+                  label={t("Projekt bearbeiten", "Edit project")}
+                  onClick={() => h.open("project", { o })}
                 >
-                  <FilePlus2 />
-                  {t("Datei erstellen", "Create file")}
-                </button>
-              </div>
-            )}
+                  <Pencil />
+                </Icon>
+              )}
+              <Drop
+                align="end"
+                items={[
+                  o.editable && favorite(o),
+                  {
+                    label: t("Als Vorlage verwenden", "Use as template"),
+                    icon: Copy,
+                    click: () =>
+                      h.open("project", {
+                        fromTemplate: true,
+                        o: {
+                          name: o.name + " (2)",
+                          local: o.local,
+                          meta: {
+                            instructions: o.meta.instructions || "",
+                            isolated: !!o.meta.isolated,
+                            knowledge: !!o.meta.knowledge,
+                            description: o.meta.description || "",
+                            ...(h.catalog.models.some(
+                              (m) => m.id === o.meta.model,
+                            )
+                              ? { model: o.meta.model }
+                              : {}),
+                            ...(Array.isArray(o.meta.tools)
+                              ? { tools: [] }
+                              : {}),
+                          },
+                        },
+                      }),
+                  },
+                  ...itemOptions(h, o),
+                ]}
+              />
+            </div>
+            {project === o.id && <ProjectDetails project={o} />}
           </section>
         ))}
       </div>
@@ -504,10 +637,12 @@ export function Resources({ kind }: { kind: string }) {
     return <AssistantRegistry kind={kind} />;
   return <OtherResources kind={kind} />;
 }
-function OtherResources({ kind }: { kind: string }) {
+function OtherResources({ kind, project }: { kind: string; project?: Item }) {
   const h = useHub(),
     [q, search] = useState(""),
-    query = useData<List>("items?kind=" + kind);
+    query = useData<List>(
+      "items?kind=" + kind + (project ? "&project=" + project.id : ""),
+    );
   const [testing, show] = useState<Item>(),
     labels: Obj = {
       collection: t("Wissenssammlung", "Knowledge collection"),
@@ -524,7 +659,11 @@ function OtherResources({ kind }: { kind: string }) {
       return;
     }
     if (kind === "collection") {
-      h.go("chat");
+      if (o.project && o.project !== h.project?.id) {
+        if (h.fresh(o.project) === false) return;
+      } else if (h.project && !o.project) {
+        if (h.fresh() === false) return;
+      } else h.go("chat");
       h.setCollection(o);
     }
   }
@@ -532,8 +671,11 @@ function OtherResources({ kind }: { kind: string }) {
     <div className="stack">
       <div className="formbar">
         <Find value={q} onChange={search} />
-        {kind !== "snapshot" && (
-          <button className="primary" onClick={() => h.open(kind)}>
+        {kind !== "snapshot" && (!project || project.editable) && (
+          <button
+            className="primary"
+            onClick={() => h.open(kind, { project: project?.id })}
+          >
             <Plus />
             {labels[kind]}
           </button>

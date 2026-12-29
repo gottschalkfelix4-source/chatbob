@@ -79,6 +79,19 @@ test("Späte Erkennung nach Zellwechsel löst keinen Modellaufruf aus", async ({
     await r.fulfill({ json: { text: "Ändere die markierte Zelle auf 165" } });
   });
   await start(p, "Sprachchat", "compact");
+  let audio = 0;
+  p.on("request", (r) => {
+    if (r.url().endsWith("/api/voice/stt")) audio++;
+  });
+  await burst(p, 800);
+  await expect(p.locator(".voiceBox")).toHaveAttribute(
+    "data-input",
+    "recording",
+  );
+  await p.locator('[data-cell="B3"]').click();
+  await expect(p.getByText(/Gesprächskontext hat sich geändert/)).toBeVisible();
+  expect(audio).toBe(0);
+  await p.locator('[data-cell="C3"]').click();
   const pending = p.waitForRequest("**/api/voice/stt");
   await burst(p);
   await pending;

@@ -16,6 +16,10 @@ Für einen lokalen Erststart mit einem eigenen AI-Router-Konto ist vor der Konto
 
 ## Tägliche Nutzung
 
+**Anhänge.** Mit **+** eine oder mehrere Dateien hinzufügen, ins Fenster ziehen oder aus der Zwischenablage einfügen. Die Dateien bleiben im Chat und lassen sich einzeln anklicken. Ein einziger bearbeitbarer Upload kann schon mit der ersten Frage einen Änderungsvorschlag bekommen. Rechts öffnet sich dann der [Entwurf mit Vergleich](DOCUMENT-CHECKS.md). Die Änderungen kannst du einzeln prüfen oder verwerfen.
+
+**Denkaufwand.** Bei einem Modell mit mehreren Stufen öffnet der Modellname den Schieberegler. Ziehen, eine Stufe antippen oder die Pfeiltasten verwenden. Der runde Pfeil setzt den Wert zurück. Der Modellname über dem Regler öffnet die Modellliste. Die aktuelle Aktivität erscheint über der Antwort. Ein Klick zeigt die einzelnen Phasen und ihre Zeiten. In den Systemeinstellungen des Geräts kannst du Bewegungen reduzieren.
+
 **Längere Antworten.** Das Ausgabelimit unter **+ → Modellparameter** kann normalerweise leer bleiben. Chatbob berücksichtigt Modell, freien Kontext und Kontingent. Am Modellnamen lässt sich der Denkaufwand bei unterstützten Modellen direkt verstellen. Falls der Anbieter eine Antwort wegen eines Limits abschneidet, setzt ein Klick auf **Weiterschreiben** den gewählten Zweig fort. Bei fehlendem sichtbarem Text zuerst den Denkaufwand reduzieren oder eine selbst gesetzte Ausgabegrenze entfernen. Beim Wiederverbinden nach einem Netzfehler lädt die App den laufenden Auftrag erneut, ohne die Frage nochmals zu senden.
 
 **Schnell zu einer Stelle.** In langen Antworten mit mindestens zwei Überschriften öffnet **Abschnitte** die Sprungliste. Bei Belegen öffnet die Quelle die passende Seite oder Tabellenzelle der verwendeten Version. Bei wenig Bildschirmhöhe zeigt das Schalter-Symbol neben der Zelladresse die Tabellenwerkzeuge.

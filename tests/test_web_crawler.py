@@ -46,9 +46,28 @@ def test_ranked_index_and_literal_queries():
     answer = extract_page(html, "text/html", "utf-8", ['"Nordsee" * OR NEAR('])
     assert "Nordsee" in answer["text"]
     assert web_crawler.passages(["Regen", "Wind", "Sonne"], ["sonne"]).startswith("Sonne")
+    adjacent = [word + (" Wiese" * 59) for word in ("Nord", "Ost", "West")]
+    excerpt = web_crawler.passages(adjacent, ["Nord", "Ost", "West"])
+    assert len(excerpt) <= 1200 and all(word in excerpt for word in ("Nord", "Ost", "West"))
 
 
-@pytest.mark.parametrize("event", ["normal", "denied", "oversize", "cross-site", "redirect", "revoked"])
+@pytest.mark.parametrize(
+    "event",
+    [
+        "normal",
+        "denied",
+        "oversize",
+        "cross-site",
+        "redirect",
+        "revoked",
+        "wildcard",
+        "wildcard-redirect",
+        "exact",
+        "encoded",
+        "challenge",
+        "oversize-rules",
+    ],
+)
 def test_scoped_crawling(event, monkeypatch):
     visits = []
     root = "https://stadt.example"
@@ -67,9 +86,19 @@ def test_scoped_crawling(event, monkeypatch):
         headers = {}
         raw = b"Testseite"
         if url.endswith("/robots.txt"):
-            raw = b"User-agent: *\nDisallow: /privat\n"
+            raw = (
+                b"User-agent: *\nDisallow: /privat\nDisallow: /archiv/*/intern\n"
+                b"Disallow: /exakt$\nUser-agent: other\nDisallow: /*\n"
+            )
+            if event == "oversize-rules":
+                raw += b"#" * (512 * 1024 + 1)
         elif event == "oversize":
             raw = b"x" * (web_crawler.MAX_BYTES + 1)
+        elif event == "wildcard-redirect":
+            headers["Location"] = "/archiv/heute/intern"
+            status = 302
+        elif event == "challenge":
+            raw = b"<title>Just a moment...</title><form id='challenge-form'>Verify first</form>"
         elif event in ("cross-site", "redirect") and not url.endswith("/neu"):
             headers["Location"] = "https://fremd.example/" if event == "cross-site" else "/neu"
             status = 302
@@ -78,7 +107,9 @@ def test_scoped_crawling(event, monkeypatch):
             yield raw
 
         yield SimpleNamespace(
-            content_type="text/plain",
+            content_type="text/html"
+            if event == "challenge" and not url.endswith("/robots.txt")
+            else "text/plain",
             charset="utf-8",
             status=status,
             headers=headers,
@@ -101,10 +132,46 @@ def test_scoped_crawling(event, monkeypatch):
         assert hit["text"] == "Testseite"
         assert hit["url"] == root + ("/neu" if event == "redirect" else "/stadt")
         run("/zweite")
+        run("/exakt-oeffentlich")
+        run("/archiv/heute/extern")
         assert visits.count(root + "/robots.txt") == 1
     else:
+        urls = {
+            "denied": "/privat",
+            "wildcard": "/archiv/heute/intern",
+            "exact": "/exakt",
+            "encoded": "/archiv/heute/%69ntern",
+        }
         with pytest.raises(HTTPException):
-            run("/privat" if event == "denied" else "/stadt")
-        if event in ("denied", "revoked"):
+            run(urls.get(event, "/stadt"))
+        if event in (*urls, "revoked", "oversize-rules"):
             assert visits == [root + "/robots.txt"]
+        if event == "wildcard-redirect":
+            assert visits == [root + "/robots.txt", root + "/stadt"]
         assert all(url.startswith(root + "/") for url in visits)
+
+
+def test_long_overview_preserves_late_excerpt_and_distinguishes_event_dates(monkeypatch):
+    snippet = "Die Radtour Ostsee endet an der Seebrücke."
+    raw = (
+        "<title>Ferienprogramm</title><time datetime='1992-01-01'>Kalender</time>"
+        "<main><article>Wandertour im Nachbarort</article><article><p>"
+        + "Langer Eintrag " * 530
+        + snippet
+        + "</p></article><aside hidden>Privat</aside></main>"
+    )
+    for fallback in (False, True):
+        if fallback:
+            monkeypatch.setattr(web_crawler, "passages", lambda *_: None)
+        page = extract_page(raw.encode(), "text/html", "utf-8", ["Ostsee Seebrücke"])
+        assert page["title"] == "Ferienprogramm" and not page["published"]
+        assert snippet in page["text"] and "Privat" not in page["text"]
+        assert len(page["text"]) <= 1200
+    html = b"<meta itemprop='datePublished' content='2025-03-15'><article>Beitrag</article>"
+    assert extract_page(html, "text/html", "utf-8", [])["published"] == "2025-03-15"
+
+
+def test_text_bounds_and_fallback_for_incomplete_markup():
+    assert len(web_crawler.blocks_for("Wiese\n" * 9000)) == 4096
+    raw = b"<main>Aktuelles<article hidden><script>hidden</script></article><p>Bericht"
+    assert extract_page(raw, "text/html", "utf-8", [])["text"] == "Aktuelles Bericht"

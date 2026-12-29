@@ -47,6 +47,7 @@ type Detection = {
   hold?: boolean;
   sustained?: boolean;
   onset?: boolean;
+  discarded?: boolean;
   started?: Frame[];
   preview?: Frame[];
   complete?: Frame[];
@@ -143,6 +144,7 @@ export class VoiceActivity {
     private rate: number,
     private threshold: number,
     private silence: number,
+    private interim = true,
   ) {
     this.maxDuration = Math.min(50000, (3000000 * 1000) / rate);
   }
@@ -165,6 +167,7 @@ export class VoiceActivity {
     const event: Detection = { rms: Math.sqrt(energy / samples.length) };
     if (manual && !held) {
       if (this.active && this.duration >= 160) event.complete = this.frames;
+      else if (this.active) event.discarded = true;
       this.reset();
       return event;
     }
@@ -201,7 +204,7 @@ export class VoiceActivity {
       event.complete = this.frames;
       event.tooLong = this.duration >= this.maxDuration;
       this.reset();
-    } else if (this.duration >= this.previewAt) {
+    } else if (this.interim && loud && this.duration >= this.previewAt) {
       event.preview = this.frames.slice();
       // Avoid repeatedly submitting an ever-growing recording on each frame.
       this.previewAt += Math.max(5000, this.previewAt * 0.8);

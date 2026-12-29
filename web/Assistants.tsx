@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   Copy,
+  Download,
   FileText,
   History,
   Lightbulb,
@@ -34,6 +35,8 @@ import {
   invalidate,
   patch,
   post,
+  region,
+  save,
   t,
   useData,
 } from "./api";
@@ -52,6 +55,12 @@ import {
 } from "./ui";
 import { itemOptions } from "./Workspace";
 import {
+  canFill,
+  CopySummary,
+  FillCopy,
+  FromDocument,
+} from "./AssistantDocuments";
+import {
   previewTemplate,
   templateFields,
   type Settings,
@@ -63,6 +72,7 @@ type Status = {
   rev: number;
   published: boolean;
   problem?: string;
+  issues?: { kind: string; number: number; reason: string }[];
   files: Ref[];
   tools: Obj[];
   local: boolean;
@@ -70,6 +80,7 @@ type Status = {
 };
 type TrialInfo = {
   id: string;
+  stamp: string;
   expires: number;
   busy: boolean;
   ready: boolean;
@@ -95,6 +106,40 @@ const icons = {
 function AssistantIcon({ name }: { name: string }) {
   const Symbol = icons[name as keyof typeof icons] || Bot;
   return <Symbol />;
+}
+
+function DependencyIssue({ state }: { state: Status }) {
+  if (!state.issues?.length)
+    return state.problem ? <Issue error={state.problem} /> : null;
+  const labels: Record<string, string> = {
+    file: t("Referenzdatei", "Reference file"),
+    tool: t("Werkzeug", "Tool"),
+    model: t("Modellprofil", "Model profile"),
+  };
+  return (
+    <section className="studioIssues stack tight" role="alert">
+      <strong>{t("Vor der Verwendung prüfen", "Check before use")}</strong>
+      <ul>
+        {state.issues.map((i) => (
+          <li key={i.kind + i.number}>
+            {labels[i.kind]}
+            {i.kind !== "model" ? " " + i.number : ""} · {i.reason}
+          </li>
+        ))}
+      </ul>
+      <small>
+        {state.owner
+          ? t(
+              "Aktuelle Versionen wählen oder fehlende Verweise entfernen. Persönliche Zugänge unter Werkzeuge verbinden.",
+              "Select current versions or remove missing references. Connect personal accounts under Tools.",
+            )
+          : t(
+              "Bitte um Freigabe der benötigten Quellen und verbinde persönliche Zugänge unter Werkzeuge.",
+              "Request access to the required sources and connect personal accounts under Tools.",
+            )}
+      </small>
+    </section>
+  );
 }
 
 function TestPanel({
@@ -177,6 +222,9 @@ function TestPanel({
       timeline.current.scrollTop = timeline.current.scrollHeight;
   }, [history]);
   useEffect(() => {
+    agree(false);
+  }, [state?.trial?.stamp]);
+  useEffect(() => {
     if (dirty) {
       approve(undefined);
       agree(false);
@@ -226,6 +274,7 @@ function TestPanel({
       parent: history?.meta.leaf || null,
       temporary: true,
       assistant: o.id,
+      assistantRevision: o.rev,
       models: [model],
       text: text.trim(),
       local: !!(state?.local || o.local),
@@ -249,7 +298,8 @@ function TestPanel({
     refresh((v) => v + 1);
   }
   async function discard() {
-    await del(route(o, "trial") + "?rev=" + o.rev);
+    if (!trial) return;
+    await del(route(o, "trial") + "?rev=" + o.rev + "&ifMatch=" + trial.stamp);
     approve(undefined);
     setState(undefined);
     show(undefined);
@@ -260,6 +310,7 @@ function TestPanel({
     const next = await post<Item>(route(o, "publish"), {
       rev: o.rev,
       reviewed: review,
+      trialStamp: trial?.stamp,
     });
     await invalidate("items", "assistants");
     if (mounted.current) changed(next);
@@ -283,8 +334,8 @@ function TestPanel({
       </div>
       <small>
         {t(
-          "Ohne persönliche Erinnerungen oder Werkzeugaufrufe. Der Verlauf bleibt nur für dich sichtbar.",
-          "No personal memory or tool calls. Only you can see this history.",
+          "Nur Text mit diesem Modellprofil. Persönliche Anweisungen, Erinnerungen, Websuche und Aktionen bleiben aus.",
+          "Text only, using this model profile. Personal instructions, memory, web search and actions are off.",
         )}{" "}
         {trial
           ? t("Läuft ab", "Expires") + " " + date(trial.expires)
@@ -305,7 +356,7 @@ function TestPanel({
           {t("Ergänze zuerst die Anweisungen.", "Add instructions first.")}
         </p>
       ) : null}
-      {state?.problem && <Issue error={state.problem} />}
+      {state?.problem && <DependencyIssue state={state} />}
       {!!error && (
         <Issue
           error={error}
@@ -391,10 +442,11 @@ function TestPanel({
             {target.target} · {target.exact}
           </small>
           <small>
-            {target.budget?.input} {t("Eingabetokens", "input tokens")} ·{" "}
+            {target.budget?.input?.toLocaleString(region)}{" "}
+            {t("Eingabetokens", "input tokens")} ·{" "}
             {target.budget?.cost == null
               ? t("Kosten unbekannt", "Cost unknown")
-              : new Intl.NumberFormat(undefined, {
+              : new Intl.NumberFormat(region, {
                   style: "currency",
                   currency: target.currency,
                   maximumFractionDigits: 6,
@@ -469,8 +521,8 @@ function TestPanel({
               value={review}
               onChange={agree}
               label={t(
-                "Definition und Antwort geprüft. Die Freigabe erteile ich separat.",
-                "I reviewed this definition and answer. Sharing is a separate step.",
+                "Definition und Antwort geprüft. Veröffentlichen löscht den Testverlauf. Teilen folgt separat.",
+                "I reviewed the definition and answer. Publishing deletes this test history. Sharing is separate.",
               )}
             />
           ) : (
@@ -638,6 +690,11 @@ function StyleFields({
 }
 
 export function ResourceEditor({ d }: EditorProps) {
+  if (d.name === "template" && d.fromFile) return <FromDocument />;
+  return <EditDefinition d={d} />;
+}
+
+function EditDefinition({ d }: EditorProps) {
   const h = useHub(),
     assistant = d.name === "assistant";
   const [saved, update] = useState<Item | undefined>(d.o?.id ? d.o : undefined);
@@ -646,6 +703,8 @@ export function ResourceEditor({ d }: EditorProps) {
     [saving, saveBusy] = useState(false),
     [error, setError] = useState<unknown>();
   const { meta, name, local } = form;
+  const copy = !assistant && meta.fields?.mode === "copy";
+  const [copyReady, canSaveCopy] = useState(false);
   const archived = published(saved),
     dirty = !saved || JSON.stringify(defaults(saved)) !== JSON.stringify(form);
   const list = useData<List>("items?kind=file&limit=500");
@@ -682,7 +741,7 @@ export function ResourceEditor({ d }: EditorProps) {
     setError(undefined);
   }
   async function save() {
-    if (saving || locked) return;
+    if (saving || locked || (copy && !copyReady)) return;
     if (
       archived &&
       dirty &&
@@ -900,6 +959,17 @@ export function ResourceEditor({ d }: EditorProps) {
                   </select>
                 </Field>
               </>
+            ) : copy ? (
+              <>
+                <h3>{t("Felder lokal ausfüllen", "Fill fields locally")}</h3>
+                <small>
+                  {t(
+                    "Eine Kopie entsteht nach deiner Prüfung. Ändere die Platzhalter direkt in der Quelldatei und wähle anschließend deren neue Version.",
+                    "A copy is made after review. Edit placeholders in the source file, then choose its updated version.",
+                  )}
+                </small>
+                <CopySummary refFile={meta.files?.[0]} ready={canSaveCopy} />
+              </>
             ) : (
               <>
                 <Field
@@ -919,13 +989,16 @@ export function ResourceEditor({ d }: EditorProps) {
                 </Field>
                 <div className="row wrap studioTokens">
                   {[
-                    "{{Thema}}",
-                    "{{Betrag:number}}",
-                    "{{Datum:date}}",
-                    "{{Zeitraum:period}}",
-                    "{{Quelle:file}}",
-                    "{{Schwerpunkt:choice|Zeit|Kosten}}",
-                    "{{Notizen:multiline}}",
+                    t("{{Thema}}", "{{Topic}}"),
+                    t("{{Betrag:number}}", "{{Amount:number}}"),
+                    t("{{Datum:date}}", "{{Date:date}}"),
+                    t("{{Zeitraum:period}}", "{{Period:period}}"),
+                    t("{{Quelle:file}}", "{{Source:file}}"),
+                    t(
+                      "{{Schwerpunkt:choice|Zeit|Kosten}}",
+                      "{{Focus:choice|Time|Cost}}",
+                    ),
+                    t("{{Notizen:multiline}}", "{{Notes:multiline}}"),
                   ].map((tag) => (
                     <button
                       type="button"
@@ -944,23 +1017,30 @@ export function ResourceEditor({ d }: EditorProps) {
                 />
               </>
             )}
-            <Field label={t("Ausgabeformat", "Output format")}>
-              <input
-                maxLength={2000}
-                value={meta.format || ""}
-                onChange={(e) => f("format", e.target.value)}
-              />
-            </Field>
+            {!copy && (
+              <Field label={t("Ausgabeformat", "Output format")}>
+                <input
+                  maxLength={2000}
+                  value={meta.format || ""}
+                  onChange={(e) => f("format", e.target.value)}
+                />
+              </Field>
+            )}
             <h3>
               {assistant
                 ? t("Wissensquellen", "Knowledge sources")
-                : t("Referenzdateien", "Reference files")}
+                : copy
+                  ? t("Vorlagendatei", "Template file")
+                  : t("Referenzdateien", "Reference files")}
             </h3>
             {list.error && <Issue error={list.error} />}
             <Selection
               selected={meta.files || []}
-              items={available}
-              change={(refs) => f("files", refs)}
+              items={copy ? available.filter(canFill) : available}
+              change={(refs) => {
+                if (copy) canSaveCopy(false);
+                f("files", copy ? refs.slice(-1) : refs);
+              }}
             />
             {assistant && (h.can("tools") || !!meta.tools?.length) && (
               <>
@@ -1020,6 +1100,7 @@ export function ResourceEditor({ d }: EditorProps) {
                   saving ||
                   locked ||
                   !name.trim() ||
+                  (copy && !copyReady) ||
                   !!(saved && archived && !dirty)
                 }
               >
@@ -1112,7 +1193,7 @@ export function UseAssistant({ o, close }: { o: Item; close: () => void }) {
           <Busy />
         ) : (
           <>
-            {s.problem && <Issue error={s.problem} />}
+            {s.problem && <DependencyIssue state={s} />}
             {s.rev !== o.rev && (
               <Issue
                 error={t(
@@ -1228,6 +1309,11 @@ export function UseAssistant({ o, close }: { o: Item; close: () => void }) {
 }
 
 export function UseTemplate({ o }: { o: Item }) {
+  if (o.meta.fields?.mode === "copy") return <FillCopy o={o} />;
+  return <PromptForm o={o} />;
+}
+
+function PromptForm({ o }: { o: Item }) {
   const h = useHub(),
     fields = templateFields(o.meta.text || "");
   const status = useData<Status>(statusPath(o)),
@@ -1339,8 +1425,10 @@ export function UseTemplate({ o }: { o: Item }) {
           {o.ownerName || t("Eigenes Konto", "Own account")} · v{o.rev}
           {s?.local ? " · " + t("Nur lokal", "Local only") : ""}
         </small>
-        {status.error || s?.problem ? (
-          <Issue error={status.error || s?.problem} />
+        {status.error ? (
+          <Issue error={status.error} />
+        ) : s?.problem ? (
+          <DependencyIssue state={s} />
         ) : !s ? (
           <Busy />
         ) : s.rev !== o.rev ? (
@@ -1494,6 +1582,15 @@ export function Registry({ kind }: { kind: string }) {
     <div className="stack studioLibrary">
       <div className="formbar">
         <Find value={query} onChange={filter} />
+        {!assistant && h.can("chat") && h.can("office") && (
+          <button
+            type="button"
+            onClick={() => h.open("template", { fromFile: true })}
+          >
+            <FileText />
+            {t("Aus Datei", "From file")}
+          </button>
+        )}
         <button type="button" onClick={() => browse(true)}>
           <ShieldCheck />
           {t("Erweiterungen", "Extensions")}
@@ -1606,6 +1703,21 @@ export function Registry({ kind }: { kind: string }) {
                       icon: History,
                       click: () => h.open("versions", { o }),
                     },
+                    mine &&
+                      !assistant &&
+                      h.can("export") &&
+                      o.actions?.includes("download") && {
+                        label: t(
+                          "Vorlage als JSON exportieren",
+                          "Export template as JSON",
+                        ),
+                        icon: Download,
+                        click: () =>
+                          save(
+                            "templates/" + o.id + "/export?rev=" + o.rev,
+                            "Chatbob-Template.json",
+                          ),
+                      },
                     ...itemOptions(h, o).filter(
                       (v) =>
                         v &&

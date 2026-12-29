@@ -18,6 +18,31 @@
 .documentSources button {
   max-width: 100%;
 }
+.documentSources button.sourceCalculation {
+  display: flex;
+  width: fit-content;
+  min-width: 0;
+  text-align: left;
+  background: var(--soft);
+  padding: 10px 12px;
+  gap: 12px;
+  border-radius: 14px;
+  color: var(--ink);
+}
+.documentSources .sourceCalculation > span {
+  display: grid;
+  gap: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.documentSources .sourceCalculation strong {
+  font-size: 15px;
+}
+.documentSources .sourceCalculation small {
+  font-size: 12px;
+  color: var(--muted);
+}
 .documentSources button svg {
   flex: none;
 }

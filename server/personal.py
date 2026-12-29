@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi import APIRouter
 
 from . import memory as mem
@@ -84,6 +86,42 @@ def review(body: dict, p: User):
         }
 
 
+def decision(c, p, text):
+    """Same decision for personal messages and the read-only settings preview."""
+    mode = p.prefs.get("memoryMode", "off")
+    if mode not in ("auto", "ask") or "memory" not in p.rights:
+        return "off", []
+    matches = mem.conflicts(c, p.id, text)
+    if existing := next((m for m in matches if mem.equivalent(text, m["text"])), None):
+        return "existing", [existing]
+    return ("ask" if mode == "ask" or matches else "save"), matches
+
+
+@router.post("/memory/preview")
+def preview(body: dict, p: User):
+    """Simulate a plain first turn. Don't store the example or touch usage times."""
+    text = valid(body.get("text"), 1600)
+    check(not SECRET.search(text), "Bitte ohne Geheimnisse und Kontaktdaten testen", 422)
+    local = body.get("local", False)
+    check(type(local) is bool, "Lokale Verarbeitung prüfen", 422)
+    with db() as c:
+        p = personal(c, p)
+        p.need("chat")
+        check(p.id == body.get("actor"), "Konto gewechselt", 409)
+        data = SimpleNamespace(text=text, exclude=[], noPersonal=False)
+        visible = []
+        records = mem.eligible(c, p, data, local)
+        mem.personalize(c, p, data, None, local, [], [], visible, {}, records)
+        proposal = mem.capture(text)
+        action, _ = decision(c, p, proposal[1]) if proposal else ("none", [])
+        return {
+            "used": [item for item in visible if item["kind"] == "memory"],
+            "history": sum(item["kind"] == "history" for item in visible),
+            "action": action,
+            "proposal": proposal[1] if proposal and action != "off" else None,
+        }
+
+
 def notice(c, p, ctx, body, cid):
     """Only a live, unambiguous user turn may create a new suggestion."""
     if p.scope is not None or ctx["project"] or ctx["temporary"]:
@@ -108,8 +146,8 @@ def notice(c, p, ctx, body, cid):
     if not candidate:
         return {}
     _, text = candidate
-    mode = p.prefs.get("memoryMode", "off")
-    if mode not in ("auto", "ask") or "memory" not in p.rights:
+    action, matches = decision(c, p, text)
+    if action == "off":
         return {"noHistory": 1}
     chat = require(c, p, cid, "chat")
     if chat["owner"] != p.id or any(
@@ -119,11 +157,9 @@ def notice(c, p, ctx, body, cid):
     # The first response can itself repeat the preference. Keep both sides private.
     ctx["inherited"].append(provenance.source("chat", cid, personal=True))
     private = {"noHistory": 1, "accountOnly": 1}
-    matches = mem.conflicts(c, p.id, text)
-    existing = next((m for m in matches if mem.equivalent(text, m["text"])), None)
-    if existing:
-        return {**private, "memorySource": existing["id"]}
-    if mode == "ask" or matches:
+    if action == "existing":
+        return {**private, "memorySource": matches[0]["id"]}
+    if action == "ask":
         if len(matches) == 1:
             return {**private, "memoryOffer": matches[0]["id"], "memoryOfferBase": matches[0]["updated"]}
         return {**private, "memoryOffer": "new"}

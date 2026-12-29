@@ -4,6 +4,8 @@ import { call, type Msg, type Obj, type Ref, run, save, t, url } from "./api";
 import { KindIcon } from "./ui";
 import { useHub } from "./state";
 import { AnswerActivity } from "./AnswerActivity";
+import { FileThumbnail } from "./FileTag";
+import { deniedStatus, signalFileAccess, useDeniedFiles } from "./FileAccess";
 import "./generatedFile.css";
 
 const formats = ["docx", "xlsx", "pptx", "pdf"];
@@ -239,9 +241,9 @@ function Card({ file }: { file: OutputFile }) {
   const h = useHub();
   const beside = h.doc?.id === file.id && h.doc.rev === file.rev;
   const base = "files/" + file.id;
-  const [mode, setMode] = useState<
-    "image" | "ready" | "fallback" | "unavailable"
-  >("image");
+  const [mode, setMode] = useState<"image" | "ready" | "fallback" | "failed">(
+    "image",
+  );
   const [result, setResult] = useState<Obj>();
   useEffect(() => {
     if (beside || mode !== "fallback") return;
@@ -250,42 +252,80 @@ function Card({ file }: { file: OutputFile }) {
       .then((data) => {
         if (c.signal.aborted) return;
         if (
+          data?.actor !== h.user.id ||
           data?.file?.id !== file.id ||
           data.rev !== file.rev ||
           !data.file.actions?.includes("view") ||
           !data.view
         )
-          setMode("unavailable");
+          signalFileAccess(h.user.id, file, false);
         else setResult(data);
       })
-      .catch(() => {
-        if (!c.signal.aborted) setMode("unavailable");
+      .catch((e) => {
+        if (c.signal.aborted) return;
+        if (deniedStatus(e)) signalFileAccess(h.user.id, file, false);
+        else setMode("failed");
       });
     return () => c.abort();
-  }, [base, file.rev, file.id, mode, beside]);
-  if (!beside && mode === "unavailable") return unavailable();
+  }, [base, file.rev, file.id, h.user.id, mode, beside]);
   const canDownload =
     h.can("export") &&
     file.actions.includes("download") &&
     (!result || result.file.actions.includes("download"));
   const open = () =>
     h.show({ id: file.id, rev: file.rev, name: file.name, ext: file.ext });
+  const download = canDownload && (
+    <button
+      type="button"
+      aria-label={t("Herunterladen", "Download")}
+      title={
+        t("Herunterladen", "Download") + " · " + file.name + " · v" + file.rev
+      }
+      onClick={() =>
+        run(() => save(base + "/download?rev=" + file.rev, file.name))
+      }
+    >
+      <Download aria-hidden="true" />
+    </button>
+  );
+  const revision = file.ext.toUpperCase() + " · v" + file.rev;
+  const earlier = !!file.currentRev && file.currentRev > file.rev;
   return (
     <section
       className={"generatedFile" + (beside ? " beside" : "")}
       data-format={file.ext}
+      data-file-ref={file.id}
+      data-version={file.rev}
       aria-label={file.name}
     >
       {beside ? (
-        <button
-          type="button"
-          className="fileLink"
-          onClick={() => h.setDocView(true)}
-        >
-          <KindIcon ext={file.ext} />
-          <span className="ellipsis">{file.name}</span>
-          <ArrowUpRight aria-hidden="true" />
-        </button>
+        <>
+          <button
+            type="button"
+            className="fileLink"
+            onClick={() => {
+              h.setDocView(true);
+              requestAnimationFrame(() =>
+                document
+                  .getElementById("file-panel-" + file.id)
+                  ?.focus({ preventScroll: true }),
+              );
+            }}
+          >
+            <FileThumbnail file={file} enabled />
+            <span className="fileLinkText">
+              <span className="ellipsis">{file.name}</span>
+              <small>
+                {revision} ·{" "}
+                {earlier
+                  ? t("Frühere Version", "Earlier version")
+                  : t("Geöffnet", "Open")}
+              </small>
+            </span>
+            <ArrowUpRight aria-hidden="true" />
+          </button>
+          {download && <div className="generatedActions">{download}</div>}
+        </>
       ) : (
         <>
           <button
@@ -296,7 +336,7 @@ function Card({ file }: { file: OutputFile }) {
               t("Vorschau öffnen", "Open preview") + " · " + file.name
             }
           >
-            {mode !== "fallback" && (
+            {(mode === "image" || mode === "ready") && (
               <img
                 loading="lazy"
                 decoding="async"
@@ -308,7 +348,14 @@ function Card({ file }: { file: OutputFile }) {
                 onError={() => setMode("fallback")}
               />
             )}
-            {result ? (
+            {mode === "failed" ? (
+              <span className="noThumbnail">
+                {t(
+                  "Vorschau nicht verfügbar · Datei öffnen",
+                  "Preview unavailable · Open file",
+                )}
+              </span>
+            ) : result ? (
               <FileExcerpt view={result.view} />
             ) : (
               mode !== "ready" && <AnswerActivity phase="preview" />
@@ -320,7 +367,8 @@ function Card({ file }: { file: OutputFile }) {
               <div>
                 <strong title={file.name}>{file.name}</strong>
                 <small>
-                  {file.ext.toUpperCase()} · v{file.rev}
+                  {revision}
+                  {earlier && " · " + t("Frühere Version", "Earlier version")}
                 </small>
               </div>
             </div>
@@ -329,20 +377,7 @@ function Card({ file }: { file: OutputFile }) {
                 {t("Öffnen", "Open")}
                 <ArrowUpRight aria-hidden="true" />
               </button>
-              {canDownload && (
-                <button
-                  type="button"
-                  aria-label={t("Herunterladen", "Download")}
-                  title={t("Herunterladen", "Download")}
-                  onClick={() =>
-                    run(() =>
-                      save(base + "/download?rev=" + file.rev, file.name),
-                    )
-                  }
-                >
-                  <Download aria-hidden="true" />
-                </button>
-              )}
+              {download}
             </div>
           </div>
         </>
@@ -353,7 +388,8 @@ function Card({ file }: { file: OutputFile }) {
 
 export default function GeneratedFile({ m }: { m: Msg }) {
   const h = useHub();
-  const slots = outputSlots(m);
+  const denied = useDeniedFiles(h.user.id);
+  const slots = outputSlots(m).map((f) => (f && !denied(f) ? f : undefined));
   const missing = m.meta.chartRequested
     ? slots.flatMap((f, i) => {
         const ref = m.meta.outputs?.[i] ?? m.meta.generated;

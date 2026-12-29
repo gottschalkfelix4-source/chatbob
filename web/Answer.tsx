@@ -1,13 +1,26 @@
-import { memo, lazy, Suspense, useMemo } from "react";
+import {
+  memo,
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import "./memoryIntent.css";
 import Playback from "./Playback";
 import { AnswerProgress, codeFenceOpen } from "./AnswerActivity";
-import GeneratedFile, { DraftPreview } from "./GeneratedFile";
+import { ActivityFacts } from "./ActivityFacts";
+import { ComparisonChoice, type ChooseAnswer } from "./Comparison";
+import GeneratedFile, { DraftPreview, outputFiles } from "./GeneratedFile";
+import { useDeniedFiles } from "./FileAccess";
 import {
   BookmarkCheck,
   Check,
   Copy,
+  Ellipsis,
   Download,
   FileCode2,
   ChevronLeft,
@@ -34,6 +47,7 @@ import {
   good,
   fail,
   post,
+  region,
   t,
   invalidate,
   readableState,
@@ -41,8 +55,9 @@ import {
   date,
   run,
 } from "./api";
-import { Icon, KindIcon, Issue, Action, Drop } from "./ui";
-import { useHub, descend } from "./state";
+import { Icon, Issue, Action, Drop } from "./ui";
+import { FileTag } from "./FileTag";
+import { useHub, descend, siblingsFor } from "./state";
 import { newTurn, useStreamText } from "./streamMotion";
 import { ResearchActivity } from "./Research";
 import DocumentSources from "./DocumentSources";
@@ -51,15 +66,53 @@ export async function copy(text: string) {
   await navigator.clipboard.writeText(text);
   good(t("Kopiert", "Copied"));
 }
-const Render = lazy(() =>
-  import("./Rich").then((m) => ({ default: m.Render })),
-);
+let readyRenderer: typeof import("./Rich").Render | undefined;
+const loadRenderer = () =>
+  import("./Rich").then((m) => {
+    readyRenderer = m.Render;
+    return { default: m.Render };
+  });
+const Render = lazy(loadRenderer);
+// Let the request and its renderer load concurrently. On a cold connection
+// an already running status is preferable to raw Markdown or fenced input
+// flashing for a moment before being replaced with a different layout.
+function usePendingRenderer(live: boolean) {
+  const [pending, setPending] = useState(() => live && !readyRenderer);
+  useEffect(() => {
+    if (!pending) return;
+    let active = true;
+    const settled = () => {
+      if (active) setPending(false);
+    };
+    void loadRenderer().then(settled, settled);
+    return () => {
+      active = false;
+    };
+  }, [pending]);
+  return live && pending;
+}
+// Only a single, unambiguous paragraph. Punctuation used for URLs, lists,
+// escapes, HTML, entities, math, citations and GFM never takes this path.
+const plainLine = /^\p{L}[\p{L}\p{N}\u0300-\u036f ,!?;:'"…„“”‘’»«–—-]*\.?$/u;
+export function simpleParagraph(text: string) {
+  return text.length < 800 && !text.endsWith(" ") && plainLine.test(text);
+}
 export const Rich = memo(function Rich(props: {
   text: string;
   cite?: (i: number) => void;
   streaming?: boolean;
   outline?: boolean;
 }) {
+  // Keep the existing Markdown tree when a live answer finishes, including
+  // any selection the reader already made during playback.
+  const [history] = useState(!props.streaming);
+  const Component = readyRenderer ?? Render;
+  if (history && !props.streaming && !props.cite && simpleParagraph(props.text))
+    return (
+      <div className="prose">
+        <p>{props.text}</p>
+      </div>
+    );
   return (
     <Suspense
       fallback={
@@ -68,42 +121,11 @@ export const Rich = memo(function Rich(props: {
         </div>
       }
     >
-      <Render {...props} />
+      <Component {...props} />
     </Suspense>
   );
 });
-export function FileTag({
-  file,
-  remove,
-  click,
-}: {
-  file: Ref;
-  remove?: () => void;
-  click?: () => void;
-}) {
-  const h = useHub();
-  return (
-    <div className="filetag">
-      <button type="button" onClick={click || (() => h.show(file))}>
-        <KindIcon ext={file.ext || file.name.split(".").at(-1)} />
-        <span>
-          <b className="ellipsis">{file.name}</b>
-          <small>
-            {file.anchor && file.anchor + " · "}v{file.rev}
-          </small>
-        </span>
-      </button>
-      {remove && (
-        <Icon
-          label={t("Entfernen", "Remove") + " " + file.name}
-          onClick={remove}
-        >
-          ×
-        </Icon>
-      )}
-    </div>
-  );
-}
+export { FileTag };
 function OutputNotice({ m, resume }: { m: Msg; resume?: () => void }) {
   const { meta } = m;
   const clipped =
@@ -124,9 +146,7 @@ function OutputNotice({ m, resume }: { m: Msg; resume?: () => void }) {
             ? t("Kontextfenster ausgeschöpft", "Context window full")
             : t("Ausgabelimit erreicht", "Output limit reached")}
         {Number.isInteger(limit) &&
-          " · " +
-            limit.toLocaleString(document.documentElement.lang || "de") +
-            " Tokens"}
+          " · " + limit.toLocaleString(region) + " Tokens"}
       </span>
       {resume && (
         <button type="button" className="quiet" onClick={resume}>
@@ -188,27 +208,59 @@ function SavedPreference({ id, revision }: { id: string; revision: number }) {
     </div>
   );
 }
+// A file answer may become unavailable after a project grant is revoked.
+// Show actions only while at least one of its outputs can still be opened.
+function OutputActions({ m, children }: { m: Msg; children: ReactNode }) {
+  const h = useHub();
+  const denied = useDeniedFiles(h.user.id);
+  return outputFiles(m).some((file) => !denied(file)) ? children : null;
+}
+
+// A long transcript can have hundreds of identical closed menus. The
+// accessible button opens its own full menu on the very first interaction.
+function HistoryMenu({ items }: Pick<ComponentProps<typeof Drop>, "items">) {
+  const [open, setOpen] = useState<boolean>();
+  if (open !== undefined)
+    return <Drop items={items} open={open} onOpenChange={setOpen} />;
+  return (
+    <Icon
+      label={t("Mehr", "More")}
+      aria-haspopup="menu"
+      aria-expanded={false}
+      onClick={() => setOpen(true)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setOpen(true);
+        }
+      }}
+    >
+      <Ellipsis />
+    </Icon>
+  );
+}
+
 export function Answer({
   m,
   redo,
   edit,
   stop,
   resume,
-  comparison = false,
+  researchAgain,
+  comparison,
 }: {
   m: Msg;
   redo: (m: Msg, mid?: string, exclude?: string[]) => void;
   edit: (m: Msg) => void;
   stop: (id: string) => void;
   resume?: () => void;
-  comparison?: boolean;
+  researchAgain?: (text: string, questions: string[], search: Obj) => void;
+  comparison?: ChooseAnswer;
 }) {
   const h = useHub(),
     msgs = h.chat?.messages || [];
-  const siblings = msgs.filter(
-    (n) => n.parent === m.parent && n.role === m.role,
-  );
-  const idx = siblings.findIndex((x) => x.id === m.id);
+  const { siblings, idx } = siblingsFor(msgs, m);
+  const More = msgs.length > 100 ? HistoryMenu : Drop;
   const me = m.role === "user",
     busy = ["waiting", "running"].includes(m.state),
     meta = m.meta;
@@ -218,8 +270,16 @@ export function Answer({
     (!!meta.generated ||
       (Array.isArray(meta.outputs) && meta.outputs.length > 0));
   const preparing = !me && busy && !!meta.generate;
+  const [arrived] = useState(() => newTurn(m.id));
+  const cold = usePendingRenderer(
+    !me &&
+      !preparing &&
+      !generated &&
+      !meta.edit &&
+      (busy || (m.state === "done" && arrived)),
+  );
   const text = useStreamText(
-    generated || preparing ? { ...m, text: "" } : m,
+    generated || preparing || cold ? { ...m, text: "" } : m,
     busy,
   );
   const revealing = !me && !generated && (busy || text.length < m.text.length);
@@ -233,18 +293,7 @@ export function Answer({
     (preparing || !!meta.edit || !/\S/u.test(text));
   const activeStage =
     pendingText ||
-    (!me &&
-      busy &&
-      (code ||
-        [
-          "code",
-          "writing",
-          "build",
-          "compose",
-          "preview",
-          "save",
-          "edit",
-        ].includes(meta.phase)));
+    (revealing && !meta.proposal && (busy || meta.steps?.length > 0));
   const own = m.owner === h.user.id;
   const personal =
     me &&
@@ -266,6 +315,124 @@ export function Answer({
       await invalidate("chats");
     });
   const files = (meta.context || []).filter((x: Obj) => x.kind === "file");
+  const canRetry =
+    act &&
+    (!comparison || h.catalogReady) &&
+    (!generated || (h.can("office") && h.can("upload")));
+  const retryOriginal =
+    canRetry &&
+    (!comparison ||
+      h.catalog.models.some(
+        (x) => x.id === m.model && (!h.local || !x.external),
+      ));
+  // Generated answers contain the source document in m.text. Never expose
+  // that internal payload via clipboard, speech or the Markdown commands.
+  const tools =
+    !busy && !revealing && (generated || !!m.text) ? (
+      <>
+        {!generated && (
+          <Icon
+            label={t("Kopieren", "Copy")}
+            onClick={() => run(() => copy(m.text))}
+          >
+            <Copy />
+          </Icon>
+        )}
+        {me ? (
+          act && (
+            <Icon
+              label={t("Frage bearbeiten", "Edit question")}
+              onClick={() => edit(m)}
+            >
+              <Pencil />
+            </Icon>
+          )
+        ) : (
+          <>
+            {!generated && h.can("voice") && (
+              <Icon
+                label={t("Vorlesen", "Read aloud")}
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent("bob:read", { detail: m }),
+                  )
+                }
+              >
+                <Volume2 />
+              </Icon>
+            )}
+            {own && act && (
+              <>
+                <Icon
+                  aria-pressed={meta.feedback === 1}
+                  className={meta.feedback === 1 ? "active" : ""}
+                  label={t("Hilfreich", "Helpful")}
+                  onClick={() => f(1)}
+                >
+                  <ThumbsUp />
+                </Icon>
+                <Icon
+                  aria-pressed={meta.feedback === -1}
+                  className={meta.feedback === -1 ? "active" : ""}
+                  label={t("Nicht hilfreich", "Not helpful")}
+                  onClick={() => f(-1)}
+                >
+                  <ThumbsDown />
+                </Icon>
+              </>
+            )}
+            {retryOriginal && (
+              <Icon
+                label={t("Erneut erzeugen", "Regenerate")}
+                onClick={() => redo(m)}
+              >
+                <RotateCcw />
+              </Icon>
+            )}
+            <More
+              items={[
+                {
+                  icon: Info,
+                  label: t("Verwendeter Kontext", "Context used"),
+                  click: () =>
+                    h.open("context", {
+                      m: generated ? { ...m, text: "" } : m,
+                      redo,
+                    }),
+                },
+                act &&
+                  !comparison && {
+                    icon: GitBranch,
+                    label: t("Hier fortsetzen", "Continue here"),
+                    click: () => h.branch(m.id),
+                  },
+                ...h.catalog.models
+                  .filter(
+                    (x) =>
+                      canRetry && x.id !== m.model && (!h.local || !x.external),
+                  )
+                  .map((x) => ({
+                    icon: RotateCcw,
+                    label: x.name,
+                    hint: x.provider,
+                    click: () => redo(m, x.id),
+                  })),
+                !generated && {
+                  icon: FileCode2,
+                  label: t("Als Dokument öffnen", "Open as document"),
+                  click: () => h.open("code", { src: m.text, lang: "md" }),
+                },
+                !generated && {
+                  icon: Download,
+                  label: t("Als Markdown speichern", "Save Markdown"),
+                  click: () => saveText(m.text, "Chatbob.md"),
+                },
+              ]}
+            />
+          </>
+        )}
+      </>
+    ) : null;
   return (
     <article
       id={"msg-" + m.id}
@@ -273,7 +440,7 @@ export function Answer({
       className={
         "msg " +
         (me ? "question" : "reply") +
-        (newTurn(m.id) ? " arrive" : "") +
+        (arrived ? " arrive" : "") +
         (revealing ? " revealing" : "") +
         (pendingText ? " awaitingText" : revealing ? " startingAnswer" : "")
       }
@@ -318,11 +485,17 @@ export function Answer({
         <AnswerProgress
           key={m.id}
           meta={meta}
-          active={activeStage}
+          dock={preparing || meta.liveTarget ? h.liveId === m.id : undefined}
+          active={
+            activeStage &&
+            meta.events?.at(-1)?.packet?.research?.status !== "paused"
+          }
           code={code}
-        />
+        >
+          <ActivityFacts m={m} />
+        </AnswerProgress>
       )}
-      {!me && <ResearchActivity m={m} />}
+      {!me && <ResearchActivity m={m} researchAgain={researchAgain} />}
       {!me &&
         busy &&
         own &&
@@ -462,7 +635,7 @@ export function Answer({
             {t("Änderungen prüfen", "Review changes")}
           </button>
         </div>
-      ) : meta.edit ? null : (
+      ) : meta.edit || cold || (!text && !busy) ? null : (
         <Rich
           text={text}
           streaming={revealing}
@@ -515,7 +688,7 @@ export function Answer({
             <Icon
               label={t("Vorheriger Zweig", "Previous branch")}
               disabled={idx === 0}
-              onClick={() => h.branch(descend(msgs, siblings[idx - 1].id))}
+              onClick={() => h.branch(descend(msgs, siblings[idx - 1]))}
             >
               <ChevronLeft />
             </Icon>
@@ -525,104 +698,16 @@ export function Answer({
             <Icon
               label={t("Nächster Zweig", "Next branch")}
               disabled={idx === siblings.length - 1}
-              onClick={() => h.branch(descend(msgs, siblings[idx + 1].id))}
+              onClick={() => h.branch(descend(msgs, siblings[idx + 1]))}
             >
               <ChevronRight />
             </Icon>
           </div>
         )}
-        {!busy && !revealing && !generated && m.text && (
-          <>
-            <Icon
-              label={t("Kopieren", "Copy")}
-              onClick={() => run(() => copy(m.text))}
-            >
-              <Copy />
-            </Icon>
-            {me ? (
-              act && (
-                <Icon
-                  label={t("Frage bearbeiten", "Edit question")}
-                  onClick={() => edit(m)}
-                >
-                  <Pencil />
-                </Icon>
-              )
-            ) : (
-              <>
-                {h.can("voice") && (
-                  <Icon
-                    label={t("Vorlesen", "Read aloud")}
-                    onClick={() =>
-                      window.dispatchEvent(
-                        new CustomEvent("bob:read", { detail: m }),
-                      )
-                    }
-                  >
-                    <Volume2 />
-                  </Icon>
-                )}
-                {own && (
-                  <>
-                    <Icon
-                      className={meta.feedback === 1 ? "active" : ""}
-                      label={t("Hilfreich", "Helpful")}
-                      onClick={() => f(1)}
-                    >
-                      <ThumbsUp />
-                    </Icon>
-                    <Icon
-                      className={meta.feedback === -1 ? "active" : ""}
-                      label={t("Nicht hilfreich", "Not helpful")}
-                      onClick={() => f(-1)}
-                    >
-                      <ThumbsDown />
-                    </Icon>
-                  </>
-                )}
-                {act && (
-                  <Icon
-                    label={t("Erneut erzeugen", "Regenerate")}
-                    onClick={() => redo(m)}
-                  >
-                    <RotateCcw />
-                  </Icon>
-                )}
-                <Drop
-                  items={[
-                    {
-                      icon: Info,
-                      label: t("Verwendeter Kontext", "Context used"),
-                      click: () => h.open("context", { m, redo }),
-                    },
-                    act && {
-                      icon: GitBranch,
-                      label: t("Hier fortsetzen", "Continue here"),
-                      click: () => h.branch(m.id),
-                    },
-                    ...h.catalog.models
-                      .filter((x) => x.id !== m.model && act)
-                      .map((x) => ({
-                        icon: RotateCcw,
-                        label: x.name,
-                        hint: x.provider,
-                        click: () => redo(m, x.id),
-                      })),
-                    {
-                      icon: FileCode2,
-                      label: t("Als Dokument öffnen", "Open as document"),
-                      click: () => h.open("code", { src: m.text, lang: "md" }),
-                    },
-                    {
-                      icon: Download,
-                      label: t("Als Markdown speichern", "Save Markdown"),
-                      click: () => saveText(m.text, "Chatbob.md"),
-                    },
-                  ]}
-                />
-              </>
-            )}
-          </>
+        {generated && tools ? (
+          <OutputActions m={m}>{tools}</OutputActions>
+        ) : (
+          tools
         )}
         {!busy && !me && !generated && !m.text && act && (
           <button className="link" onClick={() => redo(m)}>
@@ -631,24 +716,7 @@ export function Answer({
           </button>
         )}
       </div>
-      {comparison && !busy && (
-        <>
-          <small>
-            {meta.duration} ms ·{" "}
-            {meta.usage?.cost == null
-              ? t("Kosten unbekannt", "Cost unknown")
-              : meta.usage.cost + " " + meta.origin.currency}
-          </small>
-          <button
-            onClick={() => {
-              h.choose([m.model]);
-              h.branch(m.id);
-            }}
-          >
-            {t("Hier weiterchatten", "Continue here")}
-          </button>
-        </>
-      )}
+      {comparison && !busy && <ComparisonChoice m={m} select={comparison} />}
     </article>
   );
 }

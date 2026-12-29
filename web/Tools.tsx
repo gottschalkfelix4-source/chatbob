@@ -43,6 +43,7 @@ import {
   Tabs,
 } from "./ui";
 import "./tools.css";
+import { AccessList, SavedResult } from "./ToolsAccess";
 
 function kinds(): Obj {
   return {
@@ -77,7 +78,8 @@ function states(): Obj {
   };
 }
 const pretty = (x: unknown) => JSON.stringify(x, null, 2);
-const refresh = () => invalidate("tools", "tool-actions");
+const refresh = () =>
+  invalidate("tools", "tool-actions", "tool-rules", "tool-access");
 function parse(raw: string) {
   try {
     return JSON.parse(raw);
@@ -545,11 +547,20 @@ function Connection({ tool, close }: { tool: Obj; close: () => void }) {
         <p>
           {risks()[tool.risk]} · {tool.consequence}
         </p>
+        <small>
+          {t("Erforderliche Rechte", "Required permissions")} ·{" "}
+          {["tools", ...tool.rights].join(", ")}
+        </small>
+        {tool.connectedAt && (
+          <small>
+            {t("Verbunden seit", "Connected since")} {date(tool.connectedAt)}
+          </small>
+        )}
         <Field
           label={t("Persönlicher Zugangsschlüssel", "Personal access token")}
           hint={t(
-            "Nur für dieses Werkzeug und dein Konto. Beim Trennen werden gespeicherte Werkzeugergebnisse gelöscht.",
-            "Only for this tool and account. Disconnecting deletes saved tool results.",
+            "Nur für dein Konto und dieses Werkzeug. Trennen oder Ersetzen löscht Ergebnisse, Suchindizes und Leseregeln. Bereits gespeicherte Chatantworten bleiben erhalten.",
+            "For your account and this tool. Disconnecting or replacing deletes results, search indexes and read rules. Existing chat replies are retained.",
           )}
         >
           <input
@@ -572,7 +583,12 @@ function Connection({ tool, close }: { tool: Obj; close: () => void }) {
                     ),
                   )
                 ) {
-                  await del("tools/" + tool.id + "/credential");
+                  await del(
+                    "tools/" +
+                      tool.id +
+                      "/credential?ifMatch=" +
+                      tool.credentialId,
+                  );
                   await refresh();
                   close();
                 }
@@ -586,8 +602,19 @@ function Connection({ tool, close }: { tool: Obj; close: () => void }) {
             className="primary"
             disabled={!secret}
             onRun={async () => {
+              if (
+                tool.connected &&
+                !confirm(
+                  t(
+                    "Zugang ersetzen und bisherige Ergebnisse, Suchindizes und Regeln löschen?",
+                    "Replace access and delete prior results, indexes and rules?",
+                  ),
+                )
+              )
+                return;
               await put("tools/" + tool.id + "/credential", {
                 key: secret,
+                existing: tool.credentialId || "",
                 rev: tool.rev,
                 connectionRev: tool.connectionRev,
               });
@@ -607,7 +634,7 @@ function Connection({ tool, close }: { tool: Obj; close: () => void }) {
 }
 export function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
   const h = useHub(),
-    [args, set] = useState("{}"),
+    [args, set] = useState(tool.savedRule ? pretty(tool.savedRule.args) : "{}"),
     [pending, view] = useState<Obj>(),
     [result, display] = useState<Obj>(),
     [remember, keep] = useState(false),
@@ -640,9 +667,28 @@ export function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
   async function reject() {
     if (pending) {
       await post("tool-actions/" + pending.id + "/reject");
+      active.current = null;
+      keep(false);
       view(undefined);
       await refresh();
     }
+  }
+  async function review() {
+    keep(false);
+    const request = body();
+    const proposed = await post("tools/" + tool.id + "/preview", request);
+    if (tool.savedRule && proposed.ruleId !== tool.savedRule.id) {
+      await post("tool-actions/" + proposed.id + "/reject");
+      await refresh();
+      throw Error(
+        t(
+          "Leseregel oder Kontext geändert. Bitte neu auswählen.",
+          "Read rule or context changed. Please select it again.",
+        ),
+      );
+    }
+    active.current = proposed.id;
+    view(proposed);
   }
   async function execute() {
     if (!pending || busy) return;
@@ -714,17 +760,13 @@ export function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
             <Field label={t("Eingabe (JSON)", "Input (JSON)")}>
               <textarea
                 className="toolCode"
+                readOnly={!!tool.savedRule}
                 spellCheck={false}
                 value={args}
                 onChange={(e) => set(e.target.value)}
               />
             </Field>
-            <Action
-              className="primary"
-              onRun={async () =>
-                view(await post("tools/" + tool.id + "/preview", body()))
-              }
-            >
+            <Action className="primary" onRun={review}>
               <Eye />
               {t("Vorschau erstellen", "Review request")}
             </Action>
@@ -746,6 +788,12 @@ export function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
               <dd>{pending.consequence}</dd>
             </dl>
             <pre className="toolRun">{pretty(pending.args)}</pre>
+            {pending.ruleExpires && (
+              <small>
+                {t("Leseregel gültig bis", "Read rule valid until")}{" "}
+                {date(pending.ruleExpires)}
+              </small>
+            )}
             {pending.canRemember && !pending.rule && (
               <CheckBox
                 disabled={busy}
@@ -791,7 +839,10 @@ export function ToolRun({ tool, close }: { tool: Obj; close: () => void }) {
   );
 }
 function Actions() {
-  const { data, error, refetch } = useData<Obj[]>("tool-actions", 15000);
+  const { data, error, refetch } = useData<Obj[]>(
+    "tool-actions?summary=true",
+    15000,
+  );
   return error ? (
     <Issue error={error} retry={refetch} />
   ) : !data ? (
@@ -811,8 +862,9 @@ function Actions() {
             <small>
               {item.target} · {item.duration ?? "–"} ms · v{item.rev}
             </small>
-            {item.result != null && (
-              <pre className="toolRun">{pretty(item.result)}</pre>
+            {item.hasResult && <SavedResult item={item} />}
+            {item.resultDeleted && (
+              <small>{t("Ergebnis gelöscht", "Result deleted")}</small>
             )}
             {item.sent && (
               <small>
@@ -844,7 +896,9 @@ function Actions() {
             {item.rule && (
               <Action
                 onRun={async () => {
-                  await del("tools/" + item.tool + "/rule");
+                  await del(
+                    "tools/" + item.tool + "/rule?ruleId=" + item.ruleId,
+                  );
                   await refresh();
                 }}
               >
@@ -883,9 +937,16 @@ export default function Tools() {
     admin = h.user.role === "admin",
     list = useData<Obj[]>("tools"),
     [choice, show] = useState<Obj>(),
+    [diagnosis, probeResult] = useState<Obj>(),
     [term, search] = useState(""),
     [tab, pick] = useState("functions");
-  const visible = list.data?.filter(
+  const allowedTools = list.data?.filter(
+    (o) =>
+      !h.project?.meta.isolated &&
+      (!Array.isArray(h.project?.meta.tools) ||
+        h.project.meta.tools.includes(o.id)),
+  );
+  const visible = allowedTools?.filter(
     (o) =>
       (o.name + " " + o.description + " " + o.target)
         .toLowerCase()
@@ -910,6 +971,7 @@ export default function Tools() {
       )
     )
       return;
+    probeResult(undefined);
     const result = await post("tools/" + o.id + "/test", {
       rev: o.rev,
       connectionRev: o.connectionRev,
@@ -917,6 +979,13 @@ export default function Tools() {
       chat: h.cid,
       local: h.local,
       temporary: h.temp,
+    });
+    probeResult({
+      id: o.id,
+      credential: o.credentialId,
+      rev: o.rev,
+      connectionRev: o.connectionRev,
+      ...result,
     });
     good(
       (o.protocol === "mcp"
@@ -936,12 +1005,18 @@ export default function Tools() {
         tabs={{
           functions: t("Funktionen", "Functions"),
           connectors: t("Konnektoren", "Connectors"),
+          access: t("Zugänge", "Access"),
           history: t("Verlauf", "History"),
         }}
         value={tab}
         change={pick}
       />
-      {tab === "history" ? (
+      {tab === "access" ? (
+        <AccessList
+          tools={allowedTools || []}
+          start={(tool) => show({ mode: "run", tool })}
+        />
+      ) : tab === "history" ? (
         <Actions />
       ) : (
         <>
@@ -991,6 +1066,31 @@ export default function Tools() {
                     ) : (
                       !o.active && <small>{t("Deaktiviert", "Disabled")}</small>
                     )}
+                    {diagnosis &&
+                      diagnosis.id === o.id &&
+                      diagnosis.credential === o.credentialId &&
+                      diagnosis.rev === o.rev &&
+                      diagnosis.connectionRev === o.connectionRev && (
+                        <small role="status" className="toolDiagnostic">
+                          {date(diagnosis.checked)} · {diagnosis.ms} ms ·{" "}
+                          {diagnosis.verification === "catalog"
+                            ? diagnosis.schemaMatches
+                              ? t(
+                                  "MCP-Funktion und Schemata stimmen überein.",
+                                  "MCP operation and schemas match.",
+                                )
+                              : t(
+                                  "Abweichende MCP-Schemata. Konfiguration prüfen.",
+                                  "MCP schemas differ. Review configuration.",
+                                )
+                            : t(
+                                "OPTIONS erfolgreich. Die Berechtigung für Nutzdaten wird erst beim Aufruf geprüft.",
+                                "OPTIONS succeeded. Data authorization is checked on invocation.",
+                              )}{" "}
+                          {t("Rechte", "Permissions")} ·{" "}
+                          {diagnosis.rights.join(", ")}
+                        </small>
+                      )}
                     {o.hasRule && (
                       <Action
                         onRun={async () => {

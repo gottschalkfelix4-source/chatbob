@@ -21,6 +21,9 @@ PRIVATE_FIELDS = (
     "files",
     "inherited",
     "edit",
+    "generate",
+    "generated",
+    "outputs",
     "events",
     "proposal",
     "memoryOffer",
@@ -40,6 +43,29 @@ PRIVATE_FIELDS = (
 def private(meta):
     """A public text link cannot include this message or a reply derived from it."""
     return any(meta.get(k) for k in PRIVATE_FIELDS)
+
+
+def display_text(role, text, state, meta):
+    """Keep author input and ordinary answers. File builders produce data, not chat text."""
+    if role != "assistant":
+        return text
+    if meta.get("edit") or meta.get("proposal"):
+        if state != "done":
+            return ""
+        return {
+            "accepted": "Änderungen gespeichert.",
+            "copied": "Änderungen als Kopie gespeichert.",
+            "rejected": "Vorschlag verworfen.",
+            "obsolete": "Vorschlag überholt.",
+        }.get(meta.get("proposalState"), "Änderung vorgeschlagen.")
+    if meta.get("generate") or meta.get("generated") or meta.get("outputs"):
+        if state != "done" or not (meta.get("generated") or meta.get("outputs")):
+            return ""
+        outputs = meta.get("outputs") or [meta["generated"]]
+        if all(x.get("blocked") for x in outputs):
+            return "Datei nicht verfügbar."
+        return "Dateien erstellt." if len(outputs) > 1 else "Datei erstellt."
+    return text
 
 
 def account_only(meta):

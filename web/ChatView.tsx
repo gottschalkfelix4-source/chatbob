@@ -45,7 +45,8 @@ import {
 } from "lucide-react";
 import { useHub, lineage } from "./state";
 import { itemOptions } from "./Workspace";
-import { Busy, Issue, Drop, Icon, Modal, Action, Field } from "./ui";
+import { Busy, Drop, Icon, Modal, Action, Field } from "./ui";
+import { BudgetIssue, BudgetWarnings } from "./BudgetNotice";
 import {
   type Msg,
   type Obj,
@@ -53,11 +54,11 @@ import {
   type Chat,
   type Item,
   type Model,
+  ApiError,
   acceptsImages,
   call,
   post,
   patch,
-  put,
   run,
   t,
   good,
@@ -69,9 +70,26 @@ import {
   useData,
 } from "./api";
 import { FileTag, Answer } from "./Answer";
+import { useComparison, ComparisonHeader } from "./Comparison";
+import { DeliveryError, useChatDelivery } from "./chatDelivery";
+import { useComposerDraft } from "./useComposerDraft";
+import { useComposerLayout } from "./useComposerLayout";
+import { useReferences } from "./ReferenceMenu";
+import {
+  FileProgress,
+  sendFile,
+  readyState,
+  type UploadProgress,
+} from "./FileUpload";
+import { ProtectedPreview } from "./ProtectedPreview";
+import { bindOriginals, bindSave } from "./officeImportSlot";
 import { outputFiles } from "./GeneratedFile";
-import { editTarget } from "./fileFollowUp";
-import { officeSelection, spokenTarget } from "./officeSelection";
+import { editTarget, readTarget } from "./fileFollowUp";
+import {
+  officeSelection,
+  referencedAnchor,
+  spokenTarget,
+} from "./officeSelection";
 import { isMemoryRequest } from "./memoryIntent";
 import { isTaskRequest } from "./taskSchedule";
 import { AnswerActivity } from "./AnswerActivity";
@@ -86,6 +104,7 @@ const Realtime = lazy(() => import("./Realtime"));
 
 const active = (m: Msg) => ["waiting", "running"].includes(m.state);
 export function Streaming({ m }: { m: Msg }) {
+  const [disconnected, reconnect] = useState(false);
   useEffect(() => {
     const key = "chats/" + m.chat;
     return watchMessage(
@@ -97,7 +116,11 @@ export function Streaming({ m }: { m: Msg }) {
           const index = old.messages.findIndex((x) => x.id === m.id);
           if (index < 0) return old;
           const cached = old.messages[index];
-          if (!active(cached) || cached.seq > newer.seq) return old;
+          if (
+            !active(cached) ||
+            (cached.seq > newer.seq && newer.state !== "restricted")
+          )
+            return old;
           const messages = old.messages.slice();
           messages[index] = newer;
           return { ...old, messages };
@@ -109,9 +132,18 @@ export function Streaming({ m }: { m: Msg }) {
       },
       () => void invalidate("chats", "boot", "catalog"),
       () => void invalidate(key),
+      reconnect,
     );
   }, [m.id]);
-  return null;
+  return disconnected ? (
+    <div className="responseReconnect" role="status">
+      <Cloud aria-hidden="true" />
+      {t(
+        "Verbindung unterbrochen. Dieselbe Antwort wird wieder geladen.",
+        "Connection lost. Reconnecting to the same reply.",
+      )}
+    </div>
+  ) : null;
 }
 function ComposerTag({ name, clear }: { name: string; clear: () => void }) {
   return (
@@ -186,7 +218,50 @@ function Header() {
   );
 }
 
-type Attachment = Ref & { file?: File; progress?: number; error?: string };
+type Attachment = Ref &
+  UploadProgress & {
+    file?: File;
+    error?: string;
+    readiness?: string;
+    uploaded?: boolean;
+  };
+function draftAttachments(files: Attachment[]) {
+  // Keep the count of unresolved uploads without persisting the filename, bytes
+  // or an expired grant. A restored message can't silently omit an attachment.
+  return {
+    files: files
+      .filter((x) => x.rev > 0)
+      .map(({ id, rev, anchor, uploaded }) => ({
+        id,
+        rev,
+        anchor,
+        ...(uploaded && { uploaded: true }),
+      })),
+    ...(files.length > 0 && { expectedFiles: files.length }),
+  };
+}
+function draftRefs(files: Attachment[], edit: boolean, inherit: boolean) {
+  return JSON.stringify([draftAttachments(files), edit, inherit]);
+}
+function restoreAttachments(draft: Obj): Attachment[] {
+  const files: Attachment[] = Array.isArray(draft.files) ? draft.files : [];
+  const expected = Number.isSafeInteger(draft.expectedFiles)
+    ? Math.min(25, draft.expectedFiles)
+    : files.length;
+  const missing = Array.from(
+    { length: Math.max(0, expected - files.length) },
+    (_, i) => ({
+      id: id(),
+      name: t("Anhang ", "Attachment ") + (files.length + i + 1),
+      rev: 0,
+      error: t(
+        "Nicht verfügbar. Datei erneut auswählen.",
+        "Unavailable. Choose the file again.",
+      ),
+    }),
+  );
+  return [...files, ...missing];
+}
 type SendOpts = {
   text?: string;
   parent?: string | null;
@@ -209,18 +284,22 @@ export function ChatView() {
   const [mode, setMode] = useState(h.user.prefs.mode || "auto"),
     [webChoice, setWeb] = useState<string>();
   const web =
-    h.can("web") && h.catalog.services.search && !h.local
-      ? (webChoice ?? (h.catalog.services.search.builtin ? "auto" : "off"))
+    h.can("web") &&
+    h.catalog.services.search &&
+    !h.local &&
+    !h.project?.meta.isolated
+      ? (webChoice ??
+        h.user.prefs.web ??
+        (h.catalog.services.search.builtin ? "auto" : "off"))
       : "off";
   const [busy, sending] = useState(false),
-    [error, setError] = useState(""),
+    [error, setError] = useState<string | ApiError>(""),
     [pending, approve] = useState<Obj>();
   const [drag, dragging] = useState(false),
     [editing, editParent] = useState<string | null>(),
     [next, queue] = useState(false);
   const [voice, listen] = useState(""),
     [ready, loaded] = useState(false);
-  const [long, expand] = useState(false);
   const box = useRef<HTMLDivElement>(null),
     from = useRef<number | null>(null);
   const [direct, conversation] = useState(false);
@@ -240,6 +319,32 @@ export function ChatView() {
   const msgs = h.chat?.messages || [],
     leaf = h.leaf || h.chat?.meta.leaf || msgs.at(-1)?.id,
     path = lineage(msgs, leaf);
+  // Keep the accepted question and its response slot visible between the
+  // signed send receipt and the first authorized chat snapshot. Display
+  // only. Never insert provisional messages in the cache or model history.
+  const [receiptView, displayReceipt] = useState<{
+    actor: string;
+    chat: string;
+    answer: string;
+    parent?: string;
+    retry?: string;
+    text: string;
+  }>();
+  const arriving =
+    receiptView &&
+    receiptView.actor === h.user.id &&
+    receiptView.chat === h.cid &&
+    receiptView.answer === leaf &&
+    h.page === "chat" &&
+    !path.length
+      ? receiptView
+      : undefined;
+  useLayoutEffect(() => {
+    if (receiptView && !arriving) displayReceipt(undefined);
+  }, [receiptView, arriving]);
+  const displayed = arriving
+    ? lineage(msgs, arriving.retry || arriving.parent)
+    : path;
   const activeMsgs = msgs.filter((m) => active(m) && m.owner === h.user.id);
   const working = activeMsgs.length > 0,
     empty = !h.cid,
@@ -269,12 +374,14 @@ export function ChatView() {
   const realtime =
     !!h.catalog.services.realtime && h.can("voice") && h.can("chat");
   const traditional = h.can("voice") && (!realtime || !!h.catalog.services.stt);
+  const loadingChat = !!h.cid && h.chat?.id !== h.cid;
+  const loadingComposer = loadingChat || !!arriving || !ready;
   const directBlocked =
     working ||
     busy ||
     !!pending ||
     !!h.dialog ||
-    (!!h.cid && !h.chat) ||
+    loadingComposer ||
     attachments.some((a) => !a.rev || !!a.error);
   const startDirect = () => {
     if (!directBlocked) {
@@ -282,14 +389,21 @@ export function ChatView() {
       conversation(true);
     }
   };
-  const compare =
-    path.at(-1)?.role === "assistant" && h.models.length > 1
-      ? msgs.filter(
-          (m) => m.role === "assistant" && m.parent === path.at(-1)?.parent,
-        )
-      : [];
+  const comparison = useComparison(msgs, path.at(-1));
+  const compare = comparison.visible;
+  const switching = useRef<
+    | {
+        chat: string;
+        answer: string;
+        text: string;
+        attachments: Attachment[];
+        edit: boolean;
+        inherit: boolean;
+      }
+    | undefined
+  >(undefined);
   const slot =
-    h.temp || (h.chat && !h.chat.editable) || (h.cid && !h.chat)
+    h.temp || (h.chat && !h.chat.editable) || loadingChat
       ? ""
       : "drafts/" +
         [
@@ -298,20 +412,129 @@ export function ChatView() {
           leaf || "base",
         ].join(":");
   const [continueFiles, inherit] = useState(true);
-  function followUpFor(value: string, spoken = false) {
+  const delivery = useChatDelivery(
+    h.user.id,
+    h.temp ? "temporary." + (h.cid || "new") + "." + (leaf || "base") : slot,
+    h.temp,
+  );
+  async function checkDelivery() {
+    const receipt = delivery.unresolved;
+    if (!receipt || sendGuard.current) return;
+    sendGuard.current = true;
+    sending(true);
+    setError("");
+    try {
+      const result = await delivery.check(receipt);
+      if (
+        current.current.cid !== h.cid ||
+        current.current.leaf !== h.leaf ||
+        current.current.user.id !== h.user.id
+      )
+        return;
+      if (!receipt.keep && receipt.version === draftRevision.current && slot) {
+        latestDraft.current = null;
+        void updateDraft(slot, {});
+      }
+      queue(false);
+      h.started(result.chat, result.answers[0]);
+      near(true);
+    } catch (error) {
+      if (current.current.cid === h.cid) setError((error as Error).message);
+    } finally {
+      sendGuard.current = false;
+      sending(false);
+    }
+  }
+  function chooseAnswer(answer: Msg, model: string) {
+    if (busy || pending || loadingComposer || sendGuard.current) return;
+    if (leaf !== answer.id && attachments.some((a) => !a.rev && !a.error)) {
+      setError(
+        t(
+          "Bitte warte, bis die Anhänge hochgeladen sind.",
+          "Please wait for the attachments to upload.",
+        ),
+      );
+      return;
+    }
+    if (!comparison.choose(answer, model)) return;
+    if (
+      slot &&
+      leaf !== answer.id &&
+      editing === undefined &&
+      (text || attachments.length)
+    )
+      switching.current = {
+        chat: answer.chat,
+        answer: answer.id,
+        text,
+        attachments,
+        edit,
+        inherit: continueFiles,
+      };
+    setError("");
+    queue(false);
+    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+  }
+  const [cursor, setCursor] = useState<ReturnType<typeof officeSelection>>();
+  const refs = useReferences({
+    input,
+    text,
+    change,
+    setMode,
+    disabled:
+      loadingComposer ||
+      busy ||
+      !!pending ||
+      !!h.dialog ||
+      !!delivery.unresolved ||
+      h.page !== "chat" ||
+      !!voice ||
+      direct,
+    canSwitch:
+      !h.temp &&
+      !working &&
+      !h.assistant &&
+      !h.collection &&
+      attachments.length === 0 &&
+      editing === undefined,
+  });
+  useEffect(() => {
+    const sync = () => {
+      const current = officeSelection(h.doc);
+      setCursor((prev) =>
+        prev?.anchor === current?.anchor && prev?.editable === current?.editable
+          ? prev
+          : current,
+      );
+    };
+    sync();
+    window.addEventListener("bob:office-cursor", sync);
+    return () => window.removeEventListener("bob:office-cursor", sync);
+  }, [h.doc]);
+  function followUpFor(
+    value: string,
+    spoken = false,
+  ): (Ref & { reading?: boolean }) | undefined {
     // A freshly created workbook is both open and attached. It is still
     // a single target. An explicit attachment selection takes precedence.
     const sameAttachment =
-      spoken &&
       attachments.length === 1 &&
       attachments[0].id === h.doc?.id &&
       attachments[0].rev === h.doc.rev &&
       !attachments[0].anchor &&
       !attachments[0].source;
+    const upload =
+      attachments.length === 1 &&
+      attachments[0].uploaded &&
+      !attachments[0].anchor &&
+      !attachments[0].source &&
+      !attachments[0].proposal
+        ? attachments[0]
+        : undefined;
     if (
-      h.project ||
-      h.chat?.project ||
-      (attachments.length && !sameAttachment) ||
+      ((h.project || h.chat?.project || attachments.length) &&
+        !sameAttachment &&
+        !upload) ||
       h.collection ||
       h.assistant ||
       h.models.length !== 1 ||
@@ -322,11 +545,36 @@ export function ChatView() {
       mode === "research"
     )
       return;
-    if (spoken && h.doc) {
-      const selected = officeSelection(h.doc);
-      if (selected) return spokenTarget(value, h.doc, selected);
+    if (!value.trim()) return;
+    // An upload is an explicit attachment, never a request to change tabs.
+    // Preserve unambiguous edit commands before the user opens a preview.
+    if (upload && !sameAttachment)
+      return spokenTarget(value, upload, { anchor: "", editable: true });
+    const opened = h.doc;
+    const selected = spoken ? officeSelection(opened) : cursor;
+    if (opened && selected && (spoken || sameAttachment)) {
+      return spokenTarget(value, opened, selected);
     }
-    return editTarget(value, path, h.user.id, h.doc, outputFiles);
+    if (attachments.length || (opened && selected && !selected.editable))
+      return;
+    const options = [value, path, h.user.id, opened, outputFiles] as const;
+    const target = editTarget(...options);
+    if (target) {
+      if (opened && selected) return spokenTarget(value, opened, selected);
+      return { ...target, anchor: undefined };
+    }
+    if (!spoken) {
+      const read = readTarget(...options);
+      if (read)
+        return {
+          ...read,
+          reading: true,
+          anchor:
+            opened && selected
+              ? referencedAnchor(value, opened, selected)
+              : undefined,
+        };
+    }
   }
   const inferred = followUpFor(text);
   const followUp =
@@ -350,14 +598,121 @@ export function ChatView() {
         )
       : [];
   const loadedSlot = useRef(""),
+    lastSaved = useRef({ text: "", refs: "" }),
     latestDraft = useRef<null | { slot: string; payload: Obj }>(null);
-  const writes = useRef(Promise.resolve());
+  const drafts = useComposerDraft(h.user.id, slot);
+  const { updateDraft } = drafts;
+  const [compared, compareDrafts] = useState<{ slot: string; data: Obj }>();
   const uploadJobs = useRef(new Map<string, XMLHttpRequest>());
-  function updateDraft(slot: string, payload: Obj) {
-    writes.current = writes.current
-      .then(() => put(slot, { ...payload, _owner: h.user.id }))
-      .catch(fail);
-    return writes.current;
+  useLayoutEffect(() => {
+    if (
+      h.page !== "chat" ||
+      directBlocked ||
+      next ||
+      direct ||
+      voice ||
+      drafts.notice ||
+      compared ||
+      delivery.unresolved ||
+      edit ||
+      (h.chat && !h.chat.editable) ||
+      uploadJobs.current.size
+    )
+      return;
+    const stamp = draftRevision.current;
+    const project = h.chat?.project || h.project?.id || null;
+    function replace(source: Ref, copy: Item) {
+      if (
+        stamp !== draftRevision.current ||
+        sendGuard.current ||
+        uploadJobs.current.size ||
+        (copy.project ?? null) !== project ||
+        (!!copy.expires && !h.temp)
+      )
+        return false;
+      const file = {
+        id: copy.id,
+        uploaded: (source as Attachment).uploaded && source.id === copy.id,
+        rev: copy.rev,
+        name: copy.name,
+        ext: copy.meta.ext,
+        readiness: readyState(copy),
+      };
+      draftRevision.current++;
+      voiceTrust.current = "";
+      files((old) =>
+        old === attachments ? old.map((x) => (x === source ? file : x)) : old,
+      );
+      return true;
+    }
+    const releaseImport = bindOriginals(h.user.id, attachments, replace);
+    const releaseSave =
+      h.docView && editing === undefined
+        ? bindSave(h.user.id, h.doc, attachments, replace)
+        : undefined;
+    return () => {
+      releaseImport?.();
+      releaseSave?.();
+    };
+  }, [
+    h.page,
+    h.docView,
+    h.doc,
+    editing,
+    h.user.id,
+    h.project?.id,
+    h.chat?.project,
+    h.chat?.editable,
+    h.cid,
+    h.temp,
+    h.local,
+    leaf,
+    slot,
+    attachments,
+    text,
+    edit,
+    directBlocked,
+    next,
+    direct,
+    voice,
+    drafts.notice,
+    compared,
+    delivery.unresolved,
+  ]);
+  async function resolveDraft() {
+    const data = await drafts.remote(slot);
+    if (loadedSlot.current === slot) compareDrafts({ slot, data });
+  }
+  function chooseDraft(remote: Obj, mine: boolean) {
+    if (!slot || compared?.slot !== slot || loadedSlot.current !== slot) return;
+    compareDrafts(undefined);
+    latestDraft.current = null;
+    drafts.accept(slot, remote);
+    if (mine) {
+      void updateDraft(
+        slot,
+        text || attachments.length || !continueFiles
+          ? {
+              text,
+              edit,
+              ...draftAttachments(attachments),
+              ...(!continueFiles && { continueFiles: false }),
+            }
+          : {},
+      );
+      return;
+    }
+    const restored = restoreAttachments(remote);
+    lastSaved.current = {
+      text: remote.text || "",
+      refs: draftRefs(restored, !!remote.edit, remote.continueFiles !== false),
+    };
+    draftRevision.current++;
+    type(remote.text || "");
+    files(restored);
+    setEdit(!!remote.edit);
+    inherit(remote.continueFiles !== false);
+    editParent(undefined);
   }
   const modes: Record<string, string> = {
     auto: "Auto",
@@ -421,6 +776,10 @@ export function ChatView() {
     const a = (e: Event) => {
       const d = (e as CustomEvent).detail;
       add(d.file, d.edit);
+      if (d.prompt)
+        type((old: string) =>
+          old.trim() ? old.trimEnd() + "\n" + d.prompt : d.prompt,
+        );
     };
     const ins = (e: Event) => {
       draftRevision.current++;
@@ -450,23 +809,50 @@ export function ChatView() {
   }, []);
   useLayoutEffect(() => {
     let valid = true;
+    const carry = switching.current;
+    switching.current = undefined;
     reset();
     for (const req of uploadJobs.current.values()) req.abort();
     uploadJobs.current.clear();
     loadedSlot.current = "";
+    compareDrafts(undefined);
+    lastSaved.current = { text: "", refs: draftRefs([], false, true) };
     if (!slot) {
       loaded(true);
       return;
     }
     loaded(false);
     const stamp = draftRevision.current;
-    void writes.current
-      .then(() => call(slot))
+    void drafts
+      .open(slot)
       .then((d) => {
         if (!valid || stamp !== draftRevision.current) return;
-        type(d.text || "");
-        files(d.files || []);
-        setEdit(!!d.edit);
+        const restored = restoreAttachments(d);
+        lastSaved.current = {
+          text: d.text || "",
+          refs: draftRefs(restored, !!d.edit, d.continueFiles !== false),
+        };
+        // Keep typed follow-ups on a branch switch without overwriting an
+        // existing draft that belongs to the target branch.
+        if (
+          carry &&
+          carry.chat === h.cid &&
+          carry.answer === leaf &&
+          !d.text &&
+          !restored.length &&
+          !d.edit &&
+          d.continueFiles !== false
+        ) {
+          type(carry.text);
+          files(carry.attachments);
+          setEdit(carry.edit);
+          inherit(carry.inherit);
+        } else {
+          type(d.text || "");
+          files(restored);
+          setEdit(!!d.edit);
+          inherit(d.continueFiles !== false);
+        }
         editParent(undefined);
         setError("");
       })
@@ -497,38 +883,56 @@ export function ChatView() {
     )
       return;
     const payload =
-      text || attachments.length
-        ? { text, edit, files: attachments.filter((x) => x.rev > 0) }
+      text || attachments.length || !continueFiles
+        ? {
+            text,
+            edit,
+            ...draftAttachments(attachments),
+            ...(!continueFiles && { continueFiles: false }),
+          }
         : {};
     const pendingDraft = { slot, payload };
+    const refs = draftRefs(attachments, edit, continueFiles);
+    if (refs === lastSaved.current.refs && text === lastSaved.current.text) {
+      latestDraft.current = null;
+      return;
+    }
     latestDraft.current = pendingDraft;
-    const tid = setTimeout(() => {
+    const flush = (leaving = false) => {
       // Discard only the submitted draft. The next "New chat" immediately
       // reuses the same server slot and must be writable without a cooldown.
       if (latestDraft.current === pendingDraft) {
-        void updateDraft(slot, payload);
+        lastSaved.current = { text, refs };
+        void updateDraft(slot, payload, leaving);
         latestDraft.current = null;
       }
-    }, 400);
-    return () => clearTimeout(tid);
-  }, [text, attachments, slot, edit, ready, busy]);
-  useLayoutEffect(() => {
-    const el = input.current;
-    if (!el) return;
-    const resize = () => {
-      if (!el.clientWidth) return;
-      el.style.height = "auto";
-      const height = el.value ? el.scrollHeight : 24;
-      el.style.height = Math.min(210, height) + "px";
-      const multi = el.value.includes("\n") || el.value.length >= 12;
-      if (!multi && long) expand(false);
-      else if (multi && height > 38 && !long) expand(true);
     };
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [text, long, h.page, pending]);
+    // A changed file reference or a dismissed chip must survive a quick reload.
+    // Upload byte counters aren't part of the persisted state.
+    if (refs !== lastSaved.current.refs || !text) {
+      flush();
+      return;
+    }
+    const tid = setTimeout(() => flush(), 400);
+    const leaving = () => flush(true);
+    const hidden = () => {
+      if (document.visibilityState === "hidden") leaving();
+    };
+    window.addEventListener("pagehide", leaving);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      clearTimeout(tid);
+      window.removeEventListener("pagehide", leaving);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [text, attachments, slot, edit, continueFiles, ready, busy]);
+  useComposerLayout(
+    box,
+    input,
+    text,
+    slot || h.cid || "new",
+    !pending && h.page === "chat" && (!h.chat || !!h.chat.editable),
+  );
   useLayoutEffect(() => {
     if (from.current === null || !box.current || empty) return;
     const y = from.current - box.current.getBoundingClientRect().top;
@@ -544,7 +948,6 @@ export function ChatView() {
   }, [h.cid, empty]);
   useEffect(() => {
     if (h.anchor) return;
-    near(true);
     if (!h.mobile) input.current?.focus();
   }, [h.cid, h.page]);
   useLayoutEffect(() => {
@@ -600,7 +1003,23 @@ export function ChatView() {
     if (current.current.cid !== h.cid || generation !== voiceEpoch.current)
       return;
     const submitted = draftRevision.current;
-    const result = await post("send", { ...data, approval: plan.approval });
+    const result = await delivery
+      .submit(
+        { ...data, approval: plan.approval },
+        submitted,
+        keepDraft || !!data.regenerate,
+      )
+      .catch((error) => {
+        if (
+          byVoice &&
+          error instanceof DeliveryError &&
+          generation === voiceEpoch.current
+        ) {
+          window.dispatchEvent(new Event("bob:hangup"));
+          if (!text) change(data.text);
+        }
+        throw error;
+      });
     if (current.current.cid !== h.cid || generation !== voiceEpoch.current) {
       void invalidate("items", "chats");
       return;
@@ -622,16 +1041,25 @@ export function ChatView() {
           ].join(":"),
         {
           text: input.current?.value || "",
-          files:
-            byVoice && data.edit ? [] : attachments.filter((x) => x.rev > 0),
+          ...draftAttachments(byVoice && data.edit ? [] : attachments),
           edit,
+          ...(!continueFiles && { continueFiles: false }),
         },
       );
     markTurn(result.question, result.answers);
+    displayReceipt({
+      actor: h.user.id,
+      chat: result.chat,
+      answer: result.answers[0],
+      parent: data.parent,
+      retry: data.regenerate,
+      text: data.text,
+    });
     if (empty && box.current)
       from.current = box.current.getBoundingClientRect().top;
     reset();
     near(true);
+    if (data.regenerate && data.models.length === 1) h.choose(data.models);
     h.started(result.chat, result.answers[0]);
     if (byVoice && generation === voiceEpoch.current)
       window.dispatchEvent(
@@ -639,10 +1067,21 @@ export function ChatView() {
       );
   }
   async function send(opts: SendOpts = {}) {
-    if (sendGuard.current || pending) return;
+    if (sendGuard.current || pending || loadingComposer || delivery.unresolved)
+      return;
     const generation = voiceEpoch.current;
     const value = (opts.text ?? text).trim();
     if (!value) return;
+    if (compare.length && !opts.regenerate && editing === undefined) {
+      if (opts.voice && !text) change(value);
+      setError(
+        t(
+          "Wähle im Vergleich zuerst die Antwort aus, mit der du fortfahren möchtest.",
+          "Choose a reply in the comparison to continue.",
+        ),
+      );
+      return;
+    }
     const candidate =
       !opts.files &&
       !opts.skip &&
@@ -680,7 +1119,7 @@ export function ChatView() {
     const fs =
       opts.files ??
       (inline
-        ? [{ ...inline, anchor: opts.voice ? inline.anchor : undefined }]
+        ? [inline]
         : opts.voice && h.doc && !attachments.length
           ? [h.doc]
           : attachments);
@@ -720,6 +1159,21 @@ export function ChatView() {
         );
         return;
       }
+      if (!h.can(task ? "tasks" : "memory")) {
+        const reason = task
+          ? t(
+              "Für dieses Konto sind Aufgaben nicht freigeschaltet.",
+              "Tasks are not enabled for this account.",
+            )
+          : t(
+              "Für dieses Konto ist das persönliche Gedächtnis nicht freigeschaltet.",
+              "Personal memory is not enabled for this account.",
+            );
+        setError(reason);
+        if (opts.voice) fail(reason);
+        return;
+      }
+      setError("");
       h.open(task ? "task" : "memory", {
         text: value,
         command: memory,
@@ -743,7 +1197,10 @@ export function ChatView() {
       );
       return;
     }
-    const currentMode = opts.mode || mode;
+    const currentMode =
+      h.project?.meta.isolated && (opts.mode || mode) === "research"
+        ? "auto"
+        : opts.mode || mode;
     if (currentMode === "research" && !opts.research) {
       h.open("research", {
         text: value,
@@ -782,12 +1239,14 @@ export function ChatView() {
         targets.every((mid) =>
           acceptsImages(h.catalog.models.find((m) => m.id === mid)),
         ),
-      edit: opts.continuation ? false : edit || !!inline,
+      edit: opts.continuation ? false : edit || (!!inline && !inline.reading),
       continueFiles: !opts.skip && editing === undefined && continueFiles,
       exclude: opts.exclude,
       assistant: h.assistant?.id,
+      assistantRevision: h.assistant?.rev,
       assistantRelease: h.assistant?.releaseId,
       collection: h.collection?.id,
+      collectionRevision: h.collection?.rev,
       questions: opts.research || [],
       search: opts.search || {},
     };
@@ -876,7 +1335,7 @@ export function ChatView() {
         opts.continuation || (opts.voice && !!text),
       );
     } catch (e) {
-      setError((e as Error).message);
+      setError(e instanceof ApiError ? e : (e as Error).message);
       if (opts.voice && !text) change(value);
     } finally {
       sending(false);
@@ -899,6 +1358,19 @@ export function ChatView() {
     });
   }
   function redo(m: Msg, mid?: string, exclude?: string[]) {
+    if (
+      !h.catalog.models.some(
+        (x) => x.id === (mid || m.model) && (!h.local || !x.external),
+      )
+    ) {
+      setError(
+        t(
+          "Dieses Modell ist nicht mehr verfügbar. Wähle im Menü der Antwort ein anderes Modell.",
+          "This model is no longer available. Choose another from the answer menu.",
+        ),
+      );
+      return;
+    }
     const q = msgs.find((x) => x.id === m.parent);
     if (q)
       void send({
@@ -918,15 +1390,43 @@ export function ChatView() {
     editParent(m.parent || null);
     input.current?.focus();
   }
-  function receive(filesIn: FileList | File[]) {
+  function receive(filesIn: FileList | File[], replacement?: string) {
+    if (loadingComposer) {
+      setError(
+        t(
+          "Der Entwurf lädt noch. Bitte füge die Datei gleich erneut hinzu.",
+          "The draft is loading. Try attaching the file again in a moment.",
+        ),
+      );
+      return;
+    }
     if (!h.can("upload")) {
       setError(t("Keine Upload-Berechtigung", "Upload not allowed"));
       return;
     }
     const all = Array.from(filesIn);
+    if (!all.length) return;
+    if (
+      all.length + attachments.filter((a) => a.id !== replacement).length >
+      25
+    ) {
+      setError(
+        t(
+          "Höchstens 25 Dateien pro Nachricht auswählen.",
+          "Select up to 25 files per message.",
+        ),
+      );
+      return;
+    }
+    const accept = (entries: { file: File; options?: Obj }[]) => {
+      if (!entries.length) return;
+      if (replacement) files((old) => old.filter((f) => f.id !== replacement));
+      setError("");
+      uploadEntries(entries);
+    };
     if (all.some((f) => /\.(csv|tsv)$/i.test(f.name))) {
-      h.open("csvImport", { files: all, accept: uploadEntries });
-    } else uploadEntries(all.map((file) => ({ file })));
+      h.open("csvImport", { files: all, accept });
+    } else accept(all.map((file) => ({ file })));
   }
   function uploadEntries(entries: { file: File; options?: Obj }[]) {
     for (const { file, options } of entries) {
@@ -945,47 +1445,37 @@ export function ChatView() {
       req.onloadend = () => {
         uploadJobs.current.delete(tmp);
       };
-      req.open("POST", url("files"));
-      req.setRequestHeader("X-Chatbob", "1");
       const update = (v: Obj) =>
         files((old) => old.map((x) => (x.id === tmp ? { ...x, ...v } : x)));
-      req.upload.onprogress = (e) => {
-        if (e.lengthComputable)
-          update({ progress: Math.floor((e.loaded / e.total) * 100) });
-      };
-      req.onload = () => {
-        let result: Obj;
-        try {
-          result = JSON.parse(req.responseText);
-        } catch {
-          result = {};
-        }
-        if (req.status === 200 && result.id) {
+      void sendFile(req, data, h.user.id, update)
+        .then((result) => {
+          if (current.current.user.id !== h.user.id) return;
           update({
             id: result.id,
+            name: result.name,
             rev: result.rev,
             file: undefined,
             progress: undefined,
+            phase: undefined,
             ext: result.meta.ext,
+            uploaded:
+              !!result.actions?.includes("edit") && !result.meta.readonly,
+            readiness: readyState(result),
           });
           void invalidate("items");
-          if (h.user.prefs.autoOpen !== false && current.current.cid === h.cid)
-            h.show({ name: result.name, id: result.id, rev: result.rev });
-        } else
-          update({
-            error: result.detail || t("Upload fehlgeschlagen", "Upload failed"),
-          });
-      };
-      req.onerror = () =>
-        update({ error: t("Verbindung verloren", "Connection lost") });
-      req.send(data);
+        })
+        .catch((e) => {
+          if (e.name !== "AbortError") update({ error: e.message });
+        });
     }
   }
   function remove(fid: string) {
+    draftRevision.current++;
     uploadJobs.current.get(fid)?.abort();
     files((old) => old.filter((x) => x.id !== fid));
     setEdit(false);
     inherit(false);
+    setError("");
   }
   const startVoice = (type: string) => {
     listen(type);
@@ -1039,25 +1529,28 @@ export function ChatView() {
             if (e.deltaY < 0 && e.currentTarget.scrollTop > 0) near(false);
           }}
         >
-          {!h.chat ? (
+          {!h.chat && !arriving ? (
             <Busy />
           ) : (
             <div
               className={"reading " + (compare.length > 1 ? "comparing" : "")}
             >
-              {path.map((m) =>
+              {displayed.map((m) =>
                 compare.length > 1 && m.id === leaf ? (
-                  <div className="comparison" key={m.id}>
-                    {compare.map((x) => (
-                      <Answer
-                        comparison
-                        key={x.id}
-                        m={x}
-                        redo={redo}
-                        edit={editQuestion}
-                        stop={stop}
-                      />
-                    ))}
+                  <div key={m.id}>
+                    <ComparisonHeader answers={compare} />
+                    <div className="comparison">
+                      {compare.map((x) => (
+                        <Answer
+                          comparison={chooseAnswer}
+                          key={x.id}
+                          m={x}
+                          redo={redo}
+                          edit={editQuestion}
+                          stop={stop}
+                        />
+                      ))}
+                    </div>
                   </div>
                 ) : (
                   <Answer
@@ -1068,11 +1561,55 @@ export function ChatView() {
                         ? () => resume(m)
                         : undefined
                     }
+                    researchAgain={
+                      m.id === leaf && selected && !directBlocked && ready
+                        ? (text, research, search) =>
+                            void send({
+                              text,
+                              research,
+                              search,
+                              parent: m.id,
+                              mode: "research",
+                              files: [],
+                              continuation: true,
+                              skip: true,
+                            })
+                        : undefined
+                    }
                     redo={redo}
                     edit={editQuestion}
                     stop={stop}
                   />
                 ),
+              )}
+              {arriving && (
+                <>
+                  {!arriving.retry && (
+                    <div
+                      className="msg question acceptedTurn"
+                      aria-hidden="true"
+                    >
+                      <div className="bubble">{arriving.text}</div>
+                      <div className="msgActions" />
+                    </div>
+                  )}
+                  <div className="msg acceptedReply">
+                    <div className="answerProgress">
+                      <div className="answerProgressRow">
+                        <AnswerActivity phase="thinking" />
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+              {comparison.group.length > 1 && !compare.length && (
+                <button
+                  type="button"
+                  className="quiet comparisonBack"
+                  onClick={comparison.reopen}
+                >
+                  {t("Vergleich erneut öffnen", "Reopen comparison")}
+                </button>
               )}
             </div>
           )}
@@ -1109,8 +1646,137 @@ export function ChatView() {
             ) : null}
           </div>
         )}
-        {busy && !working && !pending && <AnswerActivity phase="thinking" />}
-        {error && <Issue error={error} />}
+        {busy && !working && !pending && !arriving && (
+          <span role="status" className="submissionMeter">
+            <span className="srText">
+              {t("Prüfe Anfrage", "Checking request")}
+            </span>
+          </span>
+        )}
+        {error && (
+          <BudgetIssue
+            error={error}
+            focus={() => {
+              setError("");
+              input.current?.focus();
+            }}
+            models={
+              h.catalog.models.filter((m) => !h.local || !m.external).length > 1
+                ? () => h.open("models")
+                : undefined
+            }
+            parameters={
+              selected
+                ? () =>
+                    h.open("params", { params, options, model: selected, mode })
+                : undefined
+            }
+          />
+        )}
+        {!error &&
+          !pending &&
+          !text &&
+          previousAnswer?.owner === h.user.id &&
+          (previousAnswer.state === "done" || active(previousAnswer)) &&
+          previousAnswer.meta.origin?.warnings?.length > 0 && (
+            <BudgetWarnings
+              targets={[previousAnswer.meta.origin]}
+              finished={!active(previousAnswer)}
+            />
+          )}
+        {drafts.notice && (
+          <div className="row wrap draftNotice" role="status">
+            <small>
+              {drafts.notice.conflict
+                ? t(
+                    "Der Entwurf wurde in einem anderen Fenster geändert.",
+                    "This draft changed in another window.",
+                  )
+                : t(
+                    "Entwurf noch nicht gesichert. Lass dieses Fenster geöffnet.",
+                    "Draft not saved yet. Keep this window open.",
+                  )}
+            </small>
+            {drafts.notice.conflict ? (
+              <Action onRun={resolveDraft} disabled={busy || !ready}>
+                {t("Entwürfe vergleichen", "Compare drafts")}
+              </Action>
+            ) : (
+              <button type="button" className="quiet" onClick={drafts.retry}>
+                {t("Erneut sichern", "Retry saving")}
+              </button>
+            )}
+          </div>
+        )}
+        {compared && compared.slot === slot && (
+          <Modal
+            title={t("Entwürfe vergleichen", "Compare drafts")}
+            close={() => compareDrafts(undefined)}
+          >
+            <div className="stack">
+              <small>
+                {t(
+                  "Wähle die Fassung, die du behalten möchtest. Es wird keine Nachricht gesendet.",
+                  "Choose which draft to keep. No message will be sent.",
+                )}
+              </small>
+              {[true, false].map((mine) => {
+                const body = mine ? text : compared.data.text;
+                const refs = mine
+                  ? attachments
+                  : restoreAttachments(compared.data);
+                return (
+                  <section key={String(mine)} className="stack tight">
+                    <strong>
+                      {mine
+                        ? t("In diesem Fenster", "In this window")
+                        : t("Auf dem Server", "On the server")}
+                    </strong>
+                    <div className="draftCompare scroll">
+                      {body || t("Kein Text", "No text")}
+                    </div>
+                    {refs.map((f) => (
+                      <small key={f.id}>
+                        {f.name}
+                        {f.rev ? " · v" + f.rev : ""}
+                      </small>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={busy || !ready || !!uploadJobs.current.size}
+                      onClick={() => chooseDraft(compared.data, mine)}
+                    >
+                      {mine
+                        ? t("Meine Fassung sichern", "Save my version")
+                        : t(
+                            "Gesicherte Fassung übernehmen",
+                            "Use saved version",
+                          )}
+                    </button>
+                  </section>
+                );
+              })}
+            </div>
+          </Modal>
+        )}
+        {delivery.unresolved && (
+          <div className="row wrap" role="status">
+            <small>
+              {t(
+                "Zustellung offen. Die Prüfung startet keinen weiteren Auftrag.",
+                "Delivery unknown. Checking it will not start another request.",
+              )}
+            </small>
+            <button
+              type="button"
+              className="quiet"
+              disabled={busy}
+              onClick={checkDelivery}
+            >
+              {t("Zustellung prüfen", "Check delivery")}
+            </button>
+          </div>
+        )}
         {pending && (
           <Transfer
             pending={pending}
@@ -1129,6 +1795,10 @@ export function ChatView() {
                 );
               } catch (e) {
                 approve(undefined);
+                if (e instanceof ApiError) {
+                  setError(e);
+                  return;
+                }
                 throw e;
               }
             }}
@@ -1156,7 +1826,7 @@ export function ChatView() {
                   busy={working || busy}
                   attachments={attachments}
                   answer={path.at(-1)}
-                  pending={!!pending || !!h.dialog}
+                  pending={!!pending || !!h.dialog || !!delivery.unresolved}
                   speak={(s) => send({ text: s, voice: true })}
                   stop={() => activeMsgs.forEach((m) => stop(m.id, true))}
                 />
@@ -1173,10 +1843,11 @@ export function ChatView() {
             )}
             <div
               ref={box}
-              className={"composer" + (long ? " expanded" : "")}
+              className="composer"
               inert={!!pending}
               hidden={!!pending}
             >
+              <span className="composeSurface" aria-hidden="true" />
               <PlusMenu
                 upload={() => upload.current?.click()}
                 camera={() => camera.current?.click()}
@@ -1204,7 +1875,15 @@ export function ChatView() {
                 <div className="chiprow">
                   {followUp && (
                     <ComposerTag
-                      name={t("Bearbeiten · ", "Edit · ") + followUp.name}
+                      name={
+                        (followUp.reading
+                          ? t("Lesen · ", "Read · ")
+                          : t("Bearbeiten · ", "Edit · ")) +
+                        followUp.name +
+                        (followUp.anchor ? " · " + followUp.anchor : "") +
+                        " · v" +
+                        followUp.rev
+                      }
                       clear={() => inherit(false)}
                     />
                   )}
@@ -1218,7 +1897,11 @@ export function ChatView() {
                     <ComposerTag
                       name={
                         t("Aktueller Stand · ", "Latest version · ") +
-                        reuse.map((f) => f.name).join(", ")
+                        reuse
+                          .map(
+                            (f) => f.name + (f.anchor ? " · " + f.anchor : ""),
+                          )
+                          .join(", ")
                       }
                       clear={() => inherit(false)}
                     />
@@ -1237,13 +1920,13 @@ export function ChatView() {
                   )}
                   {h.assistant && (
                     <ComposerTag
-                      name={"@" + h.assistant.name}
+                      name={"@" + h.assistant.name + " · v" + h.assistant.rev}
                       clear={() => h.setAssistant(undefined)}
                     />
                   )}
                   {h.collection && (
                     <ComposerTag
-                      name={h.collection.name}
+                      name={h.collection.name + " · v" + h.collection.rev}
                       clear={() => h.setCollection(undefined)}
                     />
                   )}
@@ -1258,26 +1941,52 @@ export function ChatView() {
                       <FileTag
                         key={f.id}
                         file={f}
+                        readiness={f.readiness}
                         remove={() => remove(f.id)}
                       />
                     ) : (
                       <div key={f.id} className="row wrap">
-                        <span>
-                          {f.name} ·{" "}
-                          {f.error ||
-                            (f.progress === 100
-                              ? t("Dateiprüfung …", "Checking file…")
-                              : f.progress + " %")}
-                        </span>
+                        {f.error ? (
+                          <span role="alert">
+                            {f.name} · {f.error}
+                          </span>
+                        ) : (
+                          <FileProgress name={f.name} stage={f} />
+                        )}
+                        {f.error && f.file && (
+                          <ProtectedPreview file={f.file} error={f.error} />
+                        )}
                         {f.error && f.file && (
                           <button
                             onClick={() => {
-                              remove(f.id);
-                              receive([f.file!]);
+                              receive([f.file!], f.id);
                             }}
                           >
                             {t("Erneut versuchen", "Retry")}
                           </button>
+                        )}
+                        {f.error && !f.file && h.can("upload") && (
+                          <>
+                            <button
+                              onClick={(e) =>
+                                (
+                                  e.currentTarget
+                                    .nextElementSibling as HTMLInputElement
+                                ).click()
+                              }
+                            >
+                              {t("Datei erneut auswählen", "Choose file again")}
+                            </button>
+                            <input
+                              hidden
+                              type="file"
+                              onChange={(e) => {
+                                if (e.target.files)
+                                  receive(e.target.files, f.id);
+                                e.target.value = "";
+                              }}
+                            />
+                          </>
                         )}
                         <button onClick={() => remove(f.id)}>
                           {t("Ohne diese Datei", "Without this file")}
@@ -1287,22 +1996,25 @@ export function ChatView() {
                   )}
                 </div>
               )}
+              {refs.menu}
               <textarea
                 ref={input}
                 rows={1}
+                readOnly={loadingComposer}
+                aria-busy={loadingComposer}
                 value={text}
-                onChange={(e) => {
-                  change(e.target.value);
-                  if (["/", "@"].includes(e.target.value))
-                    h.open("references", { type: e.target.value });
-                }}
+                {...refs.attributes}
+                onChange={refs.edit}
                 aria-label={t("Nachricht", "Message")}
                 placeholder={
-                  working
-                    ? t("Nächste Nachricht …", "Next message…")
-                    : t("Chatbob fragen", "Ask Chatbob")
+                  loadingComposer
+                    ? t("Entwurf wird geladen …", "Loading draft…")
+                    : working
+                      ? t("Nächste Nachricht …", "Next message…")
+                      : t("Chatbob fragen", "Ask Chatbob")
                 }
                 onKeyDown={(e) => {
+                  if (loadingComposer || refs.keyboard(e)) return;
                   if (
                     e.key === "Enter" &&
                     !e.nativeEvent.isComposing &&
@@ -1352,6 +2064,7 @@ export function ChatView() {
                 {traditional && (
                   <Icon
                     label={t("Diktieren", "Dictate")}
+                    disabled={loadingComposer}
                     title={t("Diktieren", "Dictate") + " · " + voiceRoute}
                     onClick={() => startVoice("dictate")}
                   >
@@ -1360,7 +2073,7 @@ export function ChatView() {
                 )}
                 {working ? (
                   <Icon
-                    className="send"
+                    className="send stop"
                     label={t("Stoppen", "Stop")}
                     onClick={() => activeMsgs.forEach((m) => stop(m.id))}
                   >
@@ -1378,7 +2091,12 @@ export function ChatView() {
                         : t("Senden", "Send")
                     }
                     className="send"
-                    disabled={busy || !text.trim() || (!!h.cid && !h.chat)}
+                    disabled={
+                      busy ||
+                      !!delivery.unresolved ||
+                      !text.trim() ||
+                      loadingComposer
+                    }
                     onClick={() => void send()}
                   >
                     <ArrowUp />
@@ -1386,6 +2104,10 @@ export function ChatView() {
                 ) : traditional ? (
                   <Icon
                     label={t("Sprachchat", "Voice chat")}
+                    disabled={
+                      (loadingComposer || !!delivery.unresolved) &&
+                      voice !== "talk"
+                    }
                     title={t("Sprachchat", "Voice chat") + " · " + voiceRoute}
                     className={"talk " + (voice === "talk" ? "active" : "")}
                     onClick={() => startVoice("talk")}
@@ -1397,7 +2119,7 @@ export function ChatView() {
                     label={t("Echtzeitgespräch", "Realtime conversation")}
                     className="talk"
                     onClick={startDirect}
-                    disabled={directBlocked}
+                    disabled={directBlocked || !!delivery.unresolved}
                   >
                     <Radio />
                   </Icon>

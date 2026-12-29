@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { login } from "../ui/support";
+import { openAttachment } from "../chatAttachment";
 
 const dir = ".local/canvas-checks/";
 const byName = (p: Page, name: string) =>
@@ -23,6 +24,9 @@ async function enter(p: Page) {
       issues.push("unexpected model job");
   });
   await login(p);
+  const prompt = p.getByLabel("Nachricht", { exact: true });
+  // Login and a reload can both finish before the server-side draft arrives.
+  await expect(prompt).toBeEditable();
   if (await p.locator(".chiprow .filetag").count()) {
     const reset = await p.request.put("/api/drafts/home:new:base", {
       headers: { "X-Chatbob": "1" },
@@ -30,7 +34,8 @@ async function enter(p: Page) {
     });
     expect(reset.ok()).toBe(true);
     await p.reload();
-    await expect(p.getByLabel("Nachricht", { exact: true })).toBeVisible();
+    await expect(prompt).toBeEditable();
+    await expect(p.locator(".chiprow .filetag")).toHaveCount(0);
   }
   return issues;
 }
@@ -221,6 +226,7 @@ test("STL · real geometry with depth, rotation, zoom and wireframe", async ({
 }) => {
   const issues = await enter(p);
   await upload(p).setInputFiles(dir + "Rad.stl");
+  await openAttachment(p, "Rad.stl");
   const area = p.locator(".modelArea"),
     canvas = area.locator("canvas");
   await expect(area).toContainText("576 Dreiecke");
@@ -260,6 +266,7 @@ test("OBJ · local fallback remains interactive without WebGL", async ({
   });
   const issues = await enter(p);
   await upload(p).setInputFiles(dir + "Block.obj");
+  await openAttachment(p, "Block.obj");
   const area = p.locator(".modelArea"),
     canvas = area.locator("canvas");
   await expect(area).toContainText("12 Dreiecke");
@@ -324,6 +331,7 @@ test.describe("touch", () => {
   test("STL · mobile orbit and pinch", async ({ page: p }) => {
     const issues = await enter(p);
     await upload(p).setInputFiles(dir + "Rad.stl");
+    await openAttachment(p, "Rad.stl");
     const area = p.locator(".modelArea"),
       canvas = area.locator("canvas");
     await expect(area).toContainText("576 Dreiecke");

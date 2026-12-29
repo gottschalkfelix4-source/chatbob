@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -30,11 +30,20 @@ jobs:
         with:
           version: '0.13.5'
           python-version: '3.12'
-      - run: uv sync --frozen
+      - run: uv sync --locked
       - run: npm ci --no-fund --no-audit
       - run: npm test
       - run: npm run build
-      - run: uv run --frozen pytest -q --tb=short
+      - name: Check packaged browser assets
+        run: python3 -m tests.ops_assets dist
+      - name: Ensure synthetic video tests can run
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+      - run: uv run --frozen pytest -q -rs --tb=short
       - name: Check installer and Compose
         run: |
           bash -n deploy/unraid/install.sh
@@ -43,6 +52,9 @@ jobs:
       - name: Browser smoke tests
         run: |
           npx playwright install --with-deps chromium
+          mkdir -p .local/operations-ui
+          cp -R dist .local/operations-ui/
+          npx playwright test --config tests/operations/playwright.config.ts --reporter=line
           mkdir -p .local/websearch
           cp -R dist .local/websearch/
           npx playwright test --config tests/websearch/playwright.config.ts --reporter=line
@@ -50,6 +62,10 @@ jobs:
           cp -R dist .local/liveoffice/
           npx playwright test --config tests/liveoffice/playwright.config.ts --reporter=line
           npx playwright test --config tests/simple.config.ts --reporter=line
+          mkdir -p .local/motion
+          cp -R dist .local/motion/
+          npx playwright test --config tests/motion/config.ts --grep 'Modellauswahl lädt|Schneller Wechsel' --reporter=line
+          npx playwright test --config tests/output/config.ts --grep 'Gestreamte Fettschrift|Kaltstart' --reporter=line
           npx playwright test main.spec.ts flows.spec.ts editors.spec.ts --reporter=line
 
   containers:
@@ -57,6 +73,8 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      COMPOSE_PROJECT_NAME: chatbob
     permissions:
       contents: read
     steps:
@@ -65,8 +83,13 @@ jobs:
           persist-credentials: false
       - name: Build and verify both services
         run: |
+          set -euo pipefail
           docker compose up --wait --wait-timeout 120 --build -d
-          curl -fsS http://127.0.0.1:8177/api/boot | jq -e '.setup and .office and (.user == null)'
+          curl -fsS http://127.0.0.1:8177/api/boot | jq -e --arg version "$(jq -r .version package.json)" '.setup and .office and (.user == null) and (.version == $version)'
+          docker compose cp app:/app/dist "$RUNNER_TEMP/chatbob-dist"
+          python3 -m tests.ops_assets "$RUNNER_TEMP/chatbob-dist"
+          docker compose exec -T office sh -ec 'tesseract --list-langs | grep -Fx deu'
+          docker compose exec -T app python - < tests/ops_office_release.py
           docker compose exec -T app python -m server.bootstrap --status
           docker compose exec -T app python -c "from server.maintenance import setup_only; assert len(setup_only()) >= 12"
           docker compose down

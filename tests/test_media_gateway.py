@@ -65,11 +65,15 @@ class Endpoint(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.calls.append(("GET", self.path, {}))
+        if self.path == "/v1/videos/job_wait":
+            return self.send({"id": "job_wait", "status": "in_progress", "progress": 37})
         if self.path == "/v1/videos/job_1/content":
             return self.send(MP4, "video/mp4")
         if self.path == "/v1/videos/job_1":
             self.server.polled.set()
-            status = "in_progress" if self.server.mode == "pending" else "completed"
+            if self.server.mode == "changed-id":
+                return self.send({"id": "other", "status": "completed"})
+            status = "in_progress" if self.server.mode.startswith("pending") else "completed"
             return self.send({"status": status, "progress": 73})
         return self.send({}, status=404)
 
@@ -87,8 +91,14 @@ class Endpoint(BaseHTTPRequestHandler):
         elif raw:
             fields = json.loads(raw)
         self.server.calls.append(("POST", self.path, fields))
-        if self.path == "/v1/videos/job_1/cancel":
+        if self.path in ("/v1/videos/job_1/cancel", "/v1/videos/job_wait/cancel"):
             self.server.cancelled.set()
+            if self.server.mode == "pending-refused":
+                return self.send({}, status=405)
+            if self.server.mode == "pending-mismatched":
+                return self.send({"id": "other", "status": "cancelled"})
+            if self.server.mode == "pending-ignored":
+                return self.send({"status": "running"})
             return self.send({"status": "cancelled"})
         with self.server.lock:
             self.server.started.set()
@@ -105,12 +115,20 @@ class Endpoint(BaseHTTPRequestHandler):
             if self.server.mode == "bad":
                 return self.send(b"RIFF1234WAVE", "audio/wav")
             if self.path == "/v1/videos":
+                if fields["prompt"] == "Prüfauftrag bis zum Abbruch":
+                    return self.send({"id": "job_wait", "status": "queued"})
                 return self.send({"id": "job_1", "status": "queued"})
             if self.path == "/v1/audio/generations":
                 return self.send(pcm(0.5), "audio/wav")
             if self.path in ("/v1/images/generations", "/v1/images/edits"):
                 fmt = fields.get("output_format", "png").upper()
                 result = picture("steelblue" if self.path.endswith("edits") else "teal", fmt)
+                if self.server.mode == "secret-raw":
+                    return self.send(result + self.headers["Authorization"].encode(), "image/png")
+                if self.server.mode == "secret-license":
+                    return self.send(
+                        {"b64_json": b64encode(result).decode(), "license": self.headers["Authorization"]}
+                    )
                 return self.send(
                     {"data": [{"b64_json": b64encode(result).decode()}], "license": "Synthetic fixture"}
                 )

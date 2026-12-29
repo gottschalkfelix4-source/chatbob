@@ -28,6 +28,10 @@ class Decision(Locked):
     confirmed: bool
 
 
+class ReviewDecision(Decision):
+    scope: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
 class Recipient(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     type: Literal["user", "group"]
@@ -36,6 +40,10 @@ class Recipient(BaseModel):
 
 class Proposal(Decision):
     audience: list[Recipient] = Field(min_length=1, max_length=100)
+
+
+class Exclusion(Proposal):
+    scope: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def _stamp(*parts):
@@ -128,6 +136,8 @@ def _manifest(c, p, obj, *, activating=False):
     hashed = _version(c, obj)
     local = policy_local(c, obj)
     rights = {"tools" if kind == "tool" else "chat"}
+    if kind == "template" and meta.get("fields", {}).get("mode") == "copy":
+        rights.update(("office", "upload", "export"))
     files, tools, model, content, fingerprints = [], [], None, {}, []
     if kind == "tool":
         tools = [_tool_plan(c, p, obj)]
@@ -210,28 +220,45 @@ def _entry(c, eid):
 
 def _member(p, row):
     return any(
-        g["id"] == p.id if g["type"] == "user" else g["id"] in p.gids for g in decode(row["audience"])
+        g["id"] == p.id if g["type"] == "user" else g["id"] in p.gids
+        for g in decode(row["audience"])
+        if "withdrawn" not in g
     )
+
+
+def _scope(row, audience):
+    # Bind an exclusion to the selection as displayed, including renamed targets.
+    return _stamp(row["id"], row["stamp"], row["state"], row["audience"], audience)
 
 
 def _validate(c, p, row, obj, *, activating=False):
     """Verify immutable subject, dependencies, selected grants and the current reviewer."""
     check(row["ended"] is None and obj["id"] == row["object"] and obj["rev"] == row["rev"], STALE, 409)
     pins = decode(row["audience"])
-    selected = _selected(c, obj, {(g["type"], g["id"]) for g in pins})
-    check(_pinned(selected) == pins, STALE, 409)
+    remaining = [g for g in pins if "withdrawn" not in g]
+    selected = _selected(c, obj, {(g["type"], g["id"]) for g in remaining})
+    check(_pinned(selected) == remaining, STALE, 409)
     plan, basis = _manifest(c, p, obj, activating=activating)
-    check(row["stamp"] == _stamp(basis, pins), STALE, 409)
+    # Validate the immutable original approval. A later exclusion can only reduce its reach.
+    check(row["stamp"] == _stamp(basis, _pinned(pins)), STALE, 409)
     try:
         # Membership, account state and feature rights can change without a revision bump.
         applicant = principal(c, row["submitted_by"])
         _can_submit(c, applicant, obj["id"])
+        responsible = {applicant.id: applicant}
         if row["reviewer"]:
             reviewer = principal(c, row["reviewer"])
             reviewer.require_admin()
             _source(c, reviewer, obj["id"])
+            responsible[reviewer.id] = reviewer
         else:
             check(row["state"] == "pending")
+        # A visitor's access cannot replace either signatory's dependency rights. These
+        # checks require no personal credentials and never use a signatory's connection.
+        for actor in responsible.values():
+            if actor.id != p.id and (plan["files"] or plan["tools"] or plan["model"]):
+                _, reviewed_basis = _manifest(c, actor, obj)
+                check(reviewed_basis == basis, STALE, 409)
     except HTTPException:
         raise HTTPException(409, STALE) from None
     return plan, selected
@@ -276,7 +303,7 @@ def options(oid: str, p: User):
         obj = _can_submit(c, user, oid)
         plan, basis = _manifest(c, user, obj)
         grants = _eligible(c, obj)
-        return {"plan": plan, "audience": grants, "stamp": _stamp(basis, _pinned(grants))}
+        return {"plan": plan, "audience": grants, "stamp": _stamp(basis, grants)}
 
 
 @router.post("/submit/{oid}")
@@ -287,7 +314,7 @@ def submit(oid: str, body: Proposal, p: User):
         check(body.confirmed, "Rechte und Zielgruppe bestätigen", 428)
         _, basis = _manifest(c, user, obj)
         grants = _eligible(c, obj)
-        check(body.stamp == _stamp(basis, _pinned(grants)), STALE, 409)
+        check(body.stamp == _stamp(basis, grants), STALE, 409)
         wanted = {(g.type, g.id) for g in body.audience}
         check(len(wanted) == len(body.audience), "Zielgruppe mehrfach gewählt", 422)
         pinned = _pinned(_selected(c, obj, wanted))
@@ -337,12 +364,26 @@ def _management(p, row):
 
 
 def _visible(c, user, row, *, manage=False, detail=False):
+    _browser(user)
     if manage:
         check(_management(user, row), MISSING, 404)
     else:
         check(row["state"] == "published" and _member(user, row), MISSING, 404)
     # Administration does not bypass the source object's use permission.
-    obj = _source(c, user, row["object"])
+    try:
+        obj = _source(c, user, row["object"])
+    except HTTPException:
+        # A signatory who lost source access must still be able to withdraw. Never
+        # reveal current or previous source identifiers, titles, permissions or users.
+        if not manage or row["ended"] or user.id not in (row["submitted_by"], row["reviewer"]):
+            raise
+        return {
+            **{k: row[k] for k in ("id", "rev", "state", "stamp", "created", "reviewed", "published")},
+            "kind": "hidden",
+            "name": "",
+            "withdraw": True,
+            "problem": STALE,
+        }
     result = _summary(row, obj)
     if row["ended"]:
         return result
@@ -362,6 +403,9 @@ def _visible(c, user, row, *, manage=False, detail=False):
         result["plan"] = plan
         if manage:
             result["audience"] = audience
+            result["scope"] = _scope(row, audience)
+            result["removed"] = len(decode(row["audience"])) - len(audience)
+            result["exclude"] = row["state"] == "published" and len(audience) > 1
     return result
 
 
@@ -431,9 +475,37 @@ def launch(eid: str, body: Locked, p: User):
         return {**item, "releaseId": eid}
 
 
+@router.post("/entry/{eid}/exclude")
+def exclude(eid: str, body: Exclusion, p: User):
+    """Revoke one or more gallery routes, without changing direct resource grants."""
+    with db(True) as c:
+        user = current(c, p.session)
+        _browser(user)
+        row = _entry(c, eid)
+        check(_management(user, row), MISSING, 404)
+        check(body.confirmed, "Rücknahme ausdrücklich bestätigen", 428)
+        check(row["state"] == "published" and body.stamp == row["stamp"], STALE, 409)
+        obj = _source(c, user, row["object"])
+        _, audience = _validate(c, user, row, obj)
+        check(body.scope == _scope(row, audience), STALE, 409)
+        wanted = {(g.type, g.id) for g in body.audience}
+        check(len(wanted) == len(body.audience), "Zielgruppe mehrfach gewählt", 422)
+        active = {(g["type"], g["id"]) for g in audience}
+        check(wanted <= active, STALE, 409)
+        check(wanted < active, "Für alle Empfänger den gesamten Eintrag zurückziehen", 422)
+        pins = decode(row["audience"])
+        stamp = now()
+        for g in pins:
+            if (g["type"], g["id"]) in wanted:
+                g["withdrawn"] = stamp
+        c.run("UPDATE extension_releases SET audience=? WHERE id=?", encode(pins), eid)
+        c.audit(user.id, "extension.exclude", eid)
+        return {"id": eid, "state": "published", "remaining": len(active - wanted)}
+
+
 @router.post("/entry/{eid}/{decision}")
 def decide(
-    eid: str, decision: Literal["approve", "publish", "reject", "withdraw"], body: Decision, p: User
+    eid: str, decision: Literal["approve", "publish", "reject", "withdraw"], body: ReviewDecision, p: User
 ):
     with db(True) as c:
         user = current(c, p.session)
@@ -452,7 +524,9 @@ def decide(
                 check(row["state"] in ("pending", "approved"), STALE, 409)
                 state = "rejected"
             else:
-                _validate(c, user, row, obj)
+                _, audience = _validate(c, user, row, obj)
+                if body.scope is not None:
+                    check(body.scope == _scope(row, audience), STALE, 409)
                 if decision == "approve":
                     check(row["state"] == "pending", STALE, 409)
                     state = "approved"

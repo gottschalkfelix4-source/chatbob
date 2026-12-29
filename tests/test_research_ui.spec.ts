@@ -20,6 +20,53 @@ async function verifyLayout(p: Page) {
 
 for (const width of [1440, 360]) {
   test(
+    "Only reviewed public terms reach the diagnostic " + width,
+    async ({ page: p }) => {
+      await p.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+      await login(p);
+      await button(p, "Recherchieren").click();
+      const calls: string[] = [];
+      p.on("request", (r) => {
+        if (r.url().endsWith("/api/research/test"))
+          calls.push(r.postDataJSON().query);
+      });
+      const input = p.getByLabel("Nachricht", { exact: true });
+      await input.fill(
+        "Anteil C:\\Archiv\\Privater Ordner\\Muster Stand.xlsx demo%2540privat.test",
+      );
+      await input.press("Enter");
+      const dialog = p.getByRole("dialog");
+      const first = p.getByLabel("Suchfrage 1");
+      await expect(first).toHaveValue("Anteil");
+      await expect(dialog).toContainText("Mögliche private Angaben");
+      await expect(p.getByLabel("Suchfrage 3")).toHaveValue(
+        "Anteil Kritik Gegenbelege",
+      );
+      await verifyLayout(p);
+      await first.fill(
+        "Erste Messung 192.168.10.11 Authorization: Bearer NurTestMuster",
+      );
+      const prompts: string[] = [];
+      p.on("dialog", async (message) => {
+        prompts.push(message.message());
+        if (prompts.length === 1) await message.dismiss();
+        else await message.accept();
+      });
+      const action = button(p, "Erste Frage testen");
+      await action.click();
+      await expect.poll(() => prompts.length).toBe(1);
+      await expect(action).toBeEnabled();
+      expect(prompts[0].endsWith("\n\nErste Messung")).toBe(true);
+      expect(calls).toEqual([]);
+      await action.click();
+      await expect(
+        dialog.getByRole("status").filter({ hasText: "1 Treffer" }),
+      ).toContainText("Erste Messung");
+      expect(calls).toEqual(["Erste Messung"]);
+      await verifyLayout(p);
+    },
+  );
+  test(
     "Editable search, linked sources and report " + width,
     async ({ page: p }) => {
       const errors: string[] = [];
@@ -42,8 +89,11 @@ for (const width of [1440, 360]) {
       await verifyLayout(p);
       await p.screenshot({ path: ".local/research-ui/plan-" + width + ".png" });
       await button(p, "Versand prüfen").click();
-      await expect(p.locator('.transfer')).toContainText("Erste Messung");
-      await p.locator('.transfer').getByRole("button", { name: "Senden", exact: true }).click();
+      await expect(p.locator(".transfer")).toContainText("Erste Messung");
+      await p
+        .locator(".transfer")
+        .getByRole("button", { name: "Senden", exact: true })
+        .click();
       await expect(p.locator(".reply .prose")).toContainText(
         "Die Ergebnisse weichen ab",
       );
@@ -130,6 +180,96 @@ for (const width of [1440, 360]) {
       p.once("dialog", (d) => d.accept());
       await button(p, "Trennen").click();
       await expect(button(p, "Verbinden")).toBeVisible();
+      expect(errors).toEqual([]);
+    },
+  );
+}
+
+for (const width of [1440, 360]) {
+  test(
+    "T22 · pausieren, Runde abwählen und mit Belegen weiterarbeiten " + width,
+    async ({ page: p }) => {
+      const errors: string[] = [];
+      p.on("pageerror", (e) => errors.push(e.message));
+      await p.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+      await login(p);
+      await button(p, "Recherchieren").click();
+      const input = p.getByLabel("Nachricht", { exact: true });
+      await input.fill("Wie hoch ist der Anteil?");
+      await input.press("Enter");
+      const dialog = p.getByRole("dialog");
+      await p.getByLabel("Originalseiten aufrufen").uncheck();
+      await p.getByLabel("Zwischen Suchläufen pausieren").check();
+      for (const [i, q] of [
+        "Erste Messung",
+        "Zweite Studie",
+        "Dritt Archiv",
+      ].entries()) {
+        await p.getByLabel("Suchfrage " + (i + 1)).fill(q);
+      }
+      await button(p, "Versand prüfen").click();
+      const transfer = p.locator(".transfer");
+      await transfer
+        .getByRole("button", { name: "Senden", exact: true })
+        .click();
+      const wait = p.locator(".researchDecision");
+      await expect(wait).toContainText("Recherche pausiert");
+      await wait.getByLabel(/Dritt Archiv/).uncheck();
+      await verifyLayout(p);
+      await p.screenshot({
+        path: ".local/research-ui/paused-" + width + ".png",
+      });
+      if (width === 360) {
+        await button(p, "Stoppen").click();
+        await expect(wait).toHaveCount(0);
+        await p.reload();
+        await expect(input).toBeVisible();
+      } else {
+        await button(p, "Recherche fortsetzen").click();
+        await expect(p.locator(".reply .prose")).toContainText(
+          "Die Ergebnisse weichen ab",
+        );
+        await button(p, "Quellen (3)").click();
+        await dialog.getByText("Suchläufe und Auswahl").click();
+        await expect(dialog).toContainText("Abgewählt");
+        await p.keyboard.press("Escape");
+      }
+      await expect(button(p, "Mit Belegen weiterarbeiten")).toBeVisible();
+      await input.fill("Diesen Entwurf behalten");
+      await expect(input).toHaveValue("Diesen Entwurf behalten");
+      await button(p, "Mit Belegen weiterarbeiten").click();
+      await expect(dialog).toContainText("Gespeicherte Belege");
+      await expect(dialog).toContainText("Keine neuen Webabrufe");
+      await expect(dialog.getByLabel("Websuche")).not.toBeChecked();
+      if (width === 1440) {
+        await dialog.getByLabel(/Gespeicherter Auszug/).uncheck();
+      }
+      await dialog
+        .getByLabel("Weiterführende Frage")
+        .fill("Welche Unsicherheiten bleiben?");
+      await verifyLayout(p);
+      await p.screenshot({
+        path: ".local/research-ui/retained-" + width + ".png",
+      });
+      const preview = p.waitForResponse((r) => r.url().endsWith("/api/plan"));
+      await button(p, "Versand prüfen").click();
+      const plan = await (await preview).json();
+      expect(plan.search.maxCalls).toBe(0);
+      expect(plan.search.maxPages).toBe(0);
+      expect(plan.search.retained).toHaveLength(width === 1440 ? 2 : 1);
+      await expect(transfer).toContainText("ohne erneuten Abruf");
+      await transfer
+        .getByRole("button", { name: "Senden", exact: true })
+        .click();
+      await expect(p.locator(".reply .prose").last()).toContainText(
+        "Die Ergebnisse weichen ab",
+      );
+      await expect(input).toHaveValue("Diesen Entwurf behalten");
+      await button(p, width === 1440 ? "Quellen (2)" : "Quellen (1)")
+        .last()
+        .click();
+      await expect(dialog).toContainText("Übernommener Beleg");
+      await verifyLayout(p);
       expect(errors).toEqual([]);
     },
   );

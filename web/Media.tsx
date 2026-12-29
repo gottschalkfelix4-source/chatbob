@@ -5,8 +5,10 @@ import {
   useState,
   type PointerEvent,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AudioLines,
+  ArrowUp,
   Check,
   Download,
   FileImage,
@@ -27,6 +29,7 @@ import {
   type Item,
   type List,
   type Obj,
+  acceptsImages,
   call,
   date,
   fail,
@@ -38,11 +41,13 @@ import {
   run,
   save,
   size,
+  region,
   t,
   url,
   useData,
 } from "./api";
 import { useHub } from "./state";
+import { displayError } from "./errorMessages";
 import {
   Action,
   Busy,
@@ -71,6 +76,19 @@ type Job = {
   progress?: number;
   error?: string;
   references: { id: string; rev: number }[];
+  cancellation?: "not_sent" | "pending" | "confirmed" | "unconfirmed";
+  accounting?: "estimated" | "reserved" | "released";
+  external?: boolean;
+  masks?: number;
+  size?: string;
+  seconds?: number;
+  price?: number | null;
+};
+type Detail = {
+  item: Item;
+  sources: (Item & { index: number })[];
+  job?: Job;
+  attributes: Obj;
 };
 const labels = () => ({
   image: t("Bild", "Image"),
@@ -83,18 +101,19 @@ const active = (job: Job) => ["queued", "running"].includes(job.state);
 const cost = (n: number | null) =>
   n == null
     ? t("Preis unbekannt", "Price unknown")
-    : n.toLocaleString(undefined, {
+    : n.toLocaleString(region, {
         style: "currency",
         currency: "EUR",
         maximumFractionDigits: 6,
       });
-const preview = (o: Item) => url("files/" + o.id + "/preview?rev=" + o.rev);
+const preview = (o: Pick<Item, "id" | "rev">) =>
+  url("files/" + o.id + "/preview?rev=" + o.rev);
 const download = (o: Item) => "files/" + o.id + "/download?rev=" + o.rev;
-const dimensions = (o: Item) => {
-  const info = o.meta.media;
+const dimensions = (o: Item, attributes?: Obj) => {
+  const info = { ...o.meta.media, ...attributes };
   return [
     info?.width && info?.height && info.width + " × " + info.height,
-    info?.seconds && Number(info.seconds).toFixed(1) + " s",
+    info?.seconds && Number(info.seconds).toLocaleString(region, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " s",
     o.meta.ext?.toUpperCase(),
     size(o.meta.size),
   ]
@@ -113,7 +132,23 @@ function Mask({
 }) {
   const start = useRef<{ x: number; y: number; pointer: number } | null>(null);
   const [drag, move] = useState<Area>(),
+    [selected, setSelected] = useState(-1),
     [fields, edit] = useState<Area>({ x: 20, y: 20, w: 40, h: 40 });
+  function chooseRegion(index: number) {
+    setSelected(index);
+    const r = areas[index];
+    if (r) {
+      const percent = (n: number) => Math.round(n * 10000) / 100;
+      const x = percent(r.x),
+        y = percent(r.y);
+      edit({
+        x,
+        y,
+        w: Math.min(100 - x, percent(r.w)),
+        h: Math.min(100 - y, percent(r.h)),
+      });
+    }
+  }
   const point = (e: PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     return {
@@ -145,7 +180,10 @@ function Mask({
           <Icon
             label={t("Letzte Markierung entfernen", "Undo last region")}
             disabled={!areas.length}
-            onClick={() => change(areas.slice(0, -1))}
+            onClick={() => {
+              setSelected(-1);
+              change(areas.slice(0, -1));
+            }}
           >
             <Undo2 />
           </Icon>
@@ -156,6 +194,8 @@ function Mask({
           className="mediaDrawing"
           onPointerDown={(e) => {
             if (areas.length === 12 || !e.isPrimary || e.button !== 0) return;
+            if (!e.currentTarget.querySelector("img")?.naturalWidth) return;
+            setSelected(-1);
             e.currentTarget.setPointerCapture(e.pointerId);
             start.current = { ...point(e), pointer: e.pointerId };
           }}
@@ -174,13 +214,17 @@ function Mask({
           {[...areas, ...(drag ? [drag] : [])].map((r, i) => (
             <span
               key={i}
+              className={selected === i ? "selected" : ""}
+              aria-hidden="true"
               style={{
                 left: r.x * 100 + "%",
                 top: r.y * 100 + "%",
                 width: r.w * 100 + "%",
                 height: r.h * 100 + "%",
               }}
-            />
+            >
+              {i + 1}
+            </span>
           ))}
         </div>
       </div>
@@ -194,6 +238,32 @@ function Mask({
         <summary>
           {t("Bereich in Prozent eingeben", "Enter a region in percent")}
         </summary>
+        {!!areas.length && (
+          <div className="row wrap mediaSelectRegion">
+            <select
+              aria-label={t("Markierung bearbeiten", "Edit region")}
+              value={selected}
+              onChange={(e) => chooseRegion(Number(e.target.value))}
+            >
+              <option value={-1}>{t("Neue Markierung", "New region")}</option>
+              {areas.map((_, i) => (
+                <option key={i} value={i}>
+                  {t("Bereich", "Region")} {i + 1}
+                </option>
+              ))}
+            </select>
+            {selected >= 0 && (
+              <button
+                onClick={() => {
+                  change(areas.filter((_, i) => i !== selected));
+                  setSelected(-1);
+                }}
+              >
+                {t("Bereich löschen", "Remove region")}
+              </button>
+            )}
+          </div>
+        )}
         <div className="mediaCoordinates">
           {(["x", "y", "w", "h"] as const).map((field, i) => (
             <Field
@@ -209,8 +279,8 @@ function Mask({
             >
               <input
                 type="number"
-                step={1}
-                min={i < 2 ? 0 : 1}
+                step={0.01}
+                min={i < 2 ? 0 : 0.01}
                 max={100}
                 value={fields[field]}
                 onChange={(e) =>
@@ -223,7 +293,7 @@ function Mask({
         <button
           type="button"
           disabled={
-            areas.length >= 12 ||
+            (areas.length >= 12 && selected < 0) ||
             fields.x < 0 ||
             fields.y < 0 ||
             fields.w <= 0 ||
@@ -231,20 +301,25 @@ function Mask({
             fields.w + fields.x > 100 ||
             fields.h + fields.y > 100
           }
-          onClick={() =>
-            change([
-              ...areas,
-              {
-                x: fields.x / 100,
-                y: fields.y / 100,
-                w: fields.w / 100,
-                h: fields.h / 100,
-              },
-            ])
-          }
+          onClick={() => {
+            const next = {
+              x: fields.x / 100,
+              y: fields.y / 100,
+              w: fields.w / 100,
+              h: fields.h / 100,
+            };
+            change(
+              selected < 0
+                ? [...areas, next]
+                : areas.map((r, i) => (i === selected ? next : r)),
+            );
+            setSelected(-1);
+          }}
         >
-          <Plus />
-          {t("Bereich hinzufügen", "Add region")}
+          {selected < 0 ? <Plus /> : <Check />}
+          {selected < 0
+            ? t("Bereich hinzufügen", "Add region")
+            : t("Bereich übernehmen", "Apply region")}
         </button>
       </details>
     </div>
@@ -259,26 +334,103 @@ function Content({ file }: { file: Item }) {
   return <video controls playsInline preload="metadata" src={preview(file)} />;
 }
 
+function Wipe({ left, right }: { left: Item; right: Item }) {
+  const [split, position] = useState(50);
+  return (
+    <div className="mediaWipe stack tight">
+      <div>
+        <img src={preview(right)} alt={right.name} />
+        <img
+          src={preview(left)}
+          alt={left.name}
+          style={{ clipPath: "inset(0 " + (100 - split) + "% 0 0)" }}
+        />
+        <i aria-hidden="true" style={{ left: split + "%" }} />
+      </div>
+      <input
+        type="range"
+        min="0"
+        max="100"
+        step="1"
+        value={split}
+        aria-label={t("Anteil des linken Bilds", "Left image portion")}
+        aria-valuetext={split + " % · " + left.name}
+        onChange={(e) => position(Number(e.target.value))}
+      />
+      <small>
+        {left.name} · v{left.rev} / {right.name} · v{right.rev}
+      </small>
+      <small>
+        {t(
+          "Beide Bilder sind proportional eingepasst. Verschiebe die Trennlinie mit dem Regler.",
+          "Both images retain their aspect ratio. Move the divider with the slider.",
+        )}
+      </small>
+    </div>
+  );
+}
+
+function useMediaDetail(file?: Item) {
+  const path = file ? "media/files/" + file.id + "?rev=" + file.rev : "";
+  return useQuery<Detail, Error>({
+    queryKey: [path || "media/inactive"],
+    queryFn: ({ signal }) => call<Detail>(path, "GET", undefined, signal),
+    enabled: !!path,
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: 15000,
+  });
+}
+
 function Inspect({
-  file,
-  before,
+  file: selectedFile,
+  pair,
   close,
   variant,
   chat,
 }: {
   file: Item;
-  before?: Item;
+  pair?: Item;
   close: () => void;
-  variant: () => void;
-  chat: () => void;
+  variant: (item: Item, job?: Job) => void;
+  chat: (items: Item[]) => void;
 }) {
   const h = useHub(),
-    data = file.meta.media;
+    detail = useMediaDetail(selectedFile),
+    custom = useMediaDetail(pair),
+    file = detail.data?.item || selectedFile,
+    data = file.meta.media,
+    job = detail.data?.job,
+    attributes = detail.data?.attributes,
+    sources = detail.data?.sources || [];
   const [full, show] = useState(false),
+    [which, choose] = useState(0),
+    [wipe, overlay] = useState(false),
     [source, set] = useState(""),
     [error, err] = useState("");
-  const canDownload = h.can("export") && file.actions?.includes("download");
+  const before = pair
+    ? custom.data?.item
+    : sources.find((r) => r.index === which);
+  const canDownload =
+    !!detail.data &&
+    !detail.error &&
+    h.can("export") &&
+    file.actions?.includes("download");
   const image = file.meta.type === "image";
+  const canAttach = (item: Item) =>
+    h.can("chat") &&
+    item.actions?.includes("use") &&
+    (!h.project || h.project.id === item.project);
+  const requestedSize = job?.size?.replace("x", " × ");
+  const actualSize = attributes?.width ? attributes : data;
+  const mismatch =
+    job &&
+    ((requestedSize &&
+      actualSize?.width &&
+      requestedSize !== actualSize.width + " × " + actualSize.height) ||
+      (job.seconds &&
+        data?.seconds &&
+        Math.abs(job.seconds - data.seconds) > 0.25));
   useEffect(() => {
     if (!full || !canDownload) return;
     const ctrl = new AbortController();
@@ -298,10 +450,61 @@ function Inspect({
       if (blob) URL.revokeObjectURL(blob);
     };
   }, [full, file.id, file.rev, canDownload]);
+  const failed = detail.error || custom.error;
+  if (failed || !detail.data || (pair && !custom.data)) {
+    return (
+      <Modal
+        title={t("Medienvorschau", "Media preview")}
+        close={close}
+        size="wide"
+      >
+        {failed ? <Issue error={failed} /> : <Busy />}
+      </Modal>
+    );
+  }
   return (
     <Modal title={file.name} close={close} size="wide">
-      <div className="stack">
-        {full ? (
+      <div className="stack mediaInspection">
+        {!full && before && image && (
+          <div className="row wrap">
+            <button aria-pressed={!wipe} onClick={() => overlay(false)}>
+              {t("Nebeneinander", "Side by side")}
+            </button>
+            <button aria-pressed={wipe} onClick={() => overlay(true)}>
+              {t("Überblenden", "Split view")}
+            </button>
+          </div>
+        )}
+        {!full &&
+          !pair &&
+          sources.length > 0 &&
+          (sources.length > 1 || sources[0].index !== 0) && (
+            <select
+              aria-label={t("Vergleichsvorlage", "Comparison reference")}
+              value={which}
+              onChange={(e) => choose(Number(e.target.value))}
+            >
+              {!before && (
+                <option disabled value={which}>
+                  {t("Vorlage wählen", "Choose reference")}
+                </option>
+              )}
+              {sources.map((r) => (
+                <option value={r.index} key={r.id}>
+                  {r.index + 1}. {r.name} · v{r.rev}
+                </option>
+              ))}
+            </select>
+          )}
+        {!full && !pair && job && data?.edited && !before && (
+          <small>
+            {t(
+              "Diese Vorlage ist nicht mehr verfügbar.",
+              "This reference is no longer available.",
+            )}
+          </small>
+        )}
+        {full && canDownload ? (
           <div className="mediaFull">
             {error ? (
               <Issue error={error} />
@@ -311,13 +514,16 @@ function Inspect({
               <Busy />
             )}
           </div>
+        ) : before && image && wipe ? (
+          <Wipe left={before} right={file} />
         ) : (
           <div className={"mediaCompare " + (before ? "two" : "")}>
             {before && (
               <figure>
                 <Content file={before} />
                 <figcaption>
-                  {t("Vorher", "Before")} · {before.name} · v{before.rev}
+                  {pair ? t("Bild A", "Image A") : t("Vorher", "Before")} ·{" "}
+                  {before.name} · v{before.rev}
                 </figcaption>
               </figure>
             )}
@@ -325,7 +531,8 @@ function Inspect({
               <Content file={file} />
               {before && (
                 <figcaption>
-                  {t("Nachher", "After")} · {file.name} · v{file.rev}
+                  {pair ? t("Bild B", "Image B") : t("Nachher", "After")} ·{" "}
+                  {file.name} · v{file.rev}
                 </figcaption>
               )}
             </figure>
@@ -333,25 +540,74 @@ function Inspect({
         )}
         <div className="stack tight">
           <strong>
-            {dimensions(file)} · v{file.rev}
+            {dimensions(file, attributes)} · v{file.rev}
           </strong>
           <small>
             {date(file.created, h.user.prefs.zone)} ·{" "}
             {data
               ? [data.provider, data.model].join(" · ")
-              : t("Hochgeladen", "Uploaded")}
+              : file.meta.origin === "upload"
+                ? t("Hochgeladen", "Uploaded")
+                : t("Bibliothek", "Library")}
             {file.local ? " · " + t("Nur lokal", "Local only") : ""}
           </small>
+          {job && (
+            <small>
+              {t("Auftrag", "Job")} ·{" "}
+              {job.external === true
+                ? t("Extern", "External")
+                : job.external === false
+                  ? t("Lokal", "Local")
+                  : null}{" "}
+              {job.masks
+                ? " · " +
+                  job.masks +
+                  " " +
+                  (job.masks === 1
+                    ? t("Markierung", "region")
+                    : t("Markierungen", "regions"))
+                : ""}{" "}
+              · {t("Geschätzt", "Estimate")} {cost(job.cost)}
+            </small>
+          )}
+          {!!mismatch && (
+            <small className="mediaMismatch">
+              {t(
+                "Ergebnis weicht vom Auftrag ab. Angefordert waren",
+                "Result differs from the requested settings of",
+              )}{" "}
+              {[requestedSize, job?.seconds && job.seconds + " s"]
+                .filter(Boolean)
+                .join(" · ")}
+              .
+            </small>
+          )}
           <small>
             {t("Nutzungsrechte", "Usage rights")} ·{" "}
-            {data?.license ||
-              t(
-                "Keine Angaben. Vor Veröffentlichung prüfen.",
-                "Not provided. Check before publishing.",
-              )}
+            {data?.license
+              ? data.license +
+                t(
+                  " · Ungeprüfte Anbieterangabe",
+                  " · Unverified provider statement",
+                )
+              : t(
+                  "Keine Angaben. Vor Veröffentlichung prüfen.",
+                  "Not provided. Check before publishing.",
+                )}
           </small>
         </div>
         <div className="row wrap">
+          {!image && (
+            <button
+              onClick={() => {
+                close();
+                h.show({ id: file.id, rev: file.rev, name: file.name });
+              }}
+            >
+              <ScanText />
+              {t("Zeitleiste öffnen", "Open timeline")}
+            </button>
+          )}
           {canDownload && image && (
             <button
               onClick={() => {
@@ -390,13 +646,19 @@ function Inspect({
             file.actions?.includes("use") &&
             h.catalog.services.image &&
             h.can("upload") && (
-              <button onClick={variant}>
+              <button onClick={() => variant(file, job)}>
                 <Images />
                 {t("Variante erstellen", "Create variant")}
               </button>
             )}
-          {h.can("chat") && file.actions?.includes("use") && (
-            <button className="primary" onClick={chat}>
+          {before && image && canAttach(file) && canAttach(before) && (
+            <button onClick={() => chat([before, file])}>
+              <Microscope />
+              {t("Im Chat vergleichen", "Compare in chat")}
+            </button>
+          )}
+          {canAttach(file) && (
+            <button className="primary" onClick={() => chat([file])}>
               <Paperclip />
               {t("Im Chat weiterverwenden", "Use in chat")}
             </button>
@@ -453,20 +715,71 @@ function Activity({
                     ? " · " + job.progress + " %"
                     : ""}
                 </strong>
+                {active(job) && job.progress != null && (
+                  <progress
+                    value={job.progress}
+                    max={100}
+                    aria-label={
+                      t("Fortschritt", "Progress") + " · " + job.model
+                    }
+                  />
+                )}
                 <small>
-                  {date(job.created)} · {elapsed.toFixed(1)} s ·{" "}
-                  {job.cost == null ? "" : t("Geschätzt ", "Estimate ")}
-                  {cost(job.cost)}
+                  {date(job.created)} · {elapsed.toLocaleString(region, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s ·{" "}
+                  {job.accounting === "released"
+                    ? t("Reservierung freigegeben", "Reservation released")
+                    : (job.cost == null
+                        ? ""
+                        : job.accounting === "reserved"
+                          ? t("Reserviert ", "Reserved ")
+                          : t("Geschätzt ", "Estimate ")) + cost(job.cost)}
                 </small>
-                {job.error && <small className="danger">{job.error}</small>}
-                {["interrupted", "stopped", "failed"].includes(job.state) && (
+                {job.error && (
+                  <small className="danger">
+                    {displayError(job.error, t("de", "en"))}
+                  </small>
+                )}
+                {job.cancellation && (
+                  <small role="status">
+                    {
+                      {
+                        not_sent: t(
+                          "Vor dem Versand gestoppt.",
+                          "Stopped before dispatch.",
+                        ),
+                        pending: t(
+                          "Stopp beim Dienst wird geprüft …",
+                          "Checking cancellation with the provider…",
+                        ),
+                        confirmed: t(
+                          "Dienst hat den Abbruch bestätigt.",
+                          "Provider confirmed cancellation.",
+                        ),
+                        unconfirmed: t(
+                          "Nur lokal gestoppt. Der Dienst kann weiterrechnen.",
+                          "Stopped locally. The provider may continue processing.",
+                        ),
+                      }[job.cancellation]
+                    }
+                  </small>
+                )}
+                {job.state === "done" && !job.result && (
                   <small>
                     {t(
-                      "Bei externen Diensten die Abrechnung prüfen.",
-                      "Check charges with external providers.",
+                      "Ergebnis nicht mehr verfügbar.",
+                      "Output no longer available.",
                     )}
                   </small>
                 )}
+                {job.accounting !== "released" &&
+                  ["interrupted", "stopped", "failed"].includes(job.state) && (
+                    <small>
+                      {t(
+                        "Die Schätzung zählt weiterhin zum Kontingent. Abrechnung prüfen.",
+                        "The estimate still counts against your quota. Check the provider's charges.",
+                      )}
+                    </small>
+                  )}
               </div>
               {active(job) && (
                 <Action onRun={() => stop(job)}>
@@ -502,9 +815,11 @@ export default function Media() {
     [local, restrict] = useState(false);
   const [filter, search] = useState(""),
     [type, view] = useState(""),
+    [origin, filterOrigin] = useState(""),
     [offset, page] = useState(0);
   const [focused, inspect] = useState<Item>(),
-    [approval, review] = useState<{ body: Obj; plan: Obj }>();
+    [pair, compare] = useState<Item>(),
+    [approval, review] = useState<{ body: Obj; plan: Obj; snapshot: string }>();
   const [error, err] = useState(""),
     [now, tick] = useState(Date.now),
     [uploading, busy] = useState(false);
@@ -520,13 +835,15 @@ export default function Media() {
         offset +
         "&kind=" +
         type +
+        "&source=" +
+        origin +
         "&q=" +
         encodeURIComponent(query),
     ),
     history = useData<Job[]>("media/jobs");
   const items = gallery.data?.items || [],
     jobs = history.data || [],
-    running = jobs.some(active);
+    running = jobs.some((job) => active(job) || job.cancellation === "pending");
   const finished = jobs
     .filter((j) => j.result)
     .map((j) => j.result)
@@ -537,22 +854,43 @@ export default function Media() {
   const price = service?.unitPrice;
   const seconds = kind === "audio" ? audioSeconds : videoSeconds;
   const quote = price != null ? price * (kind === "image" ? 1 : seconds) : null;
-  const beforeRef = jobs.find((j) => j.result === focused?.id)?.references[0];
-  const original = useData<Item>(beforeRef ? "items/" + beforeRef.id : "");
-  const before =
-    beforeRef && (items.find((o) => o.id === beforeRef.id) || original.data);
   const editable = (o: Item) =>
     o.meta.type === "image" &&
     o.actions?.includes("use") &&
     (o.project || undefined) === h.project?.id;
   const max = kind === "image" ? 4 : kind === "video" ? 1 : 0;
   const vision = h.catalog.models.find(
-    (m) =>
-      m.id === h.model &&
-      m.protocol === "chat" &&
-      ["manual", "tested"].includes(m.caps.vision?.state),
+    (m) => m.id === h.model && acceptsImages(m),
   );
   const ready = h.can("media") && h.can("upload") && !h.temp;
+  const snapshot = JSON.stringify([
+    h.user.id,
+    h.project?.id,
+    h.project?.rev,
+    h.temp,
+    h.local,
+    local,
+    ready,
+    kind,
+    prompt,
+    format,
+    imageSize,
+    videoSize,
+    seconds,
+    refs.map((x) => [x.id, x.rev]),
+    areas,
+    service?.connection,
+    service?.rev,
+    service?.model,
+    service?.unitPrice,
+  ]);
+  const draft = useRef(snapshot);
+  draft.current = snapshot;
+  useEffect(() => {
+    review((current) => (current?.snapshot === snapshot ? current : undefined));
+  }, [snapshot]);
+  const scope = JSON.stringify([h.user.id, h.project?.id, h.local, h.temp]);
+  const previousScope = useRef(scope);
 
   useEffect(() => {
     if (!running) return;
@@ -566,10 +904,19 @@ export default function Media() {
     if (finished) void invalidate("media/gallery", "items");
   }, [finished]);
   useEffect(() => {
+    if (previousScope.current === scope) return;
+    previousScope.current = scope;
     mark([]);
     select([]);
+    inspect(undefined);
+    compare(undefined);
+    describe("");
     review(undefined);
-  }, [h.project?.id, h.local]);
+  }, [scope]);
+  function closeInspector() {
+    inspect(undefined);
+    compare(undefined);
+  }
   function choose(k: Kind) {
     if (kind === k) return;
     pick(k);
@@ -593,7 +940,13 @@ export default function Media() {
       if (h.project) form.append("project", h.project.id);
       const item = await post<Item>("files", form);
       await invalidate("media/gallery", "items");
-      if (service && editable(item) && refs.length < max) reference(item);
+      if (
+        draft.current === snapshot &&
+        service &&
+        editable(item) &&
+        refs.length < max
+      )
+        reference(item);
       good(
         t("Datei in der Galerie gespeichert.", "File saved in the gallery."),
       );
@@ -617,13 +970,30 @@ export default function Media() {
       seconds: kind === "image" ? undefined : seconds,
     };
     try {
-      review({ body, plan: await post("media/plan", body) });
+      const plan = await post("media/plan", body);
+      if (snapshot !== draft.current) {
+        err(
+          t(
+            "Auswahl geändert. Auftrag nochmals prüfen.",
+            "Selection changed. Review the job again.",
+          ),
+        );
+        return;
+      }
+      review({ body, plan, snapshot });
     } catch (e) {
       err((e as Error).message);
     }
   }
   async function submit() {
-    if (!approval || pending.current) return;
+    if (
+      !approval ||
+      pending.current ||
+      approval.snapshot !== draft.current ||
+      !ready ||
+      blocked
+    )
+      return;
     pending.current = true;
     try {
       await post("media/jobs", {
@@ -642,8 +1012,14 @@ export default function Media() {
     }
   }
   function chat(files: Item[]) {
-    inspect(undefined);
-    for (const file of files) h.attach(file);
+    closeInspector();
+    for (const file of files)
+      h.attach({
+        id: file.id,
+        rev: file.rev,
+        name: file.name,
+        ext: file.meta.ext,
+      });
     if (files.every((f) => f.meta.type === "image")) {
       good(
         vision
@@ -658,7 +1034,7 @@ export default function Media() {
       );
     }
   }
-  function variant(file: Item) {
+  function variant(file: Item, job?: Job) {
     if (!editable(file)) {
       fail(
         Error(
@@ -671,11 +1047,19 @@ export default function Media() {
       return;
     }
     pick("image");
+    if (["png", "jpeg", "webp"].includes(file.meta.ext))
+      chooseFormat(file.meta.ext);
+    if (file.meta.ext === "jpg") chooseFormat("jpeg");
+    if (
+      job?.size &&
+      ["512x512", "1024x1024", "1024x1536", "1536x1024"].includes(job.size)
+    )
+      chooseSize(job.size);
     select([file]);
     mark([]);
-    inspect(undefined);
+    closeInspector();
     err("");
-    if (!prompt.trim())
+    if (!prompt.trim() || kind !== "image")
       describe(
         t(
           "Erstelle eine Variante mit ähnlicher Bildkomposition.",
@@ -684,6 +1068,18 @@ export default function Media() {
       );
     studio.current?.scrollIntoView({ block: "start" });
   }
+  const compareButton = refs.length === 2 && (
+    <button
+      className="quiet"
+      onClick={() => {
+        compare(refs[0]);
+        inspect(refs[1]);
+      }}
+    >
+      <Images />
+      {t("Bilder nebeneinander", "Compare side by side")}
+    </button>
+  );
   const titles = labels();
   return (
     <div className="mediaPage stack wide">
@@ -867,6 +1263,24 @@ export default function Media() {
                       <span className="grow ellipsis">
                         {i + 1}. {o.name} · v{o.rev}
                       </span>
+                      {i > 0 && (
+                        <Icon
+                          label={
+                            t(
+                              "Als Hauptbild verwenden",
+                              "Use as primary image",
+                            ) +
+                            " · " +
+                            o.name
+                          }
+                          disabled={!!areas.length}
+                          onClick={() =>
+                            select([o, ...refs.filter((r) => r.id !== o.id)])
+                          }
+                        >
+                          <ArrowUp />
+                        </Icon>
+                      )}
                       <Icon
                         label={t("Entfernen", "Remove") + " " + o.name}
                         onClick={() => reference(o)}
@@ -875,6 +1289,15 @@ export default function Media() {
                       </Icon>
                     </div>
                   ))}
+                  {areas.length > 0 && refs.length > 1 && (
+                    <small>
+                      {t(
+                        "Entferne vor dem Wechsel des Hauptbilds dessen Markierungen.",
+                        "Clear regions before changing the primary image.",
+                      )}
+                    </small>
+                  )}
+                  {compareButton}
                   {refs.length > 0 && h.can("chat") && (
                     <button className="quiet" onClick={() => chat(refs)}>
                       <Microscope />
@@ -916,7 +1339,12 @@ export default function Media() {
             </div>
             {refs.length > 0 &&
               (kind === "image" ? (
-                <Mask file={refs[0]} areas={areas} change={mark} />
+                <Mask
+                  key={refs[0].id + refs[0].rev}
+                  file={refs[0]}
+                  areas={areas}
+                  change={mark}
+                />
               ) : (
                 <div className="mediaSurface">
                   <img src={preview(refs[0])} alt={refs[0].name} />
@@ -952,6 +1380,22 @@ export default function Media() {
               }}
               placeholder={t("Galerie durchsuchen", "Search gallery")}
             />
+            <select
+              className="mediaFilter"
+              aria-label={t("Herkunft filtern", "Filter origin")}
+              value={origin}
+              onChange={(e) => {
+                filterOrigin(e.target.value);
+                page(0);
+              }}
+            >
+              <option value="">{t("Alle Quellen", "All sources")}</option>
+              <option value="upload">{t("Hochgeladen", "Uploaded")}</option>
+              <option value="generated">{t("Generiert", "Generated")}</option>
+              <option value="edited">
+                {t("Mit Vorlage", "With reference")}
+              </option>
+            </select>
             <select
               className="mediaFilter"
               aria-label={t("Galerie filtern", "Filter gallery")}
@@ -1007,6 +1451,7 @@ export default function Media() {
                 <X />
               </button>
             ))}
+            {compareButton}
             <button onClick={() => chat(refs)}>
               <Microscope />
               {refs.length > 1
@@ -1046,6 +1491,14 @@ export default function Media() {
                     )}
                     <span className="ellipsis">{o.name}</span>
                   </button>
+                  {o.meta.media?.generated && (
+                    <small className="mediaOrigin">
+                      {o.meta.media.edited
+                        ? t("Mit Vorlage", "With reference")
+                        : t("Generiert", "Generated")}{" "}
+                      · {o.meta.media.model}
+                    </small>
+                  )}
                   <div className="spread">
                     <small>
                       {dimensions(o)} · v{o.rev}
@@ -1098,14 +1551,15 @@ export default function Media() {
       </section>
       {focused && (
         <Inspect
+          key={focused.id + focused.rev}
           file={focused}
-          before={before ? { ...before, rev: beforeRef!.rev } : undefined}
-          close={() => inspect(undefined)}
-          variant={() => variant(focused)}
-          chat={() => chat([focused])}
+          pair={pair}
+          close={closeInspector}
+          variant={variant}
+          chat={chat}
         />
       )}
-      {approval && (
+      {approval && approval.snapshot === snapshot && (
         <Modal
           title={t("Medienauftrag prüfen", "Review media job")}
           close={() => {
@@ -1142,7 +1596,7 @@ export default function Media() {
                 {o.name} · v{o.rev} · {size(o.size)}
               </p>
             ))}
-            {!!approval.plan.masks && refs[0] && (
+            {!!approval.plan.masks && approval.plan.references[0] && (
               <>
                 <small>
                   {t(
@@ -1153,7 +1607,10 @@ export default function Media() {
                 </small>
                 <div className="mediaSurface">
                   <div className="mediaDrawing">
-                    <img src={preview(refs[0])} alt={refs[0].name} />
+                    <img
+                      src={preview(approval.plan.references[0])}
+                      alt={approval.plan.references[0].name}
+                    />
                     {approval.body.masks.map((r: Area, i: number) => (
                       <span
                         key={i}
@@ -1163,7 +1620,9 @@ export default function Media() {
                           width: r.w * 100 + "%",
                           height: r.h * 100 + "%",
                         }}
-                      />
+                      >
+                        {i + 1}
+                      </span>
                     ))}
                   </div>
                 </div>
@@ -1183,6 +1642,17 @@ export default function Media() {
                 : t("Kostenschätzung", "Estimated cost") + " · "}
               {cost(approval.plan.cost)}
             </strong>
+            <small>
+              {approval.plan.kind === "image"
+                ? t("1 Bild", "1 image")
+                : approval.plan.seconds + " s"}
+              {approval.plan.price != null && " × " + cost(approval.plan.price)}
+              {approval.plan.price == null &&
+                t(
+                  " · Keine verlässliche Kostenschätzung verfügbar.",
+                  " · A cost estimate is unavailable.",
+                )}
+            </small>
             {approval.plan.warnings.map((w: Obj, i: number) => (
               <small key={i}>
                 {t("Kontingentwarnung", "Quota warning")} · {w.limit} · {w.key}{" "}

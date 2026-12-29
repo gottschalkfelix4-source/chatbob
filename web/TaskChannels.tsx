@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Bell, Check, Mail, Unplug } from "lucide-react";
 import {
   type Obj,
+  call,
   useData,
   t,
   put,
@@ -18,8 +19,9 @@ const changed = () => invalidate("task-channels", "tasks");
 export const price = (v: number | null) =>
   v == null ? t("Preis unbekannt", "Price unknown") : v + " EUR";
 function Setup({ close }: { close: () => void }) {
-  const cn = useData<Obj>("connections"),
-    settings = useData<Obj>("task-channels/config");
+  const h = useHub(),
+    cn = useData<Obj>("connections"),
+    settings = useData<Obj>("task-channels/config?owner=" + h.user.id);
   const [input, set] = useState<Obj>();
   const draft = input || settings.data;
   const items = cn.data?.items?.filter((x: Obj) => !x.meta.personal) || [];
@@ -64,7 +66,7 @@ function Setup({ close }: { close: () => void }) {
             )
           )
             return;
-          await put("task-channels/config", {
+          await put("task-channels/config?owner=" + h.user.id, {
             ...draft,
             emailRev: selected?.rev || null,
             confirm: true,
@@ -147,7 +149,7 @@ function workerUrl() {
 function pushScope() {
   return new URL("./task-notifications/", document.baseURI).href;
 }
-async function enrollPush(key: string) {
+async function enrollPush(key: string, owner: string) {
   if (!(
     "serviceWorker" in navigator &&
     "PushManager" in window &&
@@ -193,6 +195,14 @@ async function enrollPush(key: string) {
       "=".repeat((4 - (key.length % 4)) % 4),
   );
   const applicationServerKey = Uint8Array.from(raw, (x) => x.charCodeAt(0));
+  const active = await call<Obj>("task-channels?owner=" + owner);
+  if (active.publicKey !== key || !active.push)
+    throw Error(
+      t(
+        "Verbindung geändert. Ansicht neu öffnen.",
+        "Connection changed. Reopen this view.",
+      ),
+    );
   const old = await registration.pushManager.getSubscription();
   if (old) {
     const current = old.options.applicationServerKey;
@@ -236,8 +246,10 @@ function Channel({ kind, data }: { kind: "push" | "email"; data: Obj }) {
       )
     )
       return;
-    const subscription = push ? await enrollPush(data.publicKey) : undefined;
-    await post("task-channels/challenge", {
+    const subscription = push
+      ? await enrollPush(data.publicKey, h.user.id)
+      : undefined;
+    await post("task-channels/challenge?owner=" + h.user.id, {
       kind,
       subscription,
       consent: true,
@@ -250,7 +262,9 @@ function Channel({ kind, data }: { kind: "push" | "email"; data: Obj }) {
     <div className="stack tight taskChannel">
       <div className="row wrap">
         {push ? <Bell /> : <Mail />}
-        <strong>{push ? t("Browser-Push", "Browser push") : "E-Mail"}</strong>
+        <strong>
+          {push ? t("Browser-Push", "Browser push") : t("E-Mail", "Email")}
+        </strong>
         {item?.usable && item.verified && (
           <small className="row">
             <Check />
@@ -312,7 +326,7 @@ function Channel({ kind, data }: { kind: "push" | "email"; data: Obj }) {
             <Action
               disabled={!/^\d{8}$/.test(code)}
               onRun={async () => {
-                await post("task-channels/verify", {
+                await post("task-channels/verify?owner=" + h.user.id, {
                   id: item.id,
                   proof: code,
                 });
@@ -337,14 +351,19 @@ function Channel({ kind, data }: { kind: "push" | "email"; data: Obj }) {
               )
             )
               return;
-            await del("task-channels/" + item.id);
+            await del("task-channels/" + item.id + "?owner=" + h.user.id);
             if (push && "serviceWorker" in navigator) {
               const sw =
                 await navigator.serviceWorker.getRegistration(pushScope());
               if (sw?.scope === pushScope()) {
                 const sub = await sw.pushManager.getSubscription();
-                await sub?.unsubscribe();
-                await sw.unregister();
+                const active = await call<Obj>(
+                  "task-channels?owner=" + h.user.id,
+                );
+                if (!active.items.some((x: Obj) => x.kind === "push")) {
+                  await sub?.unsubscribe();
+                  await sw.unregister();
+                }
               }
             }
             await changed();
@@ -368,7 +387,7 @@ function Channel({ kind, data }: { kind: "push" | "email"; data: Obj }) {
 
 export default function TaskChannels({ close }: { close: () => void }) {
   const h = useHub(),
-    data = useData<Obj>("task-channels"),
+    data = useData<Obj>("task-channels?owner=" + h.user.id),
     [admin, setup] = useState(false);
   return (
     <Modal

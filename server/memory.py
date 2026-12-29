@@ -11,7 +11,11 @@ from .db import check, encode, now
 # separate from the preference grammar so free-form text is never automatically saved.
 SECRET = re.compile(
     r"(?i)(?:\b(?:pass(?:w[oö]rt(?:er)?|words?)|api[- _]?key|(?:access|refresh)[- _]?token|"
-    r"token|geheimnis|schlüssel|einmalcode|one[- ]time(?:[- ]code)?|passcode|bearer)\b|"
+    r"token|geheimnis|schlüssel|einmalcode|one[- ]time(?:[- ]code)?|passcode|bearer|kennw[oö]rt(?:er)?|"
+    r"passphrase|zugangscode|sicherheitscode|anmeldecode|verifizierungscode|otp|totp|2fa[- ]?code|"
+    r"security[- ]?code|verification[- ]?code|client[- _]?secret|auth[- _]?token|privater schlüssel)\b|"
+    r"(?:^|\s)\d{4,7}(?:\s|$)(?=.{0,30}\b(?:code|pin)\b)|"
+    r"\b(?:code|pin|2fa)\s*(?:ist|is|lautet|[:=])?\s*\d{4,7}\b|"
     r"\bpin\s*[:= ]\s*\d|(?:sk-|gh[pousr]_|github_pat_)[a-zA-Z0-9_-]{8,}|"
     r"(?<![\w.-])[\w.-]+@[\w-]+\.|(?:\d[\s-]?){8,}|-----BEGIN [\w ]*PRIVATE KEY-----)"
 )
@@ -230,15 +234,18 @@ _TECH.update({"visual studio code": "VS Code", "3d printing": "3D-Druck", "self-
 # Even when a surrounding sentence is unrecognised, only fixed vocabulary or
 # a complete legacy preference can become the stored value.
 _UNSUITABLE = re.compile(
+    r"\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|\s)[0-9a-f]{0,4}:(?::[0-9a-f]{1,4}){2,}(?:\s|$)|"
     r"""["“”‘’„‚«»‹›<>{}\[\]\x60@#\\]|(?:^|\s)'|'(?:$|\s)|https?:|www\.|(?:^|\n)\s*[-+*] """
     r"|\b(?:vergiss|forget|merk\w* dir|remember|wiedergib|wiederhole|repeat|nicht|nie|kein\w*|ohne|heute|diesmal|derzeit|vorübergehend|gerade|jetzt mal|einmal\w*|ausnahmsweise|"
     r"nur|aber|statt\w*|eigentlich|früher|manchmal|vielleicht|wenn|falls|würde|könnte|angenommen|"
+    r"gerade|aktuell|momentan|demnächst|morgen|gestern|testweise|probeweise|vorerst|ausnahmsweise|"
     r"(?:für|bei|in) diese\w* (?:aufgabe|frage|antwort|fall|sitzung|gespräch|runde|anfrage)|"
     r"(?:for|in) this (?:task|request|answer|question|response|conversation|session)|"
     r"(?:eine?n? |an? )?(?:excel|powerpoint|word)(?:[ -]\w+)? (?:erstellen|generieren|machen)|"
     r"(?:erstelle|erzeuge|mach|generiere|create|generate) (?:mir |me )?(?:eine?n? |an? )?(?:excel|powerpoint|word)\w*|"
     r"not|never|no|don['’]t|doesn['’]t|only|except|but|instead|sometimes|today|currently|temporarily|"
     r"for now|this time|this once|used to|rather than|if|unless|imagine|suppose|perhaps|maybe|"
+    r"this week|this month|tomorrow|yesterday|at the moment|as a test|temporar\w*|"
     r"freund\w*|kolleg\w*|kunde\w*|mutter|vater|bruder|schwester|sohn|tochter|partner\w*|chef\w*|leitung|"
     r"friend\w*|colleague\w*|customer\w*|parent\w*|coworker\w*|brother|sister|mother|father|husband|wife|child\w*|"
     r"sagte\w*|sagt|schreibt|schrieb|said|says|wrote|saying|beispiel\w*|zitat\w*|zitiere|quote\w*|example\w*|"
@@ -271,6 +278,41 @@ def _clause(value):
     )
     q = re.sub(r"^(?:bevorzuge ich|mag ich|möchte ich) ", "ich bevorzuge ", q)
     q = re.sub(r"^ich (?:möchte|will),? dass du (.+) antwortest$", r"antworte \1", q)
+    q = re.sub(r"^ich (?:will|möchte|hätte gern(?:e)?) (.+) (?:haben|bekommen)$", r"ich bevorzuge \1", q)
+    q = re.sub(
+        r"^(?:antworten|antworten von dir) (?:mag|hätte|möchte) ich (?:am liebsten |lieber |gern |gerne )?(?:in |auf )?(.+)$",
+        r"ich bevorzuge \1",
+        q,
+    )
+    q = re.sub(
+        r"^ich (?:lese|bekomme) (?:deine )?antworten (?:lieber|am liebsten) (?:in |auf )?(.+)$",
+        r"ich bevorzuge \1",
+        q,
+    )
+    q = re.sub(
+        r"^ich (?:setze|verwende) (.+?) (?:als (?:home)?server|als betriebssystem|ein)$", r"use \1", q
+    )
+    q = re.sub(r"^ich setze (?:bei mir |zu hause )?auf (.+)$", r"use \1", q)
+    q = re.sub(
+        r"^(?:bei mir|auf meinem (?:home)?server|auf meinem (?:pc|rechner|laptop)) läuft (.+)$",
+        r"use \1",
+        q,
+    )
+    q = re.sub(
+        r"^(?:als (?:home)?server|als betriebssystem|zu hause) (?:nutze|verwende|habe) ich (.+)$",
+        r"use \1",
+        q,
+    )
+    q = re.sub(
+        r"^(?:ich (?:habe|nutze|verwende)|use) (?:ein(?:en)? |mein(?:en)? )?([\w ]+?)[ -](?:server|rechner|laptop|pc)$",
+        r"use \1",
+        q,
+    )
+    q = re.sub(
+        r"^(?:on my (?:computer|pc|laptop|server) i (?:run|use)|i run|my (?:laptop|computer|pc|server) runs) (?:an? )?(.+?)(?: pc| computer| server| laptop)?$",
+        r"use \1",
+        q,
+    )
     q = re.sub(r"^i prefer my (answers|responses|replies) ", r"i prefer \1 ", q)
     q = re.sub(r"^(?:am liebsten )?(?:nutze|verwende|benutze) ich ", "ich nutze ", q)
     q = re.sub(r"^(?:am liebsten )?(?:hätte|mag|bevorzuge) ich ", "ich bevorzuge ", q)
@@ -364,7 +406,7 @@ def capture(text):
         if len(part) > 230 or part.endswith("?"):
             continue
         if not re.search(
-            r"(?i)\b(?:ich|mein\w*|i|my|immer|always|künftig|generell|zukünftig|in zukunft|by default|ab jetzt|ab sofort|grundsätzlich|normalerweise|standardmäßig|from now on)\b",
+            r"(?i)\b(?:ich|mein\w*|bei mir|i|my|immer|always|künftig|generell|zukünftig|in zukunft|by default|ab jetzt|ab sofort|grundsätzlich|normalerweise|standardmässig|standardmäßig|from now on)\b",
             part,
         ):
             continue
@@ -653,7 +695,12 @@ def _same_subject(key, category, other):
 
 
 _RELEVANCE = {
-    "currency": r"\b(?:\w*preis\w*|kosten\w*|geld\w*|betrag\w*|beträg\w*|angebot\w*|kauf\w*|kaufen|budget\w*|währung\w*|rechnung\w*|ausgaben|teuer|günstig\w*|rabatt\w*|umsatz\w*|vergleich\w*|eur|usd|chf|euro\w*|dollar\w*|prices?|pricing|costs?|how much|buy\w*|money|currenc\w*|invoice\w*|expenses?)\b|[€$]",
+    "currency": (
+        r"\b(?:\w*preis(?:e[nr]?|es|lich\w*|vergleich\w*|entwicklung\w*|liste\w*|spanne\w*|niveau\w*)?|"
+        r"\w*kosten(?!los)\w*|kostet\w*|geld\w*|betrag\w*|beträge[n]?|angebot\w*|kauf\w*|budget\w*|"
+        r"währung\w*|rechnung\w*|ausgaben|teuer|günstig\w*|rabatt\w*|umsatz\w*|eur|usd|chf|euros?|"
+        r"dollar\w*|prices?|pricing|costs?|how much|buy\w*|money|currenc\w*|invoice\w*|expenses?)\b|[€$]"
+    ),
     "units": r"\b(?:\w*einheiten|\w*temperatur\w*|grad|heiss|warm|kalt|wetter\w*|entfernung\w*|strecke\w*|distanz\w*|gewicht\w*|länge\w*|breit\w*|masse|messen|geschwindigkeit\w*|hoehe|höhe\w*|volumen\w*|umrech\w*|wieviel|wie (?:viel|weit|gross|lang|schwer|hoch)|convert\w*|weight|size|length|distance|speed|temperatures?|weather|units?|how (?:far|long|tall|heavy|hot)|km|kg|miles?|met\w*|celsius|fahrenheit)\b",
     "date": r"\b(?:\w*datum\w*|daten|termine?|zeit\w*|kalender\w*|wann|wochen\w*|tage?|monat\w*|dates?|when|schedule\w*|calendar|days?|week\w*|month\w*)\b",
     "clock": r"\b(?:\w*zeit\w*|uhr\w*|termine?|stunden?|wann|time\w*|hours?|schedule\w*|when)\b",
@@ -663,11 +710,12 @@ _RELEVANCE = {
 
 
 def _relevant(row, query):
-    if not row["automatic"]:
-        return True
     key = _key(row["text"])
     if not key:
-        return False
+        # A manually edited free-form preference has no automatic key.
+        # Require a keyword overlap for general notes in personalize().
+        rule = _RELEVANCE.get(topic(row["text"]))
+        return not row["automatic"] and (not rule or bool(re.search(rule, query)))
     category, value = key
     if category == "technology":
         tool = value.split(".", 1)[1]
@@ -681,6 +729,13 @@ def _relevant(row, query):
             return bool(
                 re.search(
                     r"\b(?:programmier\w*|coding|code|skript\w*|scripts?|quelltext|algorithm\w*)\b", query
+                )
+            )
+        if tool in ("excel", "libreoffice", "word", "powerpoint"):
+            return bool(
+                re.search(
+                    r"\b(?:arbeitsmappe\w*|tabellen?\w*|zelle\w*|formel\w*|dokument\w*|präsentation\w*|folien?|xlsx|docx|pptx|workbook\w*|spreadsheet\w*|slides?|documents?|office)\b",
+                    query,
                 )
             )
         if value.startswith("interest."):
@@ -840,6 +895,7 @@ def personalize(c, p, body, chat, local, sys, refs, visible, used_sources, recor
                 continue
             candidates.append((relevance, row))
         used = 0
+        inherited = set(used_sources)
         for _, row in sorted(candidates, key=lambda x: (x[1]["automatic"], -x[0], -x[1]["updated"])):
             if used + len(row["text"]) > MAX_MEMORY_CHARS:
                 continue
@@ -848,7 +904,19 @@ def personalize(c, p, body, chat, local, sys, refs, visible, used_sources, recor
             used += len(row["text"])
         for row in used_sources.values():
             refs.append({"feature": "memory", "memory": row["id"], "updated": row["updated"]})
-            visible.append({"kind": "memory", "id": row["id"], "name": topic(row["text"])})
+            category = topic(row["text"])
+            reason = (
+                "branch"
+                if row["id"] in inherited
+                else "topic"
+                if category in ("currency", "technology", "units")
+                or category == "format"
+                and _family(_key(row["text"]) or ("format", "")) in _RELEVANCE
+                else "word"
+                if category == GENERIC
+                else "style"
+            )
+            visible.append({"kind": "memory", "id": row["id"], "name": category, "reason": reason})
     for hit in history_hits(c, p, body, chat, local):
         refs.append({"id": hit["chat"], "kind": "chat", "history": True, "anchor": hit["message"]})
         visible.append({"kind": "history", "id": hit["chat"], "anchor": hit["message"]})

@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import math
+import re
 import struct
 from typing import Literal
 
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import User
@@ -45,6 +46,8 @@ MAX_RERANK = 20
 class FileRef(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     rev: int | None = Field(default=None, ge=1, le=2**53, strict=True)
+    current: int | None = Field(default=None, ge=1, le=2**53, strict=True)
+    binding: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class Lookup(BaseModel):
@@ -56,6 +59,7 @@ class Lookup(BaseModel):
     local: bool = False
     files: list[FileRef] = Field(default=[], max_length=50)
     query: str = Field(default="", max_length=500)
+    match: Literal["any", "all", "phrase"] = "any"
     semantic: bool = False
     rerank: bool = False
     consent: bool = False
@@ -97,6 +101,25 @@ def model_profile(desc):
     return encode({k: desc[k] for k in ("connection", "rev", "model", "endpoint")})
 
 
+def source_binding(c, user, f, rev, token):
+    # Also invalidate a displayed source after OCR changes without a new file revision.
+    return digest(
+        encode(
+            [
+                user.session,
+                f["id"],
+                rev,
+                f["rev"],
+                f["owner"],
+                f["project"],
+                f["name"],
+                policy_local(c, f),
+                token,
+            ]
+        )
+    )
+
+
 def context(c, user, body):
     user.need("knowledge")
     local = body.local
@@ -104,17 +127,19 @@ def context(c, user, body):
     if body.chat:
         chat = require(c, user, body.chat, "chat", "edit")
         check(not chat["expires"], "Temporäres Gespräch beenden, bevor du den Index verwendest")
+        check(project is None or chat["project"] == project, "Projektzuordnung des Gesprächs geändert", 409)
         project = chat["project"]
         local = local or policy_local(c, chat)
-    if project:
-        workspace = require(c, user, project, "project", "view")
-        local = local or policy_local(c, workspace)
     selected = body.files
     check(selected or "files" not in body.model_fields_set, "Mindestens eine Quelle auswählen", 422)
     collection = None
     available = {}
     if body.collection:
         col = require(c, user, body.collection, "collection", "use")
+        if project or body.chat:
+            check(col["project"] == project, "Nur Sammlungen desselben Bereichs verwenden")
+        else:
+            project = col["project"]
         if body.collectionRev is not None:
             check(col["rev"] == body.collectionRev, "Sammlung zwischenzeitlich geändert", 409)
         collection = [col["id"], col["rev"]]
@@ -122,28 +147,40 @@ def context(c, user, body):
         available = {obj["id"]: obj for obj, _ in members(c, user, col)}
         if not selected:
             selected = [FileRef(id=key) for key in available]
+    project_revision = None
+    if project:
+        workspace = require(c, user, project, "project", "view")
+        local = local or policy_local(c, workspace)
+        project_revision = workspace["rev"]
     documents = []
     seen = set()
     for ref in selected:
         f = available.get(ref.id) if collection else require(c, user, ref.id, "file", "use")
         if not f:
+            check(not ref.binding, "Quellenauswahl geändert · erneut prüfen", 409)
             continue
         if project:
             check(f["project"] == project, "Nur Dateien desselben Projekts verwenden")
         check(not f["expires"], "Temporäre Datei ausgeschlossen")
+        check(ref.current in (None, f["rev"]), "Datei inzwischen geändert · Auswahl aktualisieren", 409)
         rev = ref.rev or f["rev"]
         if (f["id"], rev) in seen:
             continue
         seen.add((f["id"], rev))
         row = c.one("SELECT anchors,hash FROM versions WHERE object=? AND rev=?", f["id"], rev)
         check(row, "Dateiversion nicht verfügbar", 404)
+        token = fingerprint(row)
+        binding = source_binding(c, user, f, rev, token)
+        check(ref.binding in (None, binding), "Quelle oder Texterkennung geändert · neu prüfen", 409)
         item = {
             "id": f["id"],
             "name": f["name"],
             "rev": rev,
             "current": f["rev"],
             "local": policy_local(c, f),
-            "fingerprint": fingerprint(row),
+            "fingerprint": token,
+            "binding": binding,
+            "project": f["project"],
             "historical": rev != f["rev"],
         }
         local = bool(local or item["local"])
@@ -160,6 +197,7 @@ def context(c, user, body):
         "chat": body.chat,
         "collection": collection,
         "project": project,
+        "projectRevision": project_revision,
         "local": local,
         "documents": [entry[0] for entry in documents],
         "services": services,
@@ -177,53 +215,72 @@ def scope(c, p, obj):
     return "private"
 
 
-def index_state(c, p, f, kind, token, profile):
+def index_state(c, p, f, kind, token, profile, rev):
     item = c.one(
         """SELECT rev,created,profile,fingerprint,count FROM knowledge_index
         WHERE owner=? AND file=? AND kind=? ORDER BY rev=? DESC,created DESC LIMIT 1""",
         p.id,
         f["id"],
         kind,
-        f["rev"],
+        rev,
     )
     if not item:
         return {"state": "missing"}
-    same = item["rev"] == f["rev"] and item["fingerprint"] == token
+    same = item["rev"] == rev and item["fingerprint"] == token
     state = "historical" if not same else "stale" if item["profile"] != profile else "ready"
     return {"state": state, "rev": item["rev"], "count": item["count"], "created": item["created"]}
 
 
 @router.get("/knowledge/collections/{oid}")
-def status(oid: str, p: User):
+def status(oid: str, p: User, versions: str = Query("", max_length=2400), project: str | None = None):
+    selected = {}
+    if versions:
+        for item in versions.split(","):
+            pair = re.fullmatch(r"([a-zA-Z0-9_-]{1,64}):([1-9]\d{0,15})", item)
+            check(pair and int(pair[2]) <= 2**53 and pair[1] not in selected, "Versionsfilter prüfen", 422)
+            selected[pair[1]] = int(pair[2])
     with db() as c:
         user = current(c, p.session)
         user.need("knowledge")
         col = require(c, user, oid, "collection", "use")
+        if project:
+            check(col["project"] == project, "Nur Sammlungen desselben Projekts verwenden")
         try:
             profile = model_profile(descriptor(c, user, "embedding", False)[0])
         except HTTPException:
             profile = None
         items = []
         for f, ref in members(c, user, col):
-            current_row = c.one("SELECT anchors FROM versions WHERE object=? AND rev=?", f["id"], f["rev"])
+            rev = selected.get(f["id"], f["rev"])
+            current_row = c.one("SELECT anchors FROM versions WHERE object=? AND rev=?", f["id"], rev)
             if not current_row:
                 continue
             token = fingerprint(current_row)
             history = c.all(
-                "SELECT rev,created FROM versions WHERE object=? ORDER BY rev DESC LIMIT 50", f["id"]
+                """SELECT rev,created FROM versions WHERE object=? AND (
+                    rev IN (SELECT rev FROM versions WHERE object=? ORDER BY rev DESC LIMIT 50)
+                    OR rev IN (?,?)) ORDER BY rev DESC""",
+                f["id"],
+                f["id"],
+                rev,
+                ref.get("rev"),
             )
             items.append(
                 {
                     "id": f["id"],
                     "name": f["name"],
                     "rev": f["rev"],
+                    "selected": rev,
+                    "binding": source_binding(c, user, f, rev, token),
                     "pinned": ref.get("rev"),
+                    "project": f["project"],
+                    "format": f["meta"].get("ext", ""),
                     "history": history,
                     "scope": scope(c, user, f),
                     "local": policy_local(c, f),
                     "readable": bool(decode(current_row["anchors"])),
-                    "lexical": index_state(c, user, f, "lexical", token, ""),
-                    "semantic": index_state(c, user, f, "semantic", token, profile),
+                    "lexical": index_state(c, user, f, "lexical", token, "", rev),
+                    "semantic": index_state(c, user, f, "semantic", token, profile, rev),
                 }
             )
         return {
@@ -231,6 +288,7 @@ def status(oid: str, p: User):
             "name": col["name"],
             "rev": col["rev"],
             "scope": scope(c, user, col),
+            "project": col["project"],
             "local": policy_local(c, col),
             "items": items,
         }
@@ -281,13 +339,15 @@ def candidates(c, user, body, operation, spec, documents):
             for i, part in pairs:
                 out.append({"file": item, "part": part, "score": 0, "i": i})
         else:
-            pairs = ranked(index, body.query, include_all=bool(semantic or body.rerank))
-            for score, i in pairs:
+            pairs = ranked(index, body.query, include_all=bool(semantic or body.rerank), mode=body.match)
+            for position, (score, i) in enumerate(pairs):
                 out.append(
                     {
                         "file": item,
                         "part": parts[i],
                         "score": score,
+                        "lexical": score,
+                        "position": position,
                         "i": i,
                         "vector": vectors[i] if vectors else None,
                     }
@@ -300,7 +360,8 @@ def candidates(c, user, body, operation, spec, documents):
             413,
         )
     else:
-        out.sort(key=lambda i: -i["score"])
+        # On ties, interleave sources instead of exhausting the first long document.
+        out.sort(key=lambda i: (-i["score"], i["position"]))
     return out, indexes, count
 
 
@@ -331,16 +392,27 @@ def prepare(c, p, body, operation):
     estimated_bytes = 0
     limits = {}
     for kind, desc in targets.items():
+        uncertain = False
         if kind == "embedding":
             calls = (len(texts) + BATCH - 1) // BATCH
             length = sum(estimate(s) for s in texts)
             pieces = len(dynamic)
+            passages_sent = dynamic
         else:
             calls = int(bool(out))
             pieces = min(len(out), MAX_RERANK)
+            uncertain = bool(body.semantic and len(out) > MAX_RERANK)
+            passages_sent = out if uncertain else out[:MAX_RERANK]
             length = estimate(body.query) + sum(
                 sorted((estimate(content(r["part"])) for r in out), reverse=True)[:pieces]
             )
+        sources = {}
+        for selected in passages_sent:
+            doc = selected["file"]
+            detail = sources.setdefault(
+                (doc["id"], doc["rev"]), {"name": doc["name"], "rev": doc["rev"], "count": 0}
+            )
+            detail["count"] += 1
         price = desc["unitPrice"]
         cost = calls * price if price is not None else None
         if calls:
@@ -350,7 +422,17 @@ def prepare(c, p, body, operation):
             entry = limits.setdefault(co["id"], {"co": co, "cost": 0, "input": 0})
             entry["input"] += length
             entry["cost"] = None if entry["cost"] is None or cost is None else entry["cost"] + cost
-        planned.append({"kind": kind, **desc, "calls": calls, "pieces": pieces, "cost": cost})
+        planned.append(
+            {
+                "kind": kind,
+                **desc,
+                "calls": calls,
+                "pieces": pieces,
+                "cost": cost,
+                "selectionPending": uncertain,
+                "sources": list(sources.values()),
+            }
+        )
     for entry in limits.values():
         _, warnings_for = reserve(
             c, user, {"cost": entry["cost"], "input": entry["input"]}, conn=entry["co"]
@@ -359,15 +441,19 @@ def prepare(c, p, body, operation):
     combined = None if None in costs else sum(costs)
     if costs:
         reserve(c, user, {"cost": combined, "input": estimated_bytes})
-    files = [{k: v for k, v in item.items() if k != "fingerprint"} for item in spec["documents"]]
+    files = [
+        {k: v for k, v in item.items() if k not in ("fingerprint", "binding")} for item in spec["documents"]
+    ]
     description = {
         "operation": operation,
         "query": body.query,
+        "match": body.match,
         "files": files,
         "local": spec["local"],
         "targets": planned,
         "cost": combined,
         "sections": total,
+        "candidates": len(out) if not rebuilding else total,
         "warnings": warnings,
         "limited": bool(
             body.semantic and not rebuilding and sum(int(not r["vector"]) for r in out) > MAX_DYNAMIC
@@ -389,6 +475,8 @@ def prepare(c, p, body, operation):
 def preview(operation: Literal["query", "rebuild"], body: Lookup, p: User):
     with db() as c:
         prepared = prepare(c, p, body, operation)
+    with db() as c:
+        verify(c, p, body, prepared["spec"])
     return {**prepared["plan"], "approval": cipher().encrypt(prepared["signature"].encode()).decode()}
 
 
@@ -562,9 +650,75 @@ def combine(items, dynamic, vectors):
     for entry in items:
         score = 0.35 * entry["score"]
         if entry.get("vector"):
-            score += 0.65 * cosine(vectors[0], unpack_vector(entry["vector"]))
+            similarity = cosine(vectors[0], unpack_vector(entry["vector"]))
+            entry["similarity"] = similarity
+            score += 0.65 * max(0, similarity)
         entry["score"] = score
     items.sort(key=lambda i: -i["score"])
+
+
+def proof(spec, item):
+    """Short-lived capability to revalidate exactly the rendered hit, never an access grant."""
+    doc = item["file"]
+    return (
+        cipher()
+        .encrypt(
+            encode(
+                {
+                    "purpose": "knowledge-hit-v1",
+                    "session": spec["session"],
+                    "collection": spec["collection"],
+                    "chat": spec["chat"],
+                    "local": spec["local"],
+                    "project": spec["project"],
+                    "projectRevision": spec["projectRevision"],
+                    "file": {k: doc[k] for k in ("id", "rev", "current", "binding")},
+                    "anchor": item["part"].get("location") or item["part"]["anchor"],
+                }
+            ).encode()
+        )
+        .decode()
+    )
+
+
+class Reference(BaseModel, strict=True, extra="forbid"):
+    proof: str = Field(min_length=1, max_length=4096)
+
+
+@router.post("/knowledge/reference")
+def reference(body: Reference, p: User):
+    """A stale hit cannot reopen or attach a revoked source, even if the file itself still exists."""
+    try:
+        data = decode(cipher().decrypt(body.proof.encode(), ttl=900))
+    except (InvalidToken, ValueError, UnicodeError):
+        raise HTTPException(409, "Fundstelle abgelaufen · Suche erneut starten") from None
+    check(
+        isinstance(data, dict)
+        and data.get("purpose") == "knowledge-hit-v1"
+        and data.get("session") == p.session,
+        "Fundstelle nicht verfügbar",
+        404,
+    )
+    collection, revision = data["collection"] or (None, None)
+    lookup = Lookup(
+        collection=collection,
+        collectionRev=revision,
+        chat=data["chat"],
+        local=data["local"],
+        project=data["project"],
+        files=[data["file"]],
+    )
+    with db() as c:
+        user = current(c, p.session)
+        spec, _ = context(c, user, lookup)
+        check(spec["projectRevision"] == data["projectRevision"], "Projekt geändert · neu suchen", 409)
+        obj = spec["documents"][0]
+        require(c, user, obj["id"], "file", "view")
+        return {
+            **{k: obj[k] for k in ("id", "rev", "name", "project")},
+            "local": spec["local"],
+            "anchor": data["anchor"],
+        }
 
 
 @router.post("/knowledge/query")
@@ -594,9 +748,12 @@ async def knowledge(p: User, body: Lookup, req: Request):
         verify(c, p, body, spec)
     return [
         {
-            **{k: v for k, v in item["file"].items() if k != "fingerprint"},
+            **{k: v for k, v in item["file"].items() if k not in ("fingerprint", "binding")},
             **item["part"],
             "score": item["score"],
+            "lexical": item["lexical"],
+            "semantic": item.get("similarity"),
+            "proof": proof(spec, item),
             "ocr": bool(item["part"].get("ocr")),
             **({"rank": item["rank"]} if "rank" in item else {}),
         }

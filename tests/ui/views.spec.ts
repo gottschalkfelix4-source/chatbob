@@ -127,7 +127,14 @@ for (const width of [1440, 360]) {
           "Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen.",
         );
       await p.locator(".composer textarea").press("Enter");
-      await p.getByRole("button", { name: "Änderungen prüfen" }).waitFor();
+      await expect(p.locator(".docPane .diff:visible")).toHaveCount(4);
+      await p
+        .locator(".switch")
+        .getByRole("button", { name: "Chat", exact: true })
+        .click();
+      await expect(
+        p.getByRole("button", { name: "Änderungen prüfen" }),
+      ).toBeVisible();
       await shot(p, "conversation");
       await p.getByRole("button", { name: "Änderungen prüfen" }).click();
       await expect(p.locator(".diff")).toHaveCount(4);
@@ -156,6 +163,21 @@ test("accessibility and target widths", async ({ page: p }) => {
   await p.setViewportSize({ width: 1366, height: 768 });
   const violations: Record<string, unknown> = {};
   async function axe(label: string) {
+    // Measure the settled colours, not an arbitrary frame of the entry fade.
+    await p.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(requestAnimationFrame);
+      await Promise.allSettled(
+        document
+          .getAnimations()
+          .filter(
+            (a) =>
+              a.playState === "running" &&
+              Number.isFinite(a.effect?.getComputedTiming().endTime),
+          )
+          .map((a) => a.finished),
+      );
+    });
     const result = await new AxeBuilder({ page: p })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();
@@ -188,7 +210,9 @@ test("keyboard, dark and English", async ({ page: p }) => {
   await p.locator(".sidebar .profile").click();
   await p.getByRole("menuitem", { name: "Einstellungen" }).click();
   await p.getByLabel("Darstellung").selectOption("dark");
-  await p.getByLabel("Bedienoberfläche").selectOption("en");
+  await p
+    .getByRole("combobox", { name: /^Bedienoberfläche/ })
+    .selectOption("en");
   await p.locator("form .primary").click();
   await expect(p.locator("html")).toHaveAttribute("lang", "en");
   await p.getByRole("button", { name: "New chat", exact: true }).click();

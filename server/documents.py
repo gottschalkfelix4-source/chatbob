@@ -6,17 +6,18 @@ from decimal import Decimal
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import review
+from . import document_merge, review
 from .auth import User
 from .db import check, db, decode, digest, encode, ident, now
 from .document_ocr import apply_ocr, keep_native, pending, recognition, update_metadata
+from .document_sources import selected_text, selection_cells, text_operation
 from .fileguard import CONVERT, IMAGES, LIMIT, OFFICE, filename, inspect, picture
-from .formats import bridge, change, create, page_image, pdf_result, render, validate
-from .formula import addresses
+from .formats import bridge, change, create, page_image, pdf_result, render, render_inspected, validate
+from .pdf_extract import PdfSelection, revision, safe_extract
 from .policy import current, info, make, policy_local, require
 from .quotas import file_budget
 from .sheets import csv_book
@@ -41,7 +42,7 @@ def public_view(obj):
     return {k: v for k, v in obj.items() if k != "anchors"}
 
 
-def store(c, p, f, raw, parsed, note, base=None, origin=None):
+def store(c, p, f, raw, parsed, note, base=None, origin=None, *, values_only=False):
     if base is not None:
         check(f["rev"] == base, "Versionskonflikt · aktuellen Stand zuerst laden", 409)
     rev = base + 1 if base is not None else 1
@@ -71,10 +72,15 @@ def store(c, p, f, raw, parsed, note, base=None, origin=None):
     }
     if origin:
         meta["origin"] = origin
+    meta["mergeSince"] = f["meta"].get("mergeSince", base) if values_only and base else rev
+    if parsed["type"] == "sheet":
+        meta["sheetNames"] = [s["name"] for s in parsed["sheets"]]
+        meta["numbersSince"] = f["meta"].get("numbersSince", rev)
     if meta.get("origin") == "chat" and meta.get("ext") == "xlsx":
         from .chat_files import entry_table
 
         meta["entryTable"] = entry_table(parsed)
+        meta["tableProfile"] = 3
     if parsed["type"] == "pdf":
         meta["ocrPending"] = pending(parsed)
     changed = c.run(
@@ -126,16 +132,41 @@ def create_item(
         return out
 
 
+def upload_steps(p, name, raw, project, local, temporary, opts):
+    """Stream phase boundaries, never source text or an ID before an actual commit."""
+    try:
+        yield encode({"phase": "inspect"}) + "\n"
+        ext = filename(name)
+        warnings = inspect(raw, ext)
+        yield encode({"phase": "extract"}) + "\n"
+        parsed = render_inspected(raw, ext, opts, warnings)
+        yield encode({"phase": "save"}) + "\n"
+        result = create_item(p, name, raw, project, local, temporary, opts, parsed=parsed)
+    except HTTPException as error:
+        yield encode({"phase": "failed", "status": error.status_code, "detail": error.detail}) + "\n"
+    except Exception:  # noqa: BLE001 - never include private paths or parser input
+        yield (
+            encode({"phase": "failed", "status": 500, "detail": "Datei konnte nicht verarbeitet werden"})
+            + "\n"
+        )
+    else:
+        yield encode({"phase": "ready", "file": result}) + "\n"
+
+
 @router.post("/files")
 def upload(
     p: User,
     file: UploadFile,
+    request: Request,
     project: Annotated[str | None, Form()] = None,
     local: Annotated[bool, Form()] = False,
     temporary: Annotated[bool, Form()] = False,
     options: OPS = "{}",
 ):
     p.need("upload")
+    check(
+        request.headers.get("x-chatbob-owner", p.id) == p.id, "Konto gewechselt · Upload neu starten", 409
+    )
     check(file.filename, "Dateiname fehlt", 422)
     raw = file.file.read(LIMIT + 1)
     try:
@@ -148,6 +179,12 @@ def upload(
         "Importoptionen prüfen",
         422,
     )
+    if request.headers.get("accept") == "application/x-ndjson":
+        return StreamingResponse(
+            upload_steps(p, file.filename, raw, project, local, temporary, opts),
+            media_type="application/x-ndjson",
+            headers={"X-Accel-Buffering": "no", "Vary": "Accept"},
+        )
     return create_item(p, file.filename, raw, project, local, temporary, opts)
 
 
@@ -169,11 +206,26 @@ def generate(body: dict, p: User):
     )
 
 
+@router.post("/files/protected-preview")
+async def protected_preview(request: Request, p: User):
+    from .pdf_short import short_preview
+
+    return await short_preview(request, p)
+
+
 @router.get("/files/{oid}/versions")
 def history(oid: str, p: User):
     with db() as c:
+        p = current(c, p.session)
         obj = require(c, p, oid)
         check(obj["kind"] in ("file", "project", "assistant", "collection", "template"))
+        if obj["kind"] == "collection":
+            p.need("knowledge")
+            return c.all(
+                """SELECT v.rev,v.created,v.note,a.name AS author
+                FROM versions v JOIN accounts a ON a.id=v.author WHERE v.object=? ORDER BY v.rev DESC""",
+                oid,
+            )
         if obj["kind"] in ("assistant", "template"):
             p.need("chat")
             check(obj["owner"] == p.id, "Versionen sind privat", 404)
@@ -210,6 +262,16 @@ def restore(oid: str, body: dict, p: User):
         from .workspace import version_item
 
         old = decode(row["data"])
+        if obj["kind"] == "project":
+            from .project_knowledge import check_controls
+
+            check_controls(c, p, obj, old["meta"])
+        if obj["kind"] == "collection":
+            from .knowledge_index import update_collection
+            from .project_knowledge import check_collection
+
+            update_collection(c, p, obj, old["meta"], restore=True)
+            check_collection(c, p, obj["project"], old["meta"])
         if obj["kind"] in ("assistant", "template"):
             from .assistants import prepare
 
@@ -228,6 +290,22 @@ def restore(oid: str, body: dict, p: User):
         return updated
 
 
+@router.get("/files/{oid}/access")
+def view_access(oid: str, rev: int, actor: str, p: User):
+    """Revalidate an already rendered tab without reading or parsing its file again."""
+    check(0 < rev < 2**53, "Versionsnummer prüfen", 422)
+    with db() as c:
+        user = current(c, p.session)
+        check(actor == user.id, "Kontowechsel · Datei erneut öffnen", 409)
+        obj = require(c, user, oid, "file")
+        check(
+            c.one("SELECT 1 FROM versions WHERE object=? AND rev=?", oid, rev),
+            "Dateiversion nicht verfügbar",
+            404,
+        )
+        return info(c, user, obj)
+
+
 @router.get("/files/{oid}/view")
 def get_view(oid: str, p: User, rev: int | None = None):
     with db() as c:
@@ -236,8 +314,9 @@ def get_view(oid: str, p: User, rev: int | None = None):
     if parsed["type"] in ("pdf", "image"):
         apply_ocr(parsed, decode(row["anchors"]))
     with db() as c:
-        f = require(c, current(c, p.session), oid, "file")
-        return {"file": info(c, p, f), "rev": row["rev"], "view": public_view(parsed)}
+        user = current(c, p.session)
+        f = require(c, user, oid, "file")
+        return {"file": info(c, user, f), "rev": row["rev"], "view": public_view(parsed), "actor": user.id}
 
 
 def response(data, name, inline=False):
@@ -257,9 +336,17 @@ def download(oid: str, p: User, rev: int | None = None, format: str = "original"
     p.need("export")
     with db() as c:
         f, row = read(c, p, oid, rev, "download")
+        pdf_text = format == "txt" and f["meta"]["ext"] == "pdf"
+        if pdf_text:
+            require(c, p, oid, "file", "use")
     data = row["data"]
     ext = f["meta"]["ext"]
     name = f["name"]
+    check(
+        ext not in CONVERT or format == "original",
+        "Altformat zuerst ausdrücklich als Kopie importieren",
+        422,
+    )
     if format == "pdf":
         if ext in OFFICE:
             inspect(data, ext)
@@ -291,7 +378,52 @@ def download(oid: str, p: User, rev: int | None = None, format: str = "original"
         user = current(c, p.session)
         user.need("export")
         require(c, user, oid, "file", "download")
+        if pdf_text:
+            require(c, user, oid, "file", "use")
     return response(data, name)
+
+
+@router.post("/files/{oid}/pdf/extract")
+def pdf_extract(oid: str, body: PdfSelection, p: User):
+    def source(c):
+        user = current(c, p.session)
+        user.need("export")
+        f, row = read(c, user, oid, body.rev, "download")
+        check(f["meta"]["ext"] == "pdf", "PDF-Datei wählen", 422)
+        if body.mode != "pages":
+            require(c, user, oid, "file", "use")
+        return row
+
+    with db() as c:
+        row = source(c)
+    result = safe_extract(row, body)
+    with db() as c:
+        check(revision(source(c)) == revision(row), "Datei oder OCR geändert · neu prüfen", 409)
+    if body.format == "preview":
+        return result
+    title = {"pages": "Seitenauswahl", "text": "Textauszug", "tables": "Tabellenauszug"}[body.mode]
+    return response(result, f"{title}-v{body.rev}.{body.format}")
+
+
+@router.post("/files/{oid}/pdf/page")
+def pdf_draft_page(oid: str, body: dict, p: User):
+    page = body.get("page")
+    check(
+        set(body) == {"page", "base", "changes"} and type(page) is int and 1 <= page <= 400,
+        "Seite und Version prüfen",
+        422,
+    )
+    with db() as c:
+        obj = require(c, p, oid, "file", "edit")
+        check(obj["meta"]["ext"] == "pdf", "PDF-Datei wählen", 422)
+    raw, _, _ = prepare(p, oid, body["base"], body["changes"])
+    result = page_image(raw, page)
+    with db() as c:
+        user = current(c, p.session)
+        user.need("office")
+        obj = require(c, user, oid, "file", "edit")
+        check(obj["rev"] == body["base"], "Datei geändert · Entwurf erneut prüfen", 409)
+    return response(result, "view.png", True)
 
 
 @router.get("/files/{oid}/preview")
@@ -345,19 +477,78 @@ def sheet_thumbnail(data):
 
 
 @router.post("/files/{oid}/convert")
-def conversion(oid: str, p: User):
-    p.need("office")
+def conversion(oid: str, p: User, body: dict | None = None):
+    """Make an explicitly requested standalone copy without weakening the source scope."""
+    from .fileguard import media_type
+
+    def source(c):
+        user = current(c, p.session)
+        for right in ("office", "upload", "export"):
+            user.need(right)
+        original, row = read(c, user, oid, action="use")
+        require(c, user, oid, "file", "download")
+        require(c, user, oid, "file", "view")
+        if original["project"]:
+            require(c, user, original["project"], "project", "edit")
+        # Older callers may only import their own private, never-replaced v1.
+        if body is None:
+            check(
+                original["owner"] == user.id and original["rev"] == 1 and not original["project"],
+                "Dateiversion und Zielbereich bestätigen",
+                428,
+            )
+        else:
+            check(
+                set(body) == {"rev", "project"} and type(body["rev"]) is int,
+                "Version und Zielbereich prüfen",
+                422,
+            )
+            check(
+                original["rev"] == body["rev"] and original["project"] == body["project"],
+                "Quelle geändert · Version und Zielbereich erneut prüfen",
+                409,
+            )
+        return user, original, row, policy_local(c, original)
+
     with db() as c:
-        f, row = read(c, p, oid, action="use")
-        local = policy_local(c, f)
+        _, f, row, local = source(c)
     ext = f["meta"]["ext"]
     check(ext in CONVERT, "Kein Konvertierungsformat", 422)
     inspect(row["data"], ext)
     raw = bridge(row["data"], ext)
-    name = f["name"].rsplit(".", 1)[0] + "." + CONVERT[ext]
-    with db() as c:
-        require(c, current(c, p.session), oid, "file", "use")
-    return create_item(p, name, raw, f["project"], local, bool(f["expires"]), origin="conversion")
+    target_ext = CONVERT[ext]
+    parsed = render(raw, target_ext)
+    name = f["name"].rsplit(".", 1)[0][:200] + "." + target_ext
+    with db(True) as c:
+        user, original, fresh, current_local = source(c)
+        check(
+            original["updated"] == f["updated"]
+            and revision(row) == revision(fresh)
+            and original["expires"] == f["expires"]
+            and local == current_local,
+            "Quelle geändert · Import erneut prüfen",
+            409,
+        )
+        target = make(
+            c,
+            user,
+            "file",
+            name,
+            {
+                "ext": target_ext,
+                "options": {},
+                "mime": media_type(raw, target_ext),
+                "conversion": {"from": ext, "rev": f["rev"]},
+            },
+            f["project"],
+            local,
+            bool(f["expires"]),
+        )
+        if f["expires"]:
+            c.run("UPDATE resources SET expires=? WHERE id=?", f["expires"], target["id"])
+        return store(
+            c, user, target, raw, parsed, f"Import aus {ext.upper()} · v{f['rev']}", origin="conversion"
+        )
 
 
 @router.post("/files/{oid}/ocr")
@@ -384,10 +575,14 @@ def ocr(oid: str, body: dict, p: User):
         return {**existing, "page": page, "rev": row["rev"], "cached": True}
     remaining = f["meta"].get("ocrPending")
     if ext == "pdf":
-        if remaining is None:  # Versions saved before page-level status was introduced.
+        if remaining is None or page not in remaining:  # Re-evaluate old or incomplete scan detection.
             remaining = pending(apply_ocr(view(row["data"], f), entries))
         check(page in remaining, "Keine offene Scanseite · Seite prüfen", 422)
-    data = page_image(row["data"], page, 2) if ext == "pdf" else picture(row["data"], ext, thumb=2400)
+    data = (
+        page_image(row["data"], page, 2, annotations=False)
+        if ext == "pdf"
+        else picture(row["data"], ext, thumb=2400)
+    )
     text = recognition(bridge(data, "png"))
     with db(True) as c:
         user = current(c, p.session)
@@ -406,7 +601,8 @@ def ocr(oid: str, body: dict, p: User):
         if ext == "pdf":
             anchors.sort(key=lambda a: int(a["anchor"].removeprefix("PDF")))
         check(sum(len(a["text"]) for a in anchors) <= 6_000_000, "Zu viel Text im Dokument", 413)
-        todo = [n for n in obj["meta"].get("ocrPending", remaining or []) if n != page]
+        completed = {a["anchor"] for a in anchors if a.get("ocr")}
+        todo = [n for n in remaining or [] if f"PDF{n}" not in completed]
         meta = update_metadata(obj["meta"], anchors, todo)
         c.run("UPDATE versions SET anchors=? WHERE object=? AND rev=?", encode(anchors), oid, obj["rev"])
         c.run("UPDATE resources SET meta=?,updated=? WHERE id=?", encode(meta), now(), oid)
@@ -425,7 +621,18 @@ def diff(original, after, ops):
         prev = {s["name"]: s for s in original["sheets"]}
         for sheet in after["sheets"]:
             old = prev.get(sheet["name"], {}).get("cells", {})
-            for k, cell in sheet["cells"].items():
+            titles = {
+                ch["anchor"]: ch["title"]
+                for ch in prev.get(sheet["name"], {}).get("charts", [])
+                if ch.get("anchor")
+            }
+            for key, title in {
+                ch["anchor"]: ch["title"] for ch in sheet.get("charts", []) if ch.get("anchor")
+            }.items():
+                if key in titles and titles[key] != title:
+                    output.append({"target": key, "before": titles[key], "value": title, "direct": True})
+            for k in dict.fromkeys((*sheet["cells"], *old)):
+                cell = sheet["cells"].get(k, {})
                 before = old.get(k, {})
                 if cell != before:
                     target = sheet["name"] + "!" + k
@@ -433,16 +640,37 @@ def diff(original, after, ops):
                         {
                             "target": target,
                             "before": before.get("raw"),
-                            "value": cell["raw"],
+                            "value": cell.get("raw"),
                             "old": before.get("value"),
-                            "new": cell["value"],
-                            "direct": cell["type"] != "f" or target in direct,
+                            "new": cell.get("value"),
+                            "direct": cell.get("type") != "f" or target in direct,
                         }
                     )
+            previous = prev.get(sheet["name"], {})
+            if previous.get("charts") and previous.get("filter") != sheet.get("filter"):
+                old_charts = {c.get("anchor"): c for c in previous["charts"]}
+                for chart in sheet.get("charts", ()):
+                    earlier = old_charts.get(chart.get("anchor"))
+                    if earlier and earlier["range"] != chart["range"]:
+                        output.append(
+                            {
+                                "target": chart["anchor"],
+                                "before": earlier["range"],
+                                "value": chart["range"],
+                                "direct": False,
+                            }
+                        )
     else:
         before = {r["anchor"]: r.get("raw", r["text"]) for r in original["anchors"]}
+        parents = {
+            a["anchor"].rsplit(".", 1)[0]
+            for a in after["anchors"]
+            if a.get("tableCell") or a.get("chartPoint")
+        }
         for a in after["anchors"]:
             k = a["anchor"]
+            if k in parents:
+                continue
             value = a.get("raw", a["text"])
             if before.get(k) != value:
                 output.append({"target": k, "before": before.get(k), "value": value, "direct": True})
@@ -464,7 +692,9 @@ def equal(v, expected):
     return v == expected
 
 
-def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, column=None):
+def prepare(
+    p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, column=None, *, normalized=None
+):
     p.need("office")
     check(type(base) is int and 0 < base < 2**53, "Versionsnummer prüfen", 422)
     check(
@@ -482,6 +712,8 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, co
         opts = f["meta"].get("options", {})
     original = view(row["data"], f)
     check(not original["readonly"], "Geschützte Leseansicht")
+    if ai and (segment := selected_text(anchor, original["type"], original["anchors"])):
+        anchor, ops = text_operation(anchor, segment, ops)
     starts = {a["anchor"]: a.get("raw", a["text"]) for a in original["anchors"]}
     table = None
     if f["meta"].get("origin") == "chat" and f["meta"]["ext"] == "xlsx":
@@ -559,8 +791,12 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, co
                 if num in occupied and num and table["header"] < num < table["start"]:
                     starts[target] = None
     choices = {anchor}
-    if anchor and original["type"] == "sheet":
-        choices = {s + "!" + a for s, a in addresses(anchor, original["sheets"][0]["name"])}
+    charts = {a["anchor"] for a in original["anchors"] if a.get("chart")}
+    if anchor and original["type"] == "sheet" and anchor not in charts:
+        choices = set(selection_cells(anchor, {s["name"] for s in original["sheets"]}, edit=True))
+        if ai:
+            for target in choices:
+                starts.setdefault(target, None)
     seen = set()
     validated = []
     for op in ops:
@@ -570,6 +806,7 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, co
             check(
                 set(op) == {"target", "before", "value"}
                 and target in starts
+                and (target not in charts or target == anchor)
                 and (not anchor or target in choices)
                 and target not in seen
                 and isinstance(op["value"], (str, int, float)),
@@ -633,6 +870,8 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, co
     except Exception:  # noqa: BLE001 - contain third-party parser errors without exposing user data
         raise HTTPException(422, "Änderung konnte nicht sicher angewendet werden") from None
     check(changes or original != result, "Keine inhaltliche Änderung erkannt", 422)
+    if normalized is not None:
+        normalized.extend(ops)
     return raw, result, changes
 
 
@@ -648,6 +887,17 @@ def preview_changes(oid: str, body: dict, p: User):
     with db() as c:
         require(c, current(c, p.session), oid, "file", "edit")
     return result_view(raw, result, changes, body["base"])
+
+
+@router.post("/files/{oid}/merge")
+def merge(oid: str, body: dict, p: User):
+    with db() as c:
+        user = current(c, p.session)
+        user.need("office")
+        base = body.get("base")
+        check(type(base) is int, "Basisversion angeben", 422)
+        f, row = read(c, user, oid, base, "edit")
+        return document_merge.comparison(c, user, f, row, body)
 
 
 @router.post("/files/{oid}/commit")
@@ -745,6 +995,7 @@ def commit(oid: str, body: dict, p: User):
             note,
             None if copying else base,
             origin="copy" if copying else None,
+            values_only=document_merge.values_only(ops),
         )
         if (
             same_draft
@@ -778,6 +1029,7 @@ async def ai_draft(p, ref, text, guard, fill=None):
             ops = decoded["changes"]
     except (ValueError, TypeError):
         raise HTTPException(422, "Modell lieferte keinen gültigen Änderungsvorschlag") from None
+    accepted = []
     await run_in_threadpool(
         prepare,
         p,
@@ -788,6 +1040,7 @@ async def ai_draft(p, ref, text, guard, fill=None):
         True,
         fill=fill,
         column=ref.get("addColumn"),
+        normalized=accepted,
     )
     guard()
     with db(True) as c:
@@ -800,7 +1053,7 @@ async def ai_draft(p, ref, text, guard, fill=None):
             f["id"],
             p.id,
             f["rev"],
-            encode(ops),
+            encode(accepted),
             now(),
         )
         return key

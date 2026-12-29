@@ -3,15 +3,23 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import VersionCompare, { compareViews, loadComparison } from "./VersionCompare";
 
-const api = vi.hoisted(() => ({ call: vi.fn(), english: false }));
+const api = vi.hoisted(() => ({
+  call: vi.fn(),
+  english: false,
+  region: "de-DE",
+}));
 vi.mock("./api", () => ({
   call: api.call,
+  get region() {
+    return api.region;
+  },
   date: () => "Datum",
   t: (de: string, en: string) => (api.english ? en : de),
 }));
 beforeEach(() => {
   api.call.mockReset();
   api.english = false;
+  api.region = "de-DE";
 });
 
 const row = (value: number) => ({
@@ -71,6 +79,21 @@ it("distinguishes manual edits from dependent results and retains formulas acros
     after: "=B3*C3\n660",
   });
   expect(result.changes[3].after).toContain("3.360");
+});
+
+it("formats displayed changes with the profile region while keeping formulas intact", () => {
+  const compare = () =>
+    compareViews(
+      book({ A1: formula("=1", 1) }),
+      book({ A1: formula("=1250.5", 1250.5) }),
+    ).changes[0].after;
+  api.english = true;
+  expect(compare()).toBe("=1250.5\n1.250,5");
+  api.region = "de-CH";
+  expect(compare()).toMatch(/^=1250\.5\n1['’]250\.5$/);
+  api.english = false;
+  api.region = "en-GB";
+  expect(compare()).toBe("=1250.5\n1,250.5");
 });
 
 it("distinguishes formula replacement with identical output, stale results and unknown values", () => {

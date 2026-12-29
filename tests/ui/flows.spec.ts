@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { login, shot } from "./support";
+import { addChatFiles, attachedInChat } from "../chatAttachment";
 import path from "node:path";
 
 const compose = (p: Page) =>
@@ -102,10 +103,8 @@ test("T09 context rejection retains composer and file after reload", async ({
   page: p,
 }) => {
   await login(p, "Lena");
-  await p
-    .locator("input[type=file][multiple]")
-    .setInputFiles(path.resolve("tests/fixtures/Bericht.docx"));
-  await expect(p.locator(".docHead")).toContainText("Bericht.docx");
+  await addChatFiles(p, path.resolve("tests/fixtures/Bericht.docx"));
+  await attachedInChat(p, "Bericht.docx");
   const text = "Preis ".repeat(1850);
   const saved = p.waitForResponse(
     (r) =>
@@ -120,7 +119,7 @@ test("T09 context rejection retains composer and file after reload", async ({
   await saved;
   await p.reload();
   await expect(compose(p)).toHaveValue(text);
-  await expect(p.locator(".filetag")).toContainText("Bericht.docx");
+  await attachedInChat(p, "Bericht.docx");
   await compose(p).fill("");
   await p.getByRole("button", { name: "Entfernen Bericht.docx" }).click();
 });

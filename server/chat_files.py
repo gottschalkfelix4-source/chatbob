@@ -204,12 +204,16 @@ def entry_table(parsed):
         return None
     sheet, *extra = parsed["sheets"]
     for other in extra:
-        # The generator can append notes and search results after the data sheet.
-        system = {"Notizen": ["Abschnitt", "Inhalt"], "Quellen": ["Nr.", "Quelle", "Adresse"]}.get(
-            other["name"]
-        )
+        # A plain "Label: value" in the answer is emitted as Kennzahlen by
+        # office_generation. Only exact, known companion sheets are eligible.
+        system = {
+            "Notizen": ["Abschnitt", "Inhalt"],
+            "Kennzahlen": ["Merkmal", "Wert"],
+            "Quellen": ["Nr.", "Quelle", "Adresse"],
+        }.get(other["name"])
         if (
             not system
+            or other.get("cols") != len(system)
             or [
                 other["cells"].get(get_column_letter(j) + "1", {}).get("raw")
                 for j in range(1, len(system) + 1)
@@ -236,9 +240,11 @@ def entry_table(parsed):
             if y > bottom or (y >= header and x > width):
                 return None
             last = max(last, y)
-    # Never close holes in existing records or write under a chart.
+    # Keep any intentional holes. Only move a chart if it covers this entire
+    # table and the drawing starts below it. Rechecked on the actual workbook.
     spare = max(0, 80000 - sum(len(s["cells"]) for s in parsed["sheets"]))
-    end = min(50000, last + 250 // width, bottom + (0 if sheet.get("charts") else spare // width))
+    growth = sheet.get("growthLimit", 0 if sheet.get("charts") else 50000)
+    end = min(50000, last + 250 // width, max(bottom, min(growth, bottom + spare // width)))
     return {"sheet": sheet["name"], "header": header, "start": last + 1, "end": end, "columns": width}
 
 
@@ -258,9 +264,9 @@ def current_table(c, f):
     meta = f["meta"]
     if meta.get("origin") != "chat" or meta.get("ext") != "xlsx":
         return None
-    if "entryTable" in meta or c is None:
+    if ("entryTable" in meta and meta.get("tableProfile") == 3) or c is None:
         return meta.get("entryTable")
-    # Older files do not yet have a stored table description.
+    # Older files may have cached an ambiguous area for a generated summary.
     from .documents import view
 
     row = c.one("SELECT data FROM versions WHERE object=? AND rev=?", f["id"], f["rev"])
@@ -287,6 +293,18 @@ def new_column(table, text):
         return None
     check(table["columns"] < 64, "Maximal 64 Spalten pro Tabelle", 422)
     return f"{table['sheet']}!{get_column_letter(table['columns'] + 1)}"
+
+
+_ROW_NUMBERS = {
+    word: n
+    for words in (
+        "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn zwanzig",
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty",
+    )
+    for n, word in enumerate(words.split(), 1)
+}
+_ROW_NUMBERS.update(dict.fromkeys(("eine", "einen", "ein", "einem"), 1))
+_COUNT_WORD = re.compile(r"\b(?:" + "|".join(_ROW_NUMBERS) + r")\b")
 
 
 def fill_plan(f, body, c=None):
@@ -317,14 +335,15 @@ def fill_plan(f, body, c=None):
         r"\b(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|rows?|records?|customers?|samples?|examples?|contacts?)\b",
         q,
     )
+    spoken = _COUNT_WORD.sub(lambda m: str(_ROW_NUMBERS[m[0]]), q)
     count = re.search(
         r"\b(\d{1,6})\s+(?:(?:weitere|neue|zusätzliche|fiktive|mehr|more|new|sample|example)\s+){0,3}(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|rows?|records?|customers?|samples?|examples?|contacts?)\b",
-        q,
+        spoken,
     )
     # "Noch 3 mehr" continues an existing table, but "bei Papier 3 mehr"
     # refers to a value in a row. Do not mix the two operations.
     shorthand = re.fullmatch(
-        r"(?:(?:und|bitte|noch|jetzt|please)\s+)*(\d{1,6})\s+(?:mehr|weitere|more)(?: bitte)?[.!?]*", q
+        r"(?:(?:und|bitte|noch|jetzt|please)\s+)*(\d{1,6})\s+(?:mehr|weitere|more)(?: bitte)?[.!?]*", spoken
     )
     if shorthand:
         count = records = shorthand

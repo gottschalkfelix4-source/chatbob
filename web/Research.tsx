@@ -8,57 +8,84 @@ import {
   ExternalLink,
   Search,
   CheckCheck,
+  ListRestart,
 } from "lucide-react";
-import {
-  t,
-  lang,
-  post,
-  save,
-  date,
-  good,
-  useData,
-  type Obj,
-  type Msg,
-} from "./api";
+import { t, lang, post, save, date, good, type Obj, type Msg } from "./api";
 import { useHub } from "./state";
 import { Action, CheckBox, Field, Icon, Issue, Modal } from "./ui";
+import { ResearchProgress, EvidenceStats } from "./researchControls";
 import "./research.css";
+import ToolsSources from "./ToolsSources";
 
 function domainList(v: string) {
   return v.split(/[,\s]+/).filter(Boolean);
 }
 function initialPlan(text: string) {
-  const term = text
-    .replace(
-      /https?:\/\/\S+|\S+@\S+|(?:[A-Za-z]:[\\/]|\/|\\\\)\S+|(?:sk-|bearer\s+)\S+/gi,
-      " ",
-    )
-    .replace(/[^\p{N}\p{L}\s-]/gu, " ")
-    .split(/\s+/)
-    .filter(
-      (w) =>
-        w.length >= 3 &&
-        !/^(wie|bitte|welche|what|the|eine|und|oder|ist|über|gibt|was|aus|für|please|are|wer|hat|dem|der|das|die|and|mit|zum|von|show|find|recherchiere)$/i.test(
-          w,
-        ),
-    )
-    .slice(0, 12)
-    .join(" ")
-    .slice(0, 180);
+  const term = text.slice(0, 180);
   return term
     ? [
         term,
-        term + t(" Primärquelle Daten", " primary source data"),
-        term + t(" Kritik Gegenbelege", " criticism counterevidence"),
+        term +
+          (/\b(preis\w*|kosten\w*|kauf\w*|prices?|costs?)\b/i.test(term)
+            ? t(" Hersteller Preislisten", " manufacturer price lists")
+            : t(" Primärquelle Daten", " primary source data")),
+        term +
+          (/\b(preis\w*|kosten\w*|kauf\w*|prices?|costs?)\b/i.test(term)
+            ? t(
+                " unabhängiger Vergleich Nebenkosten",
+                " independent comparison additional costs",
+              )
+            : t(" Kritik Gegenbelege", " criticism counterevidence")),
       ]
     : [""];
 }
 export function ResearchDialog({ d }: { d: Obj }) {
   const h = useHub(),
     services = h.catalog.services;
-  const [questions, setQuestions] = useState<string[]>(() =>
-    initialPlan(d.text || ""),
+  const previous = d.previous as Msg | undefined;
+  const prior: Obj[] = previous ? currentEvidence(previous).sources || [] : [];
+  const [keep, select] = useState<number[]>(() =>
+    prior.flatMap((s, i) =>
+      ["snippet", "fulltext"].includes(s.kind) ? [i + 1] : [],
+    ),
   );
+  const [request, changeRequest] = useState<string>(d.text || "");
+  const [questions, setQuestions] = useState<string[]>(previous ? [""] : []);
+  const [removed, markRemoved] = useState(false);
+  const [prepareError, setPrepareError] = useState("");
+  const startText = String(d.text || "");
+  const live = useRef(false);
+  useEffect(() => {
+    let active = true;
+    live.current = true;
+    if (!previous) {
+      // Only our local parser sees the unmodified text. Never split it into
+      // words here, which would disguise paths and encoded contact details.
+      void post("research/terms", {
+        text: Array.from(startText).slice(0, 4096).join(""),
+        auto: true,
+      })
+        .then((preview) => {
+          if (!active) return;
+          markRemoved(preview.redacted);
+          setQuestions(initialPlan(preview.query));
+        })
+        .catch(() => {
+          if (!active) return;
+          setQuestions([""]);
+          setPrepareError(
+            t(
+              "Bitte öffentliche Suchbegriffe selbst eingeben.",
+              "Please type public search terms.",
+            ),
+          );
+        });
+    }
+    return () => {
+      active = false;
+      live.current = false;
+    };
+  }, [startText, previous?.id]);
   const [addresses, setAddresses] = useState(() =>
     ((d.text as string).match(/https:\/\/[^\s<>]+/g) || [])
       .slice(0, 6)
@@ -67,27 +94,21 @@ export function ResearchDialog({ d }: { d: Obj }) {
   const [allow, include] = useState(""),
     [deny, exclude] = useState("");
   const [prefs, setPrefs] = useState<Obj>({
-    web: !!services.search && !addresses,
+    web: !previous && !!services.search && !addresses,
     social: false,
     fulltext: true,
     language: lang,
     region: lang === "de" ? "DE" : "US",
     period: "",
-    limit: 6,
+    limit: Math.min(12, Math.max(6, keep.length + 2)),
     timeout: 40,
     connector: "",
+    datedOnly: false,
+    checkpoints: false,
+    pages: null,
   });
   const [test, report] = useState<Obj>();
-  const resultList = useData<Obj[]>(
-    h.can("tools") && !h.temp ? "tool-actions" : "",
-  );
-  const results =
-    resultList.data?.filter(
-      (x) =>
-        x.source &&
-        x.project === (h.project?.id || null) &&
-        (!x.chat || x.chat === h.cid),
-    ) || [];
+  const [waitingForSource, waiting] = useState(false);
   function update(key: string, value: unknown) {
     setPrefs((p) => ({ ...p, [key]: value }));
     report(undefined);
@@ -101,13 +122,34 @@ export function ResearchDialog({ d }: { d: Obj }) {
     allow: domainList(allow),
     deny: domainList(deny),
     urls,
+    ...(previous && keep.length ? { previous: previous.id, keep } : {}),
   };
-  const plan = questions.map((x) => x.trim()).filter(Boolean);
+  const plan = [...new Set(questions.map((x) => x.trim()).filter(Boolean))];
+  const minimum = urls.length + Number(!!prefs.connector) + keep.length;
+  const tooMany =
+    minimum > prefs.limit ||
+    ((prefs.web || prefs.social) &&
+      keep.length + Number(!!prefs.connector) >= prefs.limit);
+  const pageLimit = prefs.pages ?? prefs.limit;
+  const rounds = plan.length * (Number(prefs.web) + Number(prefs.social));
+  const visits =
+    prefs.fulltext && prefs.web
+      ? Math.max(
+          0,
+          Math.min(
+            prefs.limit - keep.length - Number(!!prefs.connector),
+            pageLimit,
+          ),
+        )
+      : urls.length;
   const invalid =
+    waitingForSource ||
     h.local ||
-    (!prefs.web && !prefs.social && !urls.length) ||
+    !request.trim() ||
+    (!prefs.web && !prefs.social && !urls.length && !keep.length) ||
     ((prefs.web || prefs.social) && !plan.length) ||
-    urls.length + Number(!!prefs.connector) > prefs.limit;
+    tooMany ||
+    urls.length > pageLimit;
   return (
     <Modal
       title={t("Rechercheplan", "Research plan")}
@@ -120,11 +162,58 @@ export function ResearchDialog({ d }: { d: Obj }) {
           e.preventDefault();
           if (!invalid) {
             h.close();
-            void d.run(plan, body);
+            void d.run(plan, body, request.trim());
           }
         }}
       >
-        <strong className="researchHeading">{d.text}</strong>
+        {previous ? (
+          <>
+            <Field label={t("Weiterführende Frage", "Follow-up question")}>
+              <textarea
+                rows={2}
+                className="searchText"
+                maxLength={4000}
+                value={request}
+                onChange={(e) => changeRequest(e.target.value)}
+              />
+            </Field>
+            <fieldset className="researchSelection">
+              <legend>{t("Gespeicherte Belege", "Saved sources")}</legend>
+              <small>
+                {t(
+                  "Diese Auszüge werden mit ihrem bisherigen Abrufdatum übernommen. Neue Suchläufe sind optional. Der bisherige Chat bleibt im Verlauf.",
+                  "Reuse these excerpts with their original retrieval dates. New searches are optional. Chat history is retained.",
+                )}
+              </small>
+              {prior.map(
+                (s, i) =>
+                  ["snippet", "fulltext"].includes(s.kind) && (
+                    <CheckBox
+                      key={i}
+                      label={
+                        <>
+                          <b>
+                            [{i + 1}] {s.title}
+                          </b>
+                          <small>
+                            {s.origin} · {date(s.fetched)}
+                          </small>
+                        </>
+                      }
+                      value={keep.includes(i + 1)}
+                      onChange={(v) =>
+                        select((old) =>
+                          v ? [...old, i + 1] : old.filter((n) => n !== i + 1),
+                        )
+                      }
+                    />
+                  ),
+              )}
+            </fieldset>
+          </>
+        ) : (
+          <strong className="researchHeading">{d.text}</strong>
+        )}
         {h.local && (
           <Issue
             error={t(
@@ -148,10 +237,29 @@ export function ResearchDialog({ d }: { d: Obj }) {
           />
           <CheckBox
             label={t("Originalseiten aufrufen", "Open original sources")}
-            value={prefs.fulltext}
+            disabled={!prefs.web}
+            value={prefs.web && prefs.fulltext}
             onChange={(v) => update("fulltext", v)}
           />
+          {(prefs.web || prefs.social) && (
+            <CheckBox
+              label={t(
+                "Zwischen Suchläufen pausieren",
+                "Pause between searches",
+              )}
+              value={prefs.checkpoints}
+              onChange={(v) => update("checkpoints", v)}
+            />
+          )}
         </div>
+        {prefs.checkpoints && (prefs.web || prefs.social) && (
+          <small>
+            {t(
+              "Das Zeitlimit läuft während der Pause weiter. Du kannst offene Suchläufe abwählen oder bisherige Belege auswerten.",
+              "The timer continues while paused. You can deselect pending searches or summarize the evidence so far.",
+            )}
+          </small>
+        )}
         {!services.search && (
           <p className="caption">
             {t(
@@ -177,6 +285,23 @@ export function ResearchDialog({ d }: { d: Obj }) {
                   "Only the terms below are sent to the selected search services. Remove personal data.",
                 )}
               </small>
+              {!questions.length && (
+                <small role="status">
+                  {t(
+                    "Suchbegriffe werden vorbereitet …",
+                    "Preparing search terms…",
+                  )}
+                </small>
+              )}
+              {removed && (
+                <small role="status">
+                  {t(
+                    "Mögliche private Angaben oder Links wurden aus den Suchbegriffen entfernt. Bitte prüfe die Auswahl.",
+                    "Potentially private details or links were removed from the search terms. Please review them.",
+                  )}
+                </small>
+              )}
+              {prepareError && <small role="status">{prepareError}</small>}
               {questions.map((v, i) => (
                 <div className="row" key={i}>
                   <span>{i + 1}.</span>
@@ -206,7 +331,7 @@ export function ResearchDialog({ d }: { d: Obj }) {
                 <button
                   type="button"
                   className="quiet"
-                  disabled={questions.length >= 6}
+                  disabled={!questions.length || questions.length >= 6}
                   onClick={() => setQuestions([...questions, ""])}
                 >
                   <Plus />
@@ -216,31 +341,51 @@ export function ResearchDialog({ d }: { d: Obj }) {
                   <Action
                     disabled={invalid}
                     onRun={async () => {
+                      const settings = {
+                        ...body,
+                        previous: "",
+                        keep: [],
+                        urls: [],
+                        social: false,
+                        connector: "",
+                        fulltext: false,
+                      };
+                      const source = services.search;
+                      const preview = await post("research/terms", {
+                        text: plan[0],
+                        builtin: source.builtin ? settings : undefined,
+                      });
+                      if (!live.current) return;
+                      if (!preview.query)
+                        throw new Error(
+                          t(
+                            "Bitte öffentliche Suchbegriffe eingeben.",
+                            "Please type public search terms.",
+                          ),
+                        );
                       if (
                         !confirm(
                           t(
                             "Erste Suchfrage senden an ",
                             "Send first query to ",
                           ) +
-                            services.search.target +
+                            source.target +
                             " · " +
-                            services.search.model +
-                            "?",
+                            source.model +
+                            "?\n\n" +
+                            preview.query +
+                            (preview.targets
+                              ? "\n\n" + preview.targets.join("\n")
+                              : ""),
                         )
                       )
                         return;
                       report(
                         await post("research/test", {
-                          query: plan[0],
+                          query: preview.query,
                           chat: h.cid,
                           project: h.project?.id,
-                          search: {
-                            ...body,
-                            urls: [],
-                            social: false,
-                            connector: "",
-                            fulltext: false,
-                          },
+                          search: settings,
                           consent: true,
                           connection: services.search.connection,
                           rev: services.search.rev,
@@ -257,7 +402,7 @@ export function ResearchDialog({ d }: { d: Obj }) {
               {test && (
                 <p role="status">
                   {test.count} {t("Treffer", "matches")} · {test.ms} ms ·{" "}
-                  {test.message}
+                  {test.message} · {test.query}
                 </p>
               )}
             </div>
@@ -278,29 +423,11 @@ export function ResearchDialog({ d }: { d: Obj }) {
             onChange={(e) => setAddresses(e.target.value)}
           />
         </Field>
-        {results.length > 0 && (
-          <Field
-            label={t(
-              "Zusätzlicher Lesezugriff aus einem Konnektor",
-              "Add a connector result",
-            )}
-            hint={t(
-              "Nur das vorhandene Ergebnis wird verwendet. Es wird kein neues Werkzeug ausgeführt.",
-              "Only the existing result is used. No new tool is run.",
-            )}
-          >
-            <select
-              value={prefs.connector}
-              onChange={(e) => update("connector", e.target.value)}
-            >
-              <option value="">–</option>
-              {results.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name} · {date(x.created)}
-                </option>
-              ))}
-            </select>
-          </Field>
+        {h.can("tools") && !h.temp && !h.local && (
+          <ToolsSources
+            select={(id) => update("connector", id)}
+            waiting={waiting}
+          />
         )}
         <details className="expand">
           <summary>
@@ -376,19 +503,68 @@ export function ResearchDialog({ d }: { d: Obj }) {
                 onChange={(e) => update("timeout", Number(e.target.value))}
               />
             </Field>
+            <Field
+              label={t("Seitenlimit je Modell", "Page limit per model")}
+              hint={t(
+                "Leer lassen für das Quellenlimit. Direkte Links zählen mit.",
+                "Leave blank to use the source limit. Direct links count toward this limit.",
+              )}
+            >
+              <input
+                type="number"
+                min={0}
+                max={12}
+                placeholder={String(prefs.limit)}
+                value={prefs.pages ?? ""}
+                onChange={(e) =>
+                  update(
+                    "pages",
+                    e.target.value === "" ? null : Number(e.target.value),
+                  )
+                }
+              />
+            </Field>
+            <CheckBox
+              label={t(
+                "Nur Treffer mit Veröffentlichungsdatum",
+                "Only results with a publication date",
+              )}
+              value={prefs.datedOnly}
+              onChange={(v) => update("datedOnly", v)}
+            />
           </div>
         </details>
         <div className="researchInfo caption">
           {prefs.web && <p>{services.search?.target}</p>}
           {prefs.social && <p>{services.social?.target}</p>}
-          <p>
-            {t("Je Modell bis zu ", "Per model up to ")}
-            {(Number(prefs.web) + Number(prefs.social)) * plan.length}{" "}
-            {t("Suchaufrufe und ", "search requests and ")}
-            {prefs.fulltext && prefs.web ? prefs.limit : urls.length}{" "}
-            {t("Seitenabrufe", "page requests")} · {prefs.timeout} s.
-          </p>
-          {urls.length + Number(!!prefs.connector) > prefs.limit && (
+          {(rounds > 0 || visits > 0) && (
+            <p>
+              {t("Je Modell maximal", "Per model, up to")} {rounds}{" "}
+              {rounds === 1
+                ? t("Suchlauf", "search")
+                : t("Suchläufe", "searches")}{" "}
+              · {visits}{" "}
+              {visits === 1
+                ? t("Seitenabruf", "page visit")
+                : t("Seitenabrufe", "page visits")}{" "}
+              · {prefs.timeout} s
+              {h.models.length > 1 && (
+                <>
+                  {" "}
+                  · {h.models.length} {t("Modelle", "models")}
+                </>
+              )}
+            </p>
+          )}
+          {prefs.web && services.search?.builtin && (
+            <small>
+              {t(
+                "Ein Suchlauf kann mehrere öffentliche Suchdienste anfragen. Die Versandvorschau zeigt alle Ziele.",
+                "A search may contact multiple public services. Review all recipients before sending.",
+              )}
+            </small>
+          )}
+          {tooMany && (
             <Issue
               error={t(
                 "Erhöhe das Quellenlimit oder entferne eine Quelle.",
@@ -396,11 +572,24 @@ export function ResearchDialog({ d }: { d: Obj }) {
               )}
             />
           )}
+          {urls.length > pageLimit && (
+            <Issue
+              error={t(
+                "Das Seitenlimit muss alle direkten Links abdecken.",
+                "The page limit must cover all direct links.",
+              )}
+            />
+          )}
           <p>
-            {t(
-              "Suchkosten und Preise für Seitenzugriffe sind unbekannt. Die Modellkosten folgen in der Versandvorschau.",
-              "Search and page fees are unknown. See the sending preview for model costs.",
-            )}
+            {!rounds && !urls.length
+              ? t(
+                  "Keine neuen Webabrufe. Die Modellkosten folgen in der Versandvorschau.",
+                  "No new web requests. See the sending preview for model costs.",
+                )
+              : t(
+                  "Suchkosten und Preise für Seitenzugriffe sind unbekannt. Die Modellkosten folgen in der Versandvorschau.",
+                  "Search and page fees are unknown. See the sending preview for model costs.",
+                )}
           </p>
         </div>
         <div className="formbuttons">
@@ -424,14 +613,44 @@ function currentEvidence(m: Msg): Obj {
         .reverse()
         .find((e: Obj) => e.packet)?.packet || {};
 }
-export function ResearchActivity({ m }: { m: Msg }) {
+export function ResearchActivity({
+  m,
+  researchAgain,
+}: {
+  m: Msg;
+  researchAgain?: (text: string, questions: string[], search: Obj) => void;
+}) {
   const h = useHub(),
     e = currentEvidence(m),
     [finishing, set] = useState(false);
-  if (!e.sources?.length) return null;
+  if (!e.sources?.length && !e.research) return null;
   const running = ["waiting", "running"].includes(m.state);
+  const active =
+    running &&
+    !m.text &&
+    (!e.research ||
+      ["running", "pausing", "paused"].includes(e.research.status));
+  const owner = m.owner === h.user.id && h.can("research") && h.can("web");
+  const again =
+    researchAgain &&
+    owner &&
+    !running &&
+    h.chat?.editable &&
+    h.chat.owner === h.user.id &&
+    !h.local &&
+    !m.meta.omitFromContext &&
+    e.sources?.some((s: Obj) => ["snippet", "fulltext"].includes(s.kind));
   return (
     <div className="researchStage">
+      {e.research && (
+        <ResearchProgress
+          id={m.id}
+          flow={e.research}
+          owner={owner}
+          running={running}
+          count={e.sources?.length || 0}
+        />
+      )}
       {e.conflicts?.length > 0 && (
         <span className="tag warn">
           {e.conflicts.length}{" "}
@@ -446,11 +665,32 @@ export function ResearchActivity({ m }: { m: Msg }) {
           )}
         </small>
       )}
-      <button onClick={() => h.open("sources", { m, index: -1 })}>
-        <BookOpen />
-        {t("Quellen", "Sources")} ({e.sources.length})
-      </button>
-      {running && m.owner === h.user.id && !m.text && (
+      {e.sources?.length > 0 && (
+        <button onClick={() => h.open("sources", { m, index: -1 })}>
+          <BookOpen />
+          {t("Quellen", "Sources")} ({e.sources.length})
+        </button>
+      )}
+      {again && (
+        <button
+          type="button"
+          onClick={() =>
+            h.open("research", {
+              previous: m,
+              text: t(
+                "Werte die ausgewählten Belege aus. Welche Fragen bleiben offen?",
+                "Evaluate the selected evidence. Which questions remain open?",
+              ),
+              run: (questions: string[], search: Obj, text: string) =>
+                researchAgain?.(text, questions, search),
+            })
+          }
+        >
+          <ListRestart />
+          {t("Mit Belegen weiterarbeiten", "Continue with evidence")}
+        </button>
+      )}
+      {active && m.owner === h.user.id && e.sources?.length > 0 && (
         <Action
           disabled={finishing}
           onRun={async () => {
@@ -488,6 +728,7 @@ export function SourcesDialog({ d }: { d: Obj }) {
       size="medium"
     >
       <div className="stack researchText">
+        <EvidenceStats evidence={evidence} />
         {h.can("export") && (
           <div className="row wrap">
             {["docx", "pdf"].map((x) => (
@@ -547,8 +788,34 @@ export function SourcesDialog({ d }: { d: Obj }) {
               <small>
                 {s.origin} · {labels[s.kind] || s.kind}
                 {s.author ? " · " + s.author : ""}
-                {s.published ? " · " + s.published : ""}
+                {s.published && !Number.isNaN(Date.parse(s.published))
+                  ? " · " + s.published
+                  : s.kind !== "connector"
+                    ? " · " +
+                      t(
+                        "ohne Veröffentlichungsdatum",
+                        "publication date unknown",
+                      )
+                    : ""}
               </small>
+              {i < (evidence.research?.reused || 0) && (
+                <small>
+                  {t(
+                    "Übernommener Beleg · kein neuer Abruf",
+                    "Retained evidence · not fetched again",
+                  )}
+                </small>
+              )}
+              {Array.isArray(evidence.citations) && (
+                <small>
+                  {evidence.citations.includes(i + 1)
+                    ? t("In der Antwort zitiert", "Cited in the answer")
+                    : t(
+                        "Abgerufen, in der Antwort ohne Verweis",
+                        "Retrieved, no reference in the answer",
+                      )}
+                </small>
+              )}
               {s.kind === "social" && (
                 <small>
                   {t(

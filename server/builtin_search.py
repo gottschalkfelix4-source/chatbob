@@ -30,7 +30,7 @@ _paused = weakref.WeakKeyDictionary()
 def targets(opts) -> list[str]:
     """The complete list of potential query recipients, also used by the consent UI."""
     urls = [DDG]
-    if not opts.period:
+    if not opts.period and not (opts.datedOnly and (not opts.fulltext or opts.pages == 0)):
         urls.extend((WIBY, WIKI[opts.language]))
     if opts.language == "de":
         urls.append(NEWS)
@@ -121,8 +121,24 @@ def _ddg(raw):
             continue
         dest = _link(anchors[0].get("href"))
         snippet = node.xpath(".//*[contains(concat(' ',normalize-space(@class),' '),' result__snippet ')]")
+        # Only structured metadata counts. Never promote a date from the
+        # summary, which might refer to a different event altogether.
+        dates = node.xpath(".//time/@datetime|.//*[contains(@class,'result__extras')]//span/text()")
+        published = next(
+            (
+                date.strip()
+                for date in dates
+                if re.fullmatch(r"\d{4}-\d\d-\d\d(?:T[\d:.+Z-]+)?", date.strip())
+            ),
+            None,
+        )
         results.append(
-            {"url": dest, "title": _text(anchors[0]), "content": _text(snippet[0]) if snippet else ""}
+            {
+                "url": dest,
+                "title": _text(anchors[0]),
+                "content": _text(snippet[0]) if snippet else "",
+                "date": published,
+            }
         )
     if not nodes and not doc.xpath("//*[contains(@class,'no-results')]"):
         raise ValueError  # Consent, challenge, or an unexpected markup change.
@@ -195,6 +211,7 @@ def _rows(target, raw, opts):
 
 async def search(query: str, opts, guard) -> list[dict]:
     from .research import PUBLIC_CONFIG, normalize_results, terms
+    from .research_flow import timestamp
 
     query = terms(query)
     loop = asyncio.get_running_loop()
@@ -249,8 +266,15 @@ async def search(query: str, opts, guard) -> list[dict]:
                 paused[target] = loop.time() + 900
             continue
         success = True
-        if target == DDG and len(batch) >= opts.limit:
-            return batch[: opts.limit]
+        # Undated snippets only qualify if an allowed original-page visit
+        # can still supply the missing date. Keep searching for dated hits.
+        eligible = [
+            item for item in batch if not opts.datedOnly or timestamp(item.get("published")) is not None
+        ]
+        if target == DDG and len(eligible) >= opts.limit:
+            return eligible[: opts.limit]
+        if not opts.fulltext or opts.pages == 0:
+            batch = eligible
         hits.extend(batch)
     authorize()
     if not success:
@@ -272,11 +296,18 @@ async def search(query: str, opts, guard) -> list[dict]:
         return matches + matches / max(len(tokens), 1) + 2 * exact
 
     found = {}
-    for hit in sorted(hits, key=rank, reverse=True):
+    for hit in sorted(
+        hits,
+        key=lambda hit: (opts.datedOnly and timestamp(hit.get("published")) is not None, rank(hit)),
+        reverse=True,
+    ):
         found.setdefault(hit["url"].rstrip("/"), hit)
     primary, extra, hosts = [], [], {}
     for hit in found.values():
         host = hit["origin"]
         hosts[host] = hosts.get(host, 0) + 1
         (primary if hosts[host] <= 2 and rank(hit) > 0 else extra).append(hit)
-    return (primary + extra)[: opts.limit]
+    matches = primary + extra
+    if opts.datedOnly:
+        matches.sort(key=lambda hit: timestamp(hit.get("published")) is None)
+    return matches[: opts.limit]

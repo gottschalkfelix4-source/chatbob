@@ -2,10 +2,13 @@
 
 Selbst gehosteter KI-Arbeitsbereich für Text, Sprache und Dokumente. Die Oberfläche läuft im Browser, die Daten liegen auf deinem Server. Du entscheidest, welche Modellanbieter und Funktionen die einzelnen Konten verwenden dürfen.
 
-**Version 0.6.1 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+**Version 0.7.0 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+
+In 0.7.0 bleiben hochgeladene Dateien am Eingabefeld. Du kannst eine Datei anklicken oder gleich eine Änderung beschreiben. Während die KI daran arbeitet, zeigt die [Live-Ansicht](docs/DOCUMENT-CHECKS.md) den Entwurf. Die neue Aktivitätsanzeige begleitet Suche, Antwort und Dateierstellung. Am Modellnamen lässt sich der Denkaufwand stufenweise verstellen.
+
+Weitere Neuerungen betreffen [Projekte und die Bibliothek](docs/LIBRARY.md), [Sprachchat](docs/VOICE.md), [persönliche Erinnerungen](docs/MEMORY-CHECKS.md), [Projektaufgaben](docs/TASKS.md) und die [Verwaltung](docs/OPERATIONS.md).
 
 **Bestehende Installation aktualisieren**
-In 0.6.1 startet der [Sprachchat](docs/VOICE.md) mit einer animierten Kugel, die auf Stimme und Antwort reagiert. Bei geöffneten Dokumenten bleibt sie klein. Unter **Einstellungen → Gedächtnis → Neue Erinnerungen** kannst du „Automatisch“ wählen. Chatbob erkennt [dauerhafte Vorlieben](docs/MEMORY-CHECKS.md) in neuen privaten Nachrichten und zeigt den gespeicherten Satz mit „Rückgängig“ an.
 
 Die [integrierte Websuche](docs/RESEARCH.md) kann Suchbegriffe automatisch an öffentliche Dienste übermitteln. Die Verwaltung kann die Suche abschalten oder einen eigenen Dienst zuordnen. Das Datenbankschema bleibt gegenüber 0.2.0 unverändert. Vor dem Update Datenverzeichnis und Tresorschlüssel geschützt sichern. Bei einem Wechsel von 0.1.x auf Schema 3 können ältere Programmversionen die aktualisierte Datenbank nicht öffnen. [Änderungen](STATUS.md) · [Upgrade und Rückweg](docs/UPGRADE-CHECKS.md).
 
@@ -29,10 +32,10 @@ Zum Pausieren und Weiterarbeiten genügen `docker compose stop` und `docker comp
 Eine neue Installation startet über das Unraid-Terminal. Das Skript richtet zwei DockerMan-Vorlagen ein, prüft die Images und fragt nach der Bindung des Webdienstes. Prüfe [Installationsweg und Voraussetzungen](docs/UNRAID.md) und [Skript](deploy/unraid/install.sh) vor dem Ausführen.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.6.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
-Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.6.1` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.6.1`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.6.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.6.1).
+Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.7.0` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.7.0`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.7.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.7.0).
 
 ## Möglichkeiten
 
@@ -58,5 +61,7 @@ uv run --frozen pytest -q
 npx playwright install chromium firefox webkit
 npx playwright test
 ```
+
+Für die [vollständige Browserprüfung](docs/BROWSER-REGRESSION.md) gibt es einen gemeinsamen Teststarter. Mit `uv run --frozen python -m tests.browser_matrix motion output` prüfst du gezielt Denkaufwand, Menüs und die schrittweise Antwortanzeige.
 
 Für die Entwicklung verwenden wir Python 3.12, uv und Node.js 24. Die Tests erzeugen temporäre Arbeitsbereiche. Der echte Anbietertest bleibt ohne explizite Umgebungsvariable deaktiviert. Details zu Testdaten, Ports und gesonderten Prüfungen stehen im [technischen Handbuch](docs/TECHNIK.md).

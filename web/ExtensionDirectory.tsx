@@ -1,4 +1,5 @@
-import { lazy, useEffect, useState } from "react";
+import { Fragment, lazy, useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,7 +18,6 @@ import {
   invalidate,
   post,
   t,
-  useData,
   type Item,
   type Obj,
 } from "./api";
@@ -37,30 +37,45 @@ import {
 import "./extension-directory.css";
 
 const root = "assistants/directory";
+// Do not reuse a previous visit's review form, dependency names or recipient list.
+function useDirectory<T>(path: string, interval = 0) {
+  const { user } = useHub();
+  return useQuery<T, Error>({
+    queryKey: [path, user.id],
+    queryFn: ({ signal }) => call<T>(path, "GET", undefined, signal),
+    enabled: !!path,
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: interval || false,
+  });
+}
 const ToolRun = lazy(() =>
   import("./Tools").then((m) => ({ default: m.ToolRun })),
 );
 const label = (kind: string) =>
-  kind === "tool"
-    ? t("Werkzeug", "Tool")
-    : kind === "template"
-      ? t("Vorlage", "Template")
-      : t("Assistent", "Assistant");
-const states: Record<string, string> = {
+  kind === "hidden"
+    ? t("Quelle nicht mehr sichtbar", "Source no longer visible")
+    : kind === "tool"
+      ? t("Werkzeug", "Tool")
+      : kind === "template"
+        ? t("Vorlage", "Template")
+        : t("Assistent", "Assistant");
+const states= (): Record<string, string> => ({
   pending: t("In Prüfung", "Pending review"),
   approved: t("Geprüft, Freigabe offen", "Reviewed, awaiting publication"),
   published: t("Veröffentlicht", "Published"),
   rejected: t("Abgelehnt", "Rejected"),
   withdrawn: t("Zurückgezogen", "Withdrawn"),
   retired: t("Freigabe erloschen", "Approval expired"),
-};
-const actions: Record<string, string> = {
+});
+const actions= (): Record<string, string> => ({
   approve: t("Prüfung bestätigen", "Approve review"),
   reject: t("Ablehnen", "Reject"),
   publish: t("Veröffentlichen", "Publish"),
   withdraw: t("Zurückziehen", "Withdraw"),
-};
-const features: Record<string, string> = {
+  exclude: t("Zielgruppe verkleinern", "Reduce audience"),
+});
+const features= (): Record<string, string> => ({
   tools: t("Werkzeuge", "Tools"),
   chat: "Chat",
   office: t("Dokumente", "Documents"),
@@ -68,6 +83,7 @@ const features: Record<string, string> = {
   research: t("Recherche", "Research"),
   web: t("Websuche", "Web search"),
   upload: t("Dateien hochladen", "Upload files"),
+  export: t("Exportieren", "Export"),
   share: t("Freigeben", "Share"),
   memory: t("Gedächtnis", "Memory"),
   voice: t("Sprache", "Voice"),
@@ -76,7 +92,7 @@ const features: Record<string, string> = {
   delete: t("Löschen", "Delete"),
   public: t("Öffentliche Links", "Public links"),
   personal: t("Persönliche Dienste", "Personal services"),
-};
+});
 const level = (risk: string) =>
   risk === "write"
     ? t("Schreiben", "Write")
@@ -84,6 +100,7 @@ const level = (risk: string) =>
       ? t("Entwurf", "Draft")
       : t("Lesen", "Read");
 function kindIcon(kind: string) {
+  if (kind === "hidden") return <ShieldCheck />;
   return kind === "tool" ? (
     <Wrench />
   ) : kind === "template" ? (
@@ -115,10 +132,53 @@ type Entry = {
   stamp: string;
 };
 type Mode = "catalog" | "manage";
-type Decision = "approve" | "reject" | "publish" | "withdraw";
+type Decision = "approve" | "reject" | "publish" | "withdraw" | "exclude";
+
+function AudiencePicker({
+  audience,
+  targets,
+  change,
+  limit = 100,
+}: {
+  audience: Obj[];
+  targets: Target[];
+  change: (targets: Target[]) => void;
+  limit?: number;
+}) {
+  return (
+    <div className="stack tight releaseAudience scroll">
+      {audience.map((g) => {
+        const selected = (r: Target) => r.type === g.type && r.id === g.id;
+        const on = targets.some(selected);
+        return (
+          <CheckBox
+            key={g.type + g.id}
+            label={recipient(g)}
+            value={on}
+            disabled={!on && targets.length >= limit}
+            onChange={(v) =>
+              change(
+                v
+                  ? [...targets, { type: g.type, id: g.id }]
+                  : targets.filter((r) => !selected(r)),
+              )
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
 
 function Plan({ plan }: { plan: Obj }) {
   const c = plan.content;
+  const mode = c.fields?.mode;
+  const settings = Object.entries({
+    tone: t("Ton", "Tone"),
+    audience: t("Leserschaft", "Audience"),
+    length: t("Länge", "Length"),
+    correction: t("Korrektur", "Correction"),
+  }).filter(([key]) => c.fields?.[key]);
   return (
     <section className="stack releasePlan">
       <div className="row">
@@ -131,7 +191,7 @@ function Plan({ plan }: { plan: Obj }) {
       <dl>
         <dt>{t("Rechte", "Rights")}</dt>
         <dd>
-          {plan.rights.map((key: string) => features[key] || key).join(", ")} ·{" "}
+          {plan.rights.map((key: string) => features()[key] || key).join(", ")} ·{" "}
           {t("Verwenden", "Use")}
         </dd>
         {plan.kind !== "tool" && (
@@ -144,6 +204,21 @@ function Plan({ plan }: { plan: Obj }) {
                     "Vor externem Versand Ziel prüfen",
                     "Review destination before external transfer",
                   )}
+            </dd>
+          </>
+        )}
+        {mode && mode !== "standard" && (
+          <>
+            <dt>{t("Vorlagenmodus", "Template mode")}</dt>
+            <dd>
+              {mode === "copy"
+                ? t(
+                    "Dateikopie. Original verwenden, bearbeiten und herunterladen. In Projekten ist dort zusätzlich das Bearbeitungsrecht nötig.",
+                    "File copy. Requires use, edit and download rights on the original. Project files also require project edit rights.",
+                  )
+                : mode === "learn"
+                  ? t("Lernen", "Learning")
+                  : t("Schreiben", "Writing")}
             </dd>
           </>
         )}
@@ -267,8 +342,15 @@ function Plan({ plan }: { plan: Obj }) {
               {t("Format", "Format")} · {c.format}
             </p>
           )}
-          {c.fields && (
-            <p>{Object.values(c.fields).filter(Boolean).join(" · ")}</p>
+          {!!settings.length && (
+            <dl>
+              {settings.map(([key, title]) => (
+                <Fragment key={key}>
+                  <dt>{title}</dt>
+                  <dd>{c.fields[key]}</dd>
+                </Fragment>
+              ))}
+            </dl>
           )}
         </div>
       )}
@@ -286,22 +368,32 @@ function Plan({ plan }: { plan: Obj }) {
 
 function Submit({ close, done }: { close: () => void; done: () => void }) {
   const h = useHub();
-  const sources = useData<Item[]>(root + "/sources");
+  const sources = useDirectory<Item[]>(root + "/sources");
   const [chosen, setChosen] = useState(""),
     [targets, setTargets] = useState<Target[]>([]),
     [agreed, agree] = useState(false);
-  const options = useData<Obj>(chosen ? root + "/options/" + chosen : "");
+  const options = useDirectory<Obj>(
+    chosen ? root + "/options/" + chosen : "",
+    15000,
+  );
   const option = options.data;
   function reset() {
     agree(false);
     setTargets([]);
   }
+  useEffect(reset, [option?.stamp]);
   async function submit() {
-    await post(root + "/submit/" + chosen, {
-      audience: targets,
-      confirmed: agreed,
-      stamp: option!.stamp,
-    });
+    try {
+      await post(root + "/submit/" + chosen, {
+        audience: targets,
+        confirmed: agreed,
+        stamp: option!.stamp,
+      });
+    } catch (error) {
+      reset();
+      await invalidate(root);
+      throw error;
+    }
     await invalidate(root);
     good(t("Zur Prüfung eingereicht", "Submitted for review"));
     done();
@@ -364,29 +456,14 @@ function Submit({ close, done }: { close: () => void; done: () => void }) {
                 )}
               </small>
               {!!option.audience.length && (
-                <div className="stack tight releaseAudience scroll">
-                  {option.audience.map((g: Obj) => {
-                    const selected = (r: Target) =>
-                      r.type === g.type && r.id === g.id;
-                    const on = targets.some(selected);
-                    return (
-                      <CheckBox
-                        key={g.type + g.id}
-                        label={recipient(g)}
-                        value={on}
-                        disabled={!on && targets.length >= 100}
-                        onChange={(v) => {
-                          agree(false);
-                          setTargets(
-                            v
-                              ? [...targets, { type: g.type, id: g.id }]
-                              : targets.filter((r) => !selected(r)),
-                          );
-                        }}
-                      />
-                    );
-                  })}
-                </div>
+                <AudiencePicker
+                  audience={option.audience}
+                  targets={targets}
+                  change={(next) => {
+                    agree(false);
+                    setTargets(next);
+                  }}
+                />
               )}
               {!option.audience.length &&
                 (option.plan.kind === "tool" ? (
@@ -447,24 +524,45 @@ function Details({
 }) {
   const [confirm, setConfirm] = useState<Decision>();
   const [agreed, agree] = useState(false);
+  const [targets, setTargets] = useState<Target[]>([]);
   const path = root + "/entry/" + entry.id;
-  const detail = useData<Obj>(path + "?view=" + mode);
+  const detail = useDirectory<Obj>(path + "?view=" + mode, 12000);
   const d = detail.data;
   const valid = d && !d.ended && !d.problem;
   function choose(action?: Decision) {
     setConfirm(action);
     agree(false);
+    setTargets([]);
   }
+  useEffect(() => choose(), [d?.scope, d?.state, d?.problem, detail.error]);
   async function act() {
     if (!confirm || !agreed || !d) return;
-    const result = await post<Obj>(path + "/" + confirm, {
-      confirmed: agreed,
-      stamp: d.stamp,
-    });
+    if (confirm === "exclude" && (!d.exclude || !targets.length)) return;
+    let result: Obj;
+    try {
+      result = await post<Obj>(path + "/" + confirm, {
+        confirmed: agreed,
+        stamp: d.stamp,
+        ...(confirm === "approve" ||
+        confirm === "publish" ||
+        confirm === "exclude"
+          ? { scope: d.scope }
+          : {}),
+        ...(confirm === "exclude" ? { audience: targets } : {}),
+      });
+    } catch (error) {
+      choose();
+      await invalidate(root);
+      throw error;
+    }
     choose();
-    if (confirm !== "approve") close();
+    if (confirm !== "approve" && confirm !== "exclude") close();
     await invalidate(root);
-    good(states[result.state]);
+    good(
+      confirm === "exclude"
+        ? t("Zielgruppe verkleinert", "Audience reduced")
+        : states()[result.state],
+    );
   }
   const descriptions = {
     approve: t(
@@ -479,6 +577,10 @@ function Details({
       "Den Eintrag aus der Galerie entfernen. Die separaten Freigaben der Quelle bleiben bestehen.",
       "Remove the directory listing. The original sharing permissions remain in effect.",
     ),
+    exclude: t(
+      "Galeriezugriff über die ausgewählten Freigaben zurücknehmen. Eine Erweiterung der Zielgruppe braucht eine neue Prüfung.",
+      "Withdraw gallery access via these selected grants. Restoring them requires a new review.",
+    ),
     reject: t(
       "Diese Einreichung ablehnen. Sie muss anschließend neu eingereicht werden.",
       "Reject this submission. A new review requires a fresh submission.",
@@ -486,7 +588,7 @@ function Details({
   };
   return (
     <Modal
-      title={label(entry.kind) + " · v" + entry.rev}
+      title={label(d?.kind || entry.kind) + " · v" + entry.rev}
       close={close}
       size="medium studioDialog"
     >
@@ -497,18 +599,18 @@ function Details({
       ) : (
         <div className="stack releaseDetail">
           <small>
-            {states[d.state]} ·{" "}
+            {states()[d.state]} ·{" "}
             {date(d.ended || d.published || d.reviewed || d.created)}
           </small>
-          {d.plan ? (
+          {d.plan && confirm !== "exclude" ? (
             <Plan plan={d.plan} />
           ) : (
             <strong>
-              {d.name} · v{d.rev}
+              {d.name || label(d.kind)} · v{d.rev}
             </strong>
           )}
           {d.problem && <Issue error={d.problem} />}
-          {d.audience && (
+          {d.audience && confirm !== "exclude" && (
             <div>
               <h3>{t("Zielgruppe", "Audience")}</h3>
               <div className="releaseAudience scroll">
@@ -516,9 +618,15 @@ function Details({
                   <p key={g.type + g.id}>{recipient(g)}</p>
                 ))}
               </div>
+              {!!d.removed && (
+                <small>
+                  {t("Zurückgenommene Freigaben", "Withdrawn grants")} ·{" "}
+                  {d.removed}
+                </small>
+              )}
             </div>
           )}
-          {d.published && (
+          {d.published && confirm !== "exclude" && (
             <small>
               {t("Geprüft", "Reviewed")} · {date(d.reviewed)} ·{" "}
               {d.stamp.slice(0, 12)}
@@ -529,10 +637,15 @@ function Details({
               <Action
                 className="primary"
                 onRun={async () => {
-                  const item = await post<Item>(path + "/open", {
-                    stamp: d.stamp,
-                  });
-                  run(item);
+                  try {
+                    const item = await post<Item>(path + "/open", {
+                      stamp: d.stamp,
+                    });
+                    run(item);
+                  } catch (error) {
+                    await invalidate(root);
+                    throw error;
+                  }
                 }}
               >
                 {d.kind === "tool"
@@ -546,11 +659,36 @@ function Details({
           )}
           {mode === "manage" &&
             !d.ended &&
-            (confirm ? (
+            (confirm && (confirm !== "exclude" || d.exclude) ? (
               <div className="stack">
+                {confirm === "exclude" && (
+                  <>
+                    <h3>{t("Für wen zurückziehen?", "Withdraw for whom?")}</h3>
+                    <small>
+                      {t(
+                        "Direkter Zugriff und andere Gruppenfreigaben bleiben bestehen. Für alle Empfänger „Zurückziehen“ wählen.",
+                        "Direct access to the source stays in effect. Other eligible groups or accounts may still provide gallery access. Choose Withdraw to remove the listing for everyone.",
+                      )}
+                    </small>
+                    <AudiencePicker
+                      audience={d.audience}
+                      targets={targets}
+                      limit={d.audience.length - 1}
+                      change={(next) => {
+                        agree(false);
+                        setTargets(next);
+                      }}
+                    />
+                    <small role="status">
+                      {t("Verbleibende Freigaben", "Remaining grants")} ·{" "}
+                      {d.audience.length - targets.length} / {d.audience.length}
+                    </small>
+                  </>
+                )}
                 <CheckBox
                   label={descriptions[confirm]}
                   value={agreed}
+                  disabled={confirm === "exclude" && !targets.length}
                   onChange={agree}
                 />
                 <div className="formbuttons">
@@ -559,37 +697,46 @@ function Details({
                   </button>
                   <Action
                     onRun={act}
-                    disabled={!agreed}
+                    disabled={
+                      !agreed || (confirm === "exclude" && !targets.length)
+                    }
                     className={
-                      confirm === "withdraw" || confirm === "reject"
+                      confirm === "withdraw" ||
+                      confirm === "reject" ||
+                      confirm === "exclude"
                         ? "danger"
                         : "primary"
                     }
                   >
-                    {actions[confirm]}
+                    {actions()[confirm]}
                   </Action>
                 </div>
               </div>
             ) : (
               <div className="formbuttons">
+                {d.exclude && (
+                  <button onClick={() => choose("exclude")}>
+                    {actions().exclude}
+                  </button>
+                )}
                 {d.withdraw && (
                   <button className="danger" onClick={() => choose("withdraw")}>
-                    {actions.withdraw}
+                    {actions().withdraw}
                   </button>
                 )}
                 {d.approve && (
                   <button onClick={() => choose("reject")}>
-                    {actions.reject}
+                    {actions().reject}
                   </button>
                 )}
                 {d.approve && (
                   <button className="primary" onClick={() => choose("approve")}>
-                    {actions.approve}
+                    {actions().approve}
                   </button>
                 )}
                 {d.publish && (
                   <button className="primary" onClick={() => choose("publish")}>
-                    {actions.publish}
+                    {actions().publish}
                   </button>
                 )}
               </div>
@@ -616,7 +763,7 @@ export default function ExtensionDirectory({ close }: { close: () => void }) {
     }, 160);
     return () => window.clearTimeout(timer);
   }, [text]);
-  const data = useData<{ items: Entry[]; more: boolean }>(
+  const data = useDirectory<{ items: Entry[]; more: boolean }>(
     root +
       "?view=" +
       mode +
@@ -718,14 +865,14 @@ export default function ExtensionDirectory({ close }: { close: () => void }) {
                 {kindIcon(o.kind)}
                 <span className="entryName">
                   <strong>
-                    {o.name} · v{o.rev}
+                    {o.name || label(o.kind)} · v{o.rev}
                   </strong>
                   {o.description && <small>{o.description}</small>}
                   <small>
-                    {label(o.kind)} ·{" "}
+                    {o.name && label(o.kind) + " · "}
                     {o.problem
                       ? t("Erneute Prüfung nötig", "Review needed")
-                      : states[o.state]}{" "}
+                      : states()[o.state]}{" "}
                     · {date(o.ended || o.published || o.created)}
                   </small>
                 </span>

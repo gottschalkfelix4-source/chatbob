@@ -1,3 +1,5 @@
+import { clockHour, spokenNumbers, taskZone } from "./taskSpeech";
+
 export const zone = () =>
   Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Berlin";
 
@@ -39,30 +41,56 @@ export function wallTime(d: Date, tz: string) {
   );
 }
 
+// Use a local calendar date rather than adding 24 hours to an instant, which
+// would move the requested wall time at DST transitions.
+export function nextWorkdayStart(
+  now: Date,
+  tz: string,
+  clock: string,
+  length: 5 | 6 = 5,
+  except: string[] = [],
+) {
+  const date = new Date(wallTime(now, tz).slice(0, 10) + "T00:00:00Z");
+  const excluded = new Set(except);
+  for (let i = 0; i < 366; i++) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    const iso = date.toISOString().slice(0, 10);
+    if ((date.getUTCDay() + 6) % 7 < length && !excluded.has(iso))
+      return iso + "T" + clock;
+  }
+  return "";
+}
+
 // Called before model selection. Never turn a memory statement or an
 // immediate request to check a source into a scheduled job.
 const reminder =
-  /^(?:bitte\s+)?(?:erinnere?\s+mich|remind\s+me|(?:kannst|könntest)\s+du\s+mich(?:\s+bitte)?(?:\s+erinnern)?|(?:lege?|erstelle?|stelle?|richte?)\s+(?:mir\s+)?(?:bitte\s+)?(?:eine\s+)?(?:erinnerung|aufgabe))\b/i;
+  /^(?:(?:bitte|please)[,\s]+)?(?:erinnere?\s+mich(?:\s+bitte)?|(?:kannst|könntest|würdest)\s+du\s+(?:bitte\s+)?mich(?:\s+bitte)?(?:\s+daran)?(?:\s+erinnern)?|(?:(?:could|can|would)\s+you\s+(?:please\s+)?)?remind\s+me|(?:(?:lege?|erstelle?|stelle?|richte?|setze?|plane?)\s+|(?:kannst|könntest|würdest)\s+du\s+)(?:bitte\s+)?(?:mir\s+)?(?:bitte\s+)?(?:eine\s+)?(?:erinnerung|aufgabe)|(?:set|create|schedule)\s+(?:me\s+)?(?:a\s+)?reminder|erinnerung\s+für)\b/iu;
+
 export function isTaskRequest(text: string) {
-  const s = text.trim();
-  if (/^(?:bitte\s+)?(?:kannst|könntest)\s+du\s+mich\b/i.test(s))
-    return /\berinnern\b/i.test(s);
+  const s = text.trim().normalize("NFKC").replace(/\s+/g, " ");
+  if (
+    /^(?:bitte[, ]+)?(?:kannst|könntest|würdest) du (?:bitte )?mich\b/iu.test(s)
+  )
+    return /\berinnern\b/iu.test(s);
   if (reminder.test(s)) return true;
-  const check = normalize(s).match(
-    /^(?:bitte )?(?:prüfe?|kontrolliere?|überwache?|check) (?:bitte )?(.+)/,
+  const check = s.match(
+    /^(?:(?:bitte|please)[, ]+)?(?:prüfe?|kontrolliere?|überwache?|check|monitor) (.+)/iu,
   );
   if (!check) return false;
-  const rest = check[1];
+  // A question about a recurring event is not itself a recurring check.
+  const rest = normalize(
+    check[1].split(/\b(?:ob|warum|wie|wann|wo|whether|when|if|how)\b/iu, 1)[0],
+  );
   return (
-    /^(?:regelmäßig|täglich|wöchentlich|monatlich|stündlich|werktags|daily|weekly|monthly|hourly)\b/.test(
+    /\b(?:regelmäßig|täglich|wöchentlich|monatlich|stündlich|werktags|daily|weekly|monthly|hourly)\b/.test(
       rest,
     ) ||
-    /^(?:alle|every) \d+ (?:minuten?|minutes?|min|stunden?|hours?|tage?|days?|wochen?|weeks?|monate?|months?)\b/.test(
+    /\b(?:alle|every) \d+ (?:minuten?|minutes?|min|stunden?|hours?|tage?|days?|wochen?|weeks?|monate?|months?)\b/.test(
       rest,
     ) ||
     days.some((day) =>
       new RegExp(
-        "^(?:(?:jede[nms]?|every) " + day + "s?|" + day + "s)\\b",
+        "\\b(?:(?:jede[nms]?|every) " + day + "s?|" + day + "s)\\b",
       ).test(rest),
     )
   );
@@ -85,6 +113,9 @@ const days = [
   "sunday",
 ];
 const dayPattern = new RegExp("\\b(" + days.join("|") + ")(s?)\\b", "g");
+const nextDayPattern = new RegExp(
+  "\\b(?:nächste[nrm]?|next) (" + days.join("|") + ")\\b",
+);
 const monthNames =
   "januar februar märz april mai juni juli august september oktober november dezember".split(
     " ",
@@ -95,38 +126,20 @@ const datePattern = new RegExp(
     ")(?:\\.?\\s*(\\d{4}))?\\.?|(heute|morgen|übermorgen|today|tomorrow))(?![\\p{L}\\d])",
   "gu",
 );
-const numbers: Record<string, number> = {
-  ein: 1,
-  eine: 1,
-  einer: 1,
-  einem: 1,
-  zwei: 2,
-  drei: 3,
-  vier: 4,
-  fünf: 5,
-  sechs: 6,
-  sieben: 7,
-  acht: 8,
-  neun: 9,
-  zehn: 10,
-  elf: 11,
-  zwölf: 12,
-  fünfzehn: 15,
-  zwanzig: 20,
-  dreißig: 30,
-};
 function normalize(s: string) {
-  return s
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .replace(/\b(?:einer |eine )?halbe[nr]? stunde\b/g, "30 minuten")
-    .replace(/\b(?:einer |eine )?viertelstunde\b/g, "15 minuten")
+  return spokenNumbers(s.toLowerCase().replace(/\s+/g, " "))
+    .replace(
+      /\b(?:jeden|every) (morgen|abend|morning|evening)\b/g,
+      (_, period) => "täglich " + (period === "morgen" ? "morgens" : period),
+    )
+    .replace(/\bheute morgen\b/g, "heute morgens")
+    .replace(/\bam morgen\b/g, "morgens")
+    .replace(
+      /\b(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)(morgen|abend|nachmittag|vormittag|mittag)\b/g,
+      (_, day, part) => day + " " + part + "s",
+    )
     .replace(/\bjeden zweiten ([a-z]+)\b/g, (whole, word) =>
       days.includes(word) ? "alle 2 wochen " + word : whole,
-    )
-    .replace(/\bum (\d{1,2}) am (?=[a-zäöü])/g, "um $1 Uhr am ")
-    .replace(/(?<=\b(?:alle|in|um|halb|nach|vor) )[a-zäöüß]+\b/g, (n) =>
-      Object.hasOwn(numbers, n) ? String(numbers[n]) : n,
     )
     .replace(
       /\b(?:um )?halb (\d{1,2})\b/g,
@@ -254,12 +267,14 @@ function weekdaysIn(text: string) {
   return { days: [...set].sort(), plural, range };
 }
 
-export function parseTask(raw: string, tz: string, now = new Date()) {
+export function parseTask(raw: string, preferred: string, now = new Date()) {
+  const source = taskZone(raw, preferred);
+  const tz = source.zone || "UTC";
   const local = new Date(wallTime(now, tz) + "Z");
-  const normalized = normalize(raw);
+  const normalized = normalize(source.speech);
   const times = [
     ...normalized.matchAll(
-      /\b(?:(?:um|at)\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm)\b(?!\s+\d+\.))?|(\d{1,2})(?::(\d{2}))?\s*uhr\b|(\d{1,2}):(\d{2})\b)(?!\d)/g,
+      /\b(?:(?:um|at)\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm)\b(?!\s+\d+\.))?|(\d{1,2})(?:[:.](\d{2}))?\s*uhr\b|(\d{1,2}):(\d{2})\b)(?!\d|[.:]\d)/g,
     ),
   ];
   const time = times[0];
@@ -274,10 +289,19 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
   );
   const wanted = weekdaysIn(main),
     skip = weekdaysIn(exceptions.join(" "));
-  const workdays = /werktag|werktäglich|working days?|weekdays?/i.test(s);
-  const relative = s.match(
-    /\bin\s+(\d+)\s+(minuten?|minutes?|min|stunden?|hours?|tagen?|days?|wochen?|weeks?)\b/,
-  );
+  const nextWorkday =
+    /\b(?:(?:nächste|naechste)[nrm]? (?:werktag|arbeitstag)|next (?:business day|working day|weekday))\b/i.test(
+      s,
+    );
+  const workdays =
+    !nextWorkday &&
+    /werktag|werktäglich|arbeitstag|working days?|weekdays?/i.test(s);
+  const durations = [
+    ...s.matchAll(
+      /\bin\s+(\d+)\s+(minuten?|minutes?|min|stunden?|hours?|tag(?:en?)?|days?|wochen?|weeks?|monat(?:en?)?|months?|jahr(?:en?)?|years?)\b/g,
+    ),
+  ];
+  const relative = durations[0];
   const intervals = [
     ...s.matchAll(
       /\b(?:alle|every)\s+(\d+)\s+(minuten?|minutes?|min|stunden?|hours?|tage?|days?|wochen?|weeks?|monate?|months?)\b/g,
@@ -324,9 +348,28 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
           : hourly
             ? "hourly"
             : "once";
-  let invalid =
-    dates.invalid ||
+  let clockConflict =
     times.length > 1 ||
+    /\b(?:drei)?viertel\b/.test(s) ||
+    /#\s*(?:uhr )?(?:oder|und|or|and|bis|to|vor|nach)\s+(?:um |at )?(?:\d{1,2}|null|eins?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b/.test(
+      s,
+    ) ||
+    /\b(?:oder|or)\s+(?:um |at )?#/.test(s) ||
+    /\b\d+\s+(?:oder|or)\s+/.test(s) ||
+    (!!relative && /\b(?:oder|or)\b/.test(s)) ||
+    durations.length > 1;
+  let invalid =
+    !source.zone ||
+    clockConflict ||
+    dates.invalid ||
+    (nextWorkday &&
+      (!!dates.start ||
+        !!relative ||
+        !!interval ||
+        !!dates.end ||
+        repeat !== "once" ||
+        !!wanted.days.length ||
+        /\b(?:werktags|werktäglich|jeden werktag|every weekday)\b/.test(s))) ||
     (monthStart && monthEnd) ||
     (day !== null && (monthStart || monthEnd)) ||
     /\b(?:letzten monat|nächste woche|nächsten monat|nächstes jahr)\b/.test(
@@ -386,6 +429,15 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
       invalid = true;
     else if (elapsed) {
       if (time) invalid = true;
+    } else if (/monat|month|jahr|year/.test(relative[2])) {
+      const months = delta * (/jahr|year/.test(relative[2]) ? 12 : 1);
+      if (months > 1200) invalid = true;
+      else {
+        // Never roll a missing 31st or leap day into the following month.
+        const day = d.getUTCDate();
+        d.setUTCMonth(d.getUTCMonth() + months);
+        if (d.getUTCDate() !== day || d.getUTCFullYear() > 2200) invalid = true;
+      }
     } else {
       const count = delta * (/woch|week/.test(relative[2]) ? 7 : 1);
       if (count > 36500) invalid = true;
@@ -399,8 +451,15 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
       if (hour < 1 || hour > 12) invalid = true;
       hour = (hour % 12) + (time[3] === "pm" ? 12 : 0);
     }
-    if (hour > 23 || minute > 59) invalid = true;
-    else d.setUTCHours(hour, minute);
+    hour = clockHour(
+      hour,
+      normalized.slice(0, time.index),
+      normalized.slice(time.index! + time[0].length),
+    );
+    if (hour < 0 || hour > 23 || minute > 59) {
+      invalid = true;
+      clockConflict = true;
+    } else d.setUTCHours(hour, minute);
   } else if (!dates.start && !event && !relative) {
     const add =
       repeat === "minutes" ? step : repeat === "hourly" ? 60 * step : 60;
@@ -411,9 +470,10 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
     if (dates.start && !dates.boundary && !weekdays.includes(weekday))
       invalid = true;
     if (!dates.start) {
+      const strictlyLater = nextDayPattern.test(main);
       const offset = weekdays.map((n) => {
         const delta = (n - weekday + 7) % 7;
-        return !delta && d <= local ? 7 : delta;
+        return !delta && (d <= local || strictlyLater) ? 7 : delta;
       });
       d.setUTCDate(d.getUTCDate() + Math.min(...offset));
     }
@@ -424,13 +484,29 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
     d.setUTCDate(d.getUTCDate() + 1);
   if (repeat === "once" && dates.start && d <= local && (!time || d < local))
     invalid = true;
-  if (!time && !relative && !event && !interval && !hourly && raw.trim())
+  if (
+    !time &&
+    !relative &&
+    !event &&
+    !interval &&
+    !hourly &&
+    !nextWorkday &&
+    raw.trim()
+  )
     invalid = true;
 
   if (dates.end && dates.end < d) invalid = true;
   if (/(?:regelmäßig|regelmaessig)/.test(s) && repeat === "once")
     invalid = true;
   let start = d.toISOString().slice(0, 16);
+  if (nextWorkday && !invalid)
+    start = nextWorkdayStart(
+      now,
+      tz,
+      time ? start.slice(11, 16) : "09:00",
+      5,
+      dates.exceptDates,
+    );
   if (relative && elapsed) {
     const mins =
       Number(relative[1]) * (/stund|hour/.test(relative[2]) ? 60 : 1);
@@ -440,17 +516,23 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
   const title = raw
     .trim()
     .replace(reminder, "")
+    .replace(/^\s*[,]?\s*(?:bitte )?/iu, "")
     .trim()
-    .replace(/^.*?\b(?:an|to)\s+/i, "")
+    .replace(/^.*?\b(?:an|to|daran,)\s+/i, "")
     .replace(/\s+erinnern\??$/i, "")
     .trim();
   return {
     title,
     workdays,
+    nextWorkday,
+    explicitZone: source.explicit,
+    uncertainZone: !source.zone,
+    clockConflict,
+    suggestedTime: nextWorkday && !time && !invalid,
     invalid,
     schedule: {
       start: invalid ? "" : start,
-      zone: tz,
+      zone: source.zone,
       repeat,
       interval: step >= 1 && step <= 5000 ? step : 1,
       weekdays: repeat === "weekly" ? weekdays : [],
@@ -463,7 +545,11 @@ export function parseTask(raw: string, tz: string, now = new Date()) {
       exceptDates: dates.exceptDates,
       channel: "internal",
       destination: null,
-      changesOnly: repeat !== "event" && /nur bei änder|only.*chang/.test(s),
+      changesOnly:
+        repeat !== "event" &&
+        /nur bei (?:datei)?änder|nur wenn [^.!?]{0,80}(?:geändert|ändert)|only[^.!?]{0,80}chang/.test(
+          s,
+        ),
     },
   };
 }

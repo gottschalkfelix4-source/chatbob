@@ -75,6 +75,9 @@ for (const width of [1440, 360]) {
       await layout(p);
       await click(p, "Importieren");
       await expect.poll(() => uploads.length).toBe(2);
+      const tags = p.locator(".chiprow .fileTagOpen");
+      await expect(tags).toHaveCount(2);
+      await expect(p.locator(".editor:visible")).toHaveCount(0);
       await expect
         .poll(async () => {
           const r = await p.request.get("/api/items?kind=file");
@@ -96,6 +99,11 @@ for (const width of [1440, 360]) {
           );
         })
         .toBe(true);
+      await tags.filter({ hasText: other.name }).click();
+      await expect(p.locator(".workGrid:visible .cells")).toContainText("Nord");
+      await expect(p.locator(".workGrid:visible .cells")).not.toContainText(
+        "München",
+      );
       expect(errors).toEqual([]);
     },
   );

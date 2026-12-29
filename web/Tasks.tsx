@@ -15,15 +15,20 @@ import {
   Check,
   FileText,
   AlarmClock,
+  Mail,
+  MailOpen,
   X,
 } from "lucide-react";
 import { useHub } from "./state";
 import {
   type Obj,
   type List,
+  type Ref,
+  call,
   post,
   del,
   put,
+  region,
   t,
   date,
   run,
@@ -44,7 +49,12 @@ import {
   Modal,
   Field,
 } from "./ui";
-import { zone, parseTask, displayWeekdays } from "./taskSchedule";
+import {
+  zone,
+  parseTask,
+  displayWeekdays,
+  nextWorkdayStart,
+} from "./taskSchedule";
 import TaskChannels, { price } from "./TaskChannels";
 import "./tasks.css";
 export { zone, wallTime, parseTask } from "./taskSchedule";
@@ -54,71 +64,176 @@ const days = () =>
     "Monday Tuesday Wednesday Thursday Friday Saturday Sunday",
   ).split(" ");
 export function TaskNotifications() {
-  const h = useHub(),
-    { data, error } = useData<Obj[]>("notifications");
-  async function mark(id: string) {
-    await post("notifications/read", { id });
-    await invalidate("notifications");
+  const h = useHub();
+  const [unread, filter] = useState(false),
+    [pages, page] = useState<string[]>([]);
+  const before = pages.at(-1);
+  const owner = "?owner=" + h.user.id;
+  const path =
+    "notifications/feed" +
+    owner +
+    (before ? "&before=" + encodeURIComponent(before) : "") +
+    (unread ? "&unread=true" : "");
+  const { data, error, refetch } = useData<Obj>(
+    h.can("tasks") ? path : "",
+    30000,
+  );
+  const items: Obj[] = data?.items || [];
+  async function mark(id: string, read = true) {
+    try {
+      const changed = await post("notifications/read" + owner, { id, read });
+      if (id === "all" || (unread && read && items.length === 1)) page([]);
+      return changed.item;
+    } catch (error) {
+      await invalidate("tasks");
+      throw error;
+    } finally {
+      await invalidate("notifications");
+    }
   }
   return (
     <Modal title={t("Benachrichtigungen", "Notifications")} close={h.close}>
-      {error ? (
-        <Issue error={error} />
-      ) : !data ? (
-        <Busy />
-      ) : data.length ? (
-        <>
-          <Action onRun={() => mark("all")}>
-            {t("Alle als gelesen markieren", "Mark all read")}
-          </Action>
-          {data.map((n) => (
-            <div key={n.id} className="entry">
+      <div className="taskInbox stack">
+        {!h.can("tasks") ? (
+          <Empty
+            icon={Check}
+            title={t("Keine Benachrichtigungen", "No notifications")}
+          />
+        ) : (
+          <>
+            <div className="row wrap">
               <button
-                className="grow"
-                onClick={() =>
-                  run(async () => {
-                    await mark(n.id);
-                    cache.setQueryData(["task-focus", h.user.id], {
-                      id: n.task,
-                      due: n.due,
-                      notification: n.task ? undefined : n.id,
-                    });
-                    await invalidate("tasks");
-                    h.go("tasks");
-                  })
-                }
+                type="button"
+                aria-pressed={unread}
+                onClick={() => {
+                  filter((v) => !v);
+                  page([]);
+                }}
               >
-                <div className="entryName">
-                  {n.read ? <span>{n.text}</span> : <strong>{n.text}</strong>}
-                  <small>
-                    {date(n.created)} · {t("Zum Lauf", "Open run")}
-                  </small>
-                </div>
+                {unread ? <Mail /> : <MailOpen />}
+                {t("Nur ungelesene", "Unread only")}
               </button>
-              {n.file && (
-                <Icon
-                  label={
-                    t("Bezugsdatei öffnen", "Open file") + " · " + n.file.name
-                  }
-                  onClick={() =>
-                    run(async () => {
-                      await mark(n.id);
-                      h.show({ ...n.file, rev: n.sourceRev || n.file.rev });
-                    })
-                  }
-                >
-                  <FileText />
-                </Icon>
-              )}
+              <Action disabled={!items.length} onRun={() => mark("all")}>
+                {t("Alle als gelesen markieren", "Mark all read")}
+              </Action>
             </div>
-          ))}
-        </>
-      ) : (
-        <Empty
-          icon={Check}
-          title={t("Keine Benachrichtigungen", "No notifications")}
-        />
-      )}
+            {error ? (
+              <Issue error={error} retry={before ? () => page([]) : refetch} />
+            ) : !data ? (
+              <Busy />
+            ) : items.length ? (
+              <div className="dataList">
+                {items.map((n) => (
+                  <div key={n.id} className="entry">
+                    <button
+                      className="grow"
+                      onClick={() =>
+                        run(async () => {
+                          const current = await mark(n.id);
+                          cache.setQueryData(["task-focus", h.user.id], {
+                            id: current.task,
+                            due: current.due,
+                            notification: current.task ? undefined : current.id,
+                          });
+                          await invalidate("tasks");
+                          h.go("tasks");
+                        })
+                      }
+                    >
+                      <div className="entryName">
+                        {n.read ? (
+                          <span>{n.text}</span>
+                        ) : (
+                          <strong>{n.text}</strong>
+                        )}
+                        <small>
+                          {n.project && n.project.name + " · "}
+                          {date(n.created)} ·{" "}
+                          {n.read
+                            ? t("Gelesen", "Read")
+                            : t("Ungelesen", "Unread")}{" "}
+                          · {t("Zum Lauf", "Open run")}
+                        </small>
+                      </div>
+                    </button>
+                    {n.file && (
+                      <Icon
+                        label={
+                          t("Bezugsdatei öffnen", "Open file") +
+                          " · " +
+                          n.file.name
+                        }
+                        onClick={() =>
+                          run(async () => {
+                            const current = await mark(n.id);
+                            if (!current.file)
+                              throw new Error(
+                                t(
+                                  "Datei nicht mehr verfügbar",
+                                  "File is no longer available",
+                                ),
+                              );
+                            h.show({
+                              ...current.file,
+                              rev: current.sourceRev || current.file.rev,
+                            });
+                          })
+                        }
+                      >
+                        <FileText />
+                      </Icon>
+                    )}
+                    <Icon
+                      label={
+                        n.read
+                          ? t("Als ungelesen markieren", "Mark unread")
+                          : t("Als gelesen markieren", "Mark read")
+                      }
+                      onClick={() =>
+                        run(async () => {
+                          await mark(n.id, !n.read);
+                        })
+                      }
+                    >
+                      {n.read ? <Mail /> : <MailOpen />}
+                    </Icon>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                icon={Check}
+                title={
+                  unread
+                    ? t("Keine ungelesenen Hinweise", "No unread notifications")
+                    : t("Keine Benachrichtigungen", "No notifications")
+                }
+              />
+            )}
+            {(before || data?.older) && (
+              <div className="row wrap">
+                <button
+                  type="button"
+                  disabled={!before}
+                  onClick={() => page((p) => p.slice(0, -1))}
+                >
+                  {t("Neuere", "Newer")}
+                </button>
+                <span>
+                  {t("Seite", "Page")} {pages.length + 1}
+                </span>
+                <button
+                  type="button"
+                  disabled={!data?.older}
+                  onClick={() => page((p) => [...p, data?.older])}
+                >
+                  {t("Ältere", "Older")}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </Modal>
   );
 }
@@ -190,7 +305,7 @@ function scheduleText(s: Obj, startOfWeek?: string) {
 }
 
 function occurrenceLabel(instant: number, tz: string) {
-  const parts = new Intl.DateTimeFormat(t("de-DE", "en-GB"), {
+  const parts = new Intl.DateTimeFormat(region, {
     weekday: "short",
     timeZone: tz,
     timeZoneName: "shortOffset",
@@ -223,25 +338,50 @@ export function TaskModal({ d }: { d: Obj }) {
           title: parsed.title,
           source: d.relatedFile || null,
           origin: d.source || null,
-          schedule: { ...parsed.schedule, local: !!d.local },
+          schedule: {
+            ...parsed.schedule,
+            local: !!d.local,
+            project: d.project?.id,
+          },
         },
   );
-  const [work, chooseWork] = useState("");
+  const [work, chooseWork] = useState(
+    parsed.nextWorkday && !parsed.invalid ? "5" : "",
+  );
+  const projectId = task.schedule.project;
+  const targets = h.projects.filter(
+    (item) =>
+      !item.expires &&
+      !item.meta.archive &&
+      (item.owner === h.user.id ||
+        item.usable ||
+        item.actions?.includes("use")),
+  );
+  const project =
+    targets.find((item) => item.id === projectId) || d.project || o?.project;
   const [plan, preview] = useState<Obj>(),
-    fs = useData<List>("items?kind=file"),
-    channels = useData<Obj>("task-channels");
+    fs = useData<List>(
+      "items?kind=file" +
+        (projectId ? "&project=" + encodeURIComponent(projectId) : ""),
+    ),
+    channels = useData<Obj>("task-channels?owner=" + h.user.id);
   const [busy, disable] = useState(false),
     [error, issue] = useState<unknown>();
   const bottom = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (plan || error) bottom.current?.scrollIntoView({ block: "end" });
-  }, [plan, error]);
+    if (plan && !busy)
+      bottom.current
+        ?.querySelector<HTMLButtonElement>(".primary")
+        ?.focus({ preventScroll: true });
+  }, [plan, error, busy]);
   const s = task.schedule,
     event = s.repeat === "event",
+    onceWorkday = parsed.nextWorkday && s.repeat === "once",
     needChoice = parsed.workdays && s.repeat === "weekly" && !work;
   const selectedFile =
     fs.data?.items.find((f) => f.id === task.source) || o?.file;
-  const local = s.local || selectedFile?.local;
+  const local = s.local || project?.local || selectedFile?.local;
   const options =
     channels.data?.items.filter((x: Obj) => x.verified && x.usable) || [];
   const missingDestination =
@@ -253,7 +393,28 @@ export function TaskModal({ d }: { d: Obj }) {
     issue(undefined);
   }
   function schedule(values: Obj) {
-    update({ schedule: { ...s, ...values } });
+    const next = { ...s, ...values };
+    if (onceWorkday && next.repeat === "once" && work) {
+      if (
+        values.start !== undefined &&
+        values.start.slice(0, 10) !== s.start.slice(0, 10)
+      )
+        chooseWork("");
+      else if (values.zone !== undefined || values.exceptDates) {
+        try {
+          next.start = nextWorkdayStart(
+            new Date(),
+            next.zone,
+            s.start.slice(11, 16) || "09:00",
+            work === "6" ? 6 : 5,
+            next.exceptDates,
+          );
+        } catch {
+          /* An incomplete time zone remains editable until preview. */
+        }
+      }
+    }
+    update({ schedule: next });
   }
   async function submit() {
     if (busy) return;
@@ -261,16 +422,21 @@ export function TaskModal({ d }: { d: Obj }) {
     disable(true);
     try {
       if (!plan) {
-        preview(await post("tasks/preview", task));
+        preview(await post("tasks/preview", { ...task, owner: h.user.id }));
         return;
       }
       const saved = await put("tasks/" + (o?.id || "new"), {
         ...task,
+        owner: h.user.id,
         preview: plan.preview,
       });
       cache.setQueryData(["task-saved", h.user.id], saved.id);
       await invalidate("tasks");
       d.onSaved?.();
+      if (d.keepProject) {
+        h.close();
+        return;
+      }
       h.go("tasks");
     } catch (e) {
       issue(e);
@@ -291,12 +457,63 @@ export function TaskModal({ d }: { d: Obj }) {
     >
       <form
         className="taskForm stack"
+        onKeyDown={(e) => {
+          // A held Enter key used for the preview is not a second decision.
+          if (e.key === "Enter" && (e.repeat || e.nativeEvent.isComposing))
+            e.preventDefault();
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
       >
         <fieldset className="stack" disabled={busy}>
+          {!o &&
+            !d.project &&
+            !d.relatedFile &&
+            !d.source &&
+            targets.length > 0 && (
+              <Field label={t("Projekt (optional)", "Project (optional)")}>
+                <select
+                  value={projectId || ""}
+                  onChange={(e) => {
+                    const next = targets.find(
+                      (item) => item.id === e.target.value,
+                    );
+                    update({
+                      source: null,
+                      schedule: {
+                        ...s,
+                        project: next?.id,
+                        changesOnly: false,
+                        ...(next?.local
+                          ? { channel: "internal", destination: null }
+                          : {}),
+                      },
+                    });
+                  }}
+                >
+                  <option value="">{t("Ohne Projekt", "No project")}</option>
+                  {targets.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          {projectId && (
+            <div className="taskTimeChange">
+              <strong>{project?.name}</strong> · {t("Nur für dich", "Only you")}
+              <p>
+                {t(
+                  "Mit dem Projekt verknüpft. Bei Entzug des Zugriffs werden Erinnerungen gestoppt.",
+                  "Linked to this project. Reminders stop when access is revoked.",
+                )}
+              </p>
+              {local && <small>{t("Nur lokal", "Local only")}</small>}
+            </div>
+          )}
           <Field
             label={t(
               "Woran möchtest du erinnert werden?",
@@ -310,14 +527,36 @@ export function TaskModal({ d }: { d: Obj }) {
               onChange={(e) => update({ title: e.target.value })}
             />
           </Field>
-          {parsed.invalid && !s.start && (
+          {parsed.invalid && (!s.start || !s.zone) && (
             <p role="alert">
-              {t(
-                "Wann genau? Wähle den Beginn und prüfe Wiederholung und Ausnahmen. Feiertage bitte einzeln eintragen.",
-                "When exactly? Set a start and check the repeat rule and exceptions. Add holidays individually.",
-              )}
+              {parsed.uncertainZone
+                ? t(
+                    "Welche Zeitzone ist gemeint? Wähle eine Region und prüfe Datum und Uhrzeit dort.",
+                    "Which time zone did you mean? Choose a region and check the local date and time.",
+                  )
+                : parsed.clockConflict
+                  ? t(
+                      "Welche Uhrzeit ist gemeint? Trage für den Beginn eine eindeutige Uhrzeit ein.",
+                      "Which time did you mean? Enter one unambiguous start time.",
+                    )
+                  : t(
+                      "Wann genau? Wähle den Beginn und prüfe Wiederholung und Ausnahmen. Feiertage bitte einzeln eintragen.",
+                      "When exactly? Set a start and check the repeat rule and exceptions. Add holidays individually.",
+                    )}
             </p>
           )}
+          {parsed.explicitZone &&
+            !o &&
+            s.zone === parsed.schedule.zone &&
+            s.zone !== (h.user.prefs.zone || zone()) && (
+              <small>
+                {t(
+                  "Nur für diese Aufgabe gilt die angegebene Zeitzone",
+                  "This time zone applies to this task only",
+                )}{" "}
+                · {s.zone}
+              </small>
+            )}
           <div className="cols">
             <Field label={t("Beginn", "Start")}>
               <input
@@ -409,29 +648,64 @@ export function TaskModal({ d }: { d: Obj }) {
               </Field>
             )}
           </div>
-          {parsed.workdays && s.repeat === "weekly" && (
+          {(onceWorkday || (parsed.workdays && s.repeat === "weekly")) && (
             <Field
               label={t(
                 "Welche Tage zählen als Werktage?",
                 "Which days count as working days?",
               )}
-              hint={t(
-                "Feiertage als Ausnahmen ergänzen.",
-                "Add holidays as exceptions.",
-              )}
+              hint={
+                onceWorkday
+                  ? t(
+                      "Einmalig am nächsten passenden Tag. Feiertage bitte als Ausnahmen ergänzen.",
+                      "Once on the next matching day. Add holidays as exceptions.",
+                    )
+                  : t(
+                      "Feiertage als Ausnahmen ergänzen.",
+                      "Add holidays as exceptions.",
+                    )
+              }
             >
               <select
-                required
+                required={!onceWorkday}
                 value={work}
                 onChange={(e) => {
                   const v = e.target.value;
                   chooseWork(v);
+                  if (onceWorkday) {
+                    if (v)
+                      try {
+                        update({
+                          schedule: {
+                            ...s,
+                            start: nextWorkdayStart(
+                              new Date(),
+                              s.zone,
+                              s.start.slice(11, 16) || "09:00",
+                              v === "6" ? 6 : 5,
+                              s.exceptDates,
+                            ),
+                            weekdays: [],
+                          },
+                        });
+                      } catch {
+                        chooseWork("");
+                        issue(
+                          new Error(t("Zeitzone prüfen", "Check time zone")),
+                        );
+                      }
+                    return;
+                  }
                   schedule({
                     weekdays: Array.from({ length: Number(v) }, (_, i) => i),
                   });
                 }}
               >
-                <option value="">{t("Bitte auswählen", "Choose days")}</option>
+                <option value="">
+                  {onceWorkday
+                    ? t("Datum manuell festlegen", "Choose date manually")
+                    : t("Bitte auswählen", "Choose days")}
+                </option>
                 <option value="5">
                   {t("Montag bis Freitag", "Monday to Friday")}
                 </option>
@@ -441,6 +715,16 @@ export function TaskModal({ d }: { d: Obj }) {
               </select>
             </Field>
           )}
+          {onceWorkday &&
+            parsed.suggestedTime &&
+            s.start.endsWith("T09:00") && (
+              <small>
+                {t(
+                  "09:00 Uhr ist ein Vorschlag. Prüfe die Uhrzeit vor dem Speichern.",
+                  "09:00 is a suggestion. Check the time before saving.",
+                )}
+              </small>
+            )}
           {s.repeat === "weekly" && !needChoice && (
             <div className="row wrap">
               {displayWeekdays(h.user.prefs.startOfWeek).map((i) => (
@@ -499,11 +783,19 @@ export function TaskModal({ d }: { d: Obj }) {
                       t("Zugeordnete Datei", "Attached file")}
                   </option>
                 )}
-              {fs.data?.items.map((f) => (
-                <option value={f.id} key={f.id}>
-                  {f.name}
-                </option>
-              ))}
+              {fs.data?.items
+                .filter(
+                  (f) =>
+                    !projectId ||
+                    (f.project === projectId &&
+                      !f.expires &&
+                      f.actions?.includes("use")),
+                )
+                .map((f) => (
+                  <option value={f.id} key={f.id}>
+                    {f.name}
+                  </option>
+                ))}
             </select>
           </Field>
           {o?.unavailable && !task.source && (
@@ -651,6 +943,24 @@ export function TaskModal({ d }: { d: Obj }) {
                 {plan.schedule.exceptDates.join(", ")}
               </p>
             )}
+            {plan.clock?.map((decision: Obj) => (
+              <p key={decision.wall} className="taskTimeChange">
+                {t("Zeitumstellung", "Clock change")} ·{" "}
+                {decision.wall.replace("T", " ")} ·{" "}
+                {
+                  (
+                    {
+                      first: t("erste Uhrzeit", "first occurrence"),
+                      second: t("zweite Uhrzeit", "second occurrence"),
+                      next: t("verschoben", "shifted"),
+                      skip: t("übersprungen", "skipped"),
+                    } as Obj
+                  )[decision.policy]
+                }
+                {decision.at &&
+                  " → " + occurrenceLabel(decision.at, plan.schedule.zone)}
+              </p>
+            ))}
             {plan.schedule.changesOnly && (
               <p>
                 {t(
@@ -667,6 +977,13 @@ export function TaskModal({ d }: { d: Obj }) {
                     ? t("Dieses Gerät", "This device")
                     : plan.target)}
             </p>
+            {plan.project && (
+              <p>
+                {t("Projekt", "Project")} · {plan.project.name} ·{" "}
+                {t("Nur für dich", "Only you")}
+                {plan.local && " · " + t("Nur lokal", "Local only")}
+              </p>
+            )}
             <p>
               {t("Ohne Modellaufruf", "No model call")} ·{" "}
               {t("Je Zustellung", "Per delivery")} {price(plan.cost)}
@@ -699,7 +1016,9 @@ export function TaskModal({ d }: { d: Obj }) {
             {t("Abbrechen", "Cancel")}
           </button>
           <button
-            disabled={busy || needChoice || missingDestination}
+            disabled={
+              busy || needChoice || missingDestination || !s.zone || !s.start
+            }
             className="primary"
           >
             {plan
@@ -741,10 +1060,16 @@ function TaskHistory({
     done: t("Erledigt", "Completed"),
     prior: t("Bisherige Fassung", "Previous version"),
   };
+  const historical = useData<Obj>(
+    due != null && !a.runs.some((x: Obj) => x.due === due)
+      ? "tasks/" + a.id + "/runs/" + due + "?owner=" + h.user.id
+      : "",
+  );
   const runs =
     due == null
       ? a.runs
       : [
+          ...(historical.data ? [historical.data] : []),
           ...a.runs.filter((x: Obj) => x.due === due),
           ...a.runs.filter((x: Obj) => x.due !== due),
         ];
@@ -752,6 +1077,11 @@ function TaskHistory({
     <Modal title={a.title} close={close} size="medium">
       <div className="taskHistory stack">
         <div>
+          {a.project && (
+            <p>
+              {t("Projekt", "Project")} · {a.project.name}
+            </p>
+          )}
           <p>{scheduleText(a.schedule, h.user.prefs.startOfWeek)}</p>
           <p>
             {t("Letzter Lauf", "Last run")} · {date(a.last, a.schedule.zone)}
@@ -764,15 +1094,27 @@ function TaskHistory({
           </p>
         </div>
         {a.file && (
-          <button
-            onClick={() => {
-              close();
-              h.show(a.file);
+          <Action
+            onRun={async () => {
+              try {
+                const file = await call<Ref>(
+                  "tasks/" +
+                    a.id +
+                    "/file?owner=" +
+                    h.user.id +
+                    "&rev=" +
+                    a.rev,
+                );
+                close();
+                h.show(file);
+              } finally {
+                await invalidate("tasks");
+              }
             }}
           >
             <FileText />
             {a.file.name}
-          </button>
+          </Action>
         )}
         {a.unavailable && (
           <small>
@@ -802,14 +1144,10 @@ function TaskHistory({
         <div>
           <h3>{t("Ausführungen", "Runs")}</h3>
           {!runs.length && <p>{t("Noch kein Lauf.", "No runs yet.")}</p>}
-          {due != null && !runs.some((x: Obj) => x.due === due) && (
-            <p>
-              {t(
-                "Dieser Lauf ist älter als die letzten 50 Einträge.",
-                "This run is older than the last 50 entries.",
-              )}
-            </p>
+          {historical.error && (
+            <Issue error={historical.error} retry={historical.refetch} />
           )}
+          {historical.isFetching && <Busy />}
           {runs.map((r: Obj) => (
             <section key={r.due} className={due === r.due ? "callout" : ""}>
               <strong>
@@ -829,6 +1167,7 @@ function TaskHistory({
                   : ""}
               </p>
               {r.detail.reason && <small>{r.detail.reason}</small>}
+              {r.detail.timeChoice && <small>{r.detail.timeChoice}</small>}
               {r.delivery && (
                 <p>
                   {channelName(r.detail.channel)} · {status(r.delivery.state)}
@@ -847,7 +1186,7 @@ function TaskHistory({
 }
 export function Tasks() {
   const h = useHub(),
-    { data, error } = useData<Obj[]>("tasks", 12000),
+    { data, error } = useData<Obj[]>("tasks?owner=" + h.user.id, 12000),
     [tab, show] = useState("all");
   const [channels, manage] = useState(false);
   const focusKey = ["task-focus", h.user.id],
@@ -879,7 +1218,7 @@ export function Tasks() {
       )
     )
       return;
-    await post("tasks/" + a.id + "/" + k, {
+    await post("tasks/" + a.id + "/" + k + "?owner=" + h.user.id, {
       rev: a.rev,
       minutes,
       confirm: external,
@@ -890,7 +1229,7 @@ export function Tasks() {
     if (
       confirm(t("Aufgabe mit Verlauf löschen?", "Delete task and history?"))
     ) {
-      await del("tasks/" + a.id + "?rev=" + a.rev);
+      await del("tasks/" + a.id + "?rev=" + a.rev + "&owner=" + h.user.id);
       await invalidate("tasks", "notifications");
     }
   }
@@ -985,9 +1324,17 @@ export function Tasks() {
                 <CalendarClock />
                 <div className="entryName">
                   <strong>{a.title}</strong>
+                  {a.project && (
+                    <small>
+                      {t("Projekt", "Project")} · {a.project.name}
+                    </small>
+                  )}
                   <small>
                     <Next a={a} /> · {a.schedule.zone} · {status(a.state)}
                   </small>
+                  {a.state === "paused" && a.runs[0]?.detail?.timeChoice && (
+                    <small>{a.runs[0].detail.timeChoice}</small>
+                  )}
                   {a.runs[0]?.delivery && (
                     <small>
                       {channelName(a.runs[0].detail.channel)} ·{" "}

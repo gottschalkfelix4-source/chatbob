@@ -131,6 +131,49 @@ def run(root):
         context, _, request = messages[-1]["content"].rpartition("\nEND DATA\n")
         prompt = request.lower()
         # Match the requested output schema, independent of the instruction wording.
+        if "markierte wort" in prompt:
+            data = context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n")
+            (source,) = json.loads(data)
+            (part,) = source["parts"]
+            assert part["raw"] == "aufstellen"
+            assert " · " in part["anchor"] and part["anchor"] == source["anchor"]
+            assert "Girlanden" not in context and "Pavillon" not in context
+            assert '{"changes":' in messages[0]["content"]
+            operation = {"target": part["anchor"], "before": "aufstellen", "value": "abbauen"}
+            yield Chunk(json.dumps({"changes": [operation]}), finish="stop")
+            current.events.append("done")
+            return
+        if "pavillon" in prompt:
+            data = context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n")
+            (source,) = json.loads(data)
+            assert source["rev"] == 1 and not source["historical"]
+            part = next(p for p in source["parts"] if "Pavillon aufstellen" in p["text"])
+            if '{"changes":' in messages[0]["content"]:
+                current.events.append("revise")
+                op = {
+                    "target": part["anchor"],
+                    "before": part["raw"],
+                    "value": part["raw"].replace("Pavillon aufstellen", "Pavillon abbauen"),
+                }
+                yield Chunk(json.dumps({"changes": [op]}), finish="stop")
+            else:
+                current.events.append("inspect")
+                yield Chunk("Im Abschnitt Vorbereitung steht Pavillon aufstellen.", finish="stop")
+            current.events.append("done")
+            return
+        if "c3:c4" in prompt:
+            data = context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n")
+            (source,) = json.loads(data)
+            assert source["rev"] == 1 and source["anchor"] == "Material!C3:C4"
+            cells = {item["anchor"]: item["raw"] for item in source["parts"]}
+            ops = [
+                {"target": key, "before": cells[key], "value": 21} for key in ("Material!C3", "Material!C4")
+            ]
+            assert all(op["before"] is None for op in ops)
+            assert '{"changes":' in messages[0]["content"]
+            yield Chunk(json.dumps({"changes": ops}), finish="stop")
+            current.events.append("done")
+            return
         if '{"rows":' in messages[0]["content"]:
             kind, chunks = "fill", customers()
         elif "papier" in prompt:

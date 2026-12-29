@@ -177,3 +177,40 @@ def test_profile_zip_does_not_stream_another_block_after_revocation(event):
                 "[]",
             )
         asyncio.run(download(b, uid, doc, filler))
+
+
+@pytest.mark.parametrize("kind", ["generated", "outputs", "proposal"])
+def test_historical_office_payload_never_becomes_chat_text_in_search_export_copy_or_context(kind):
+    from server.chat import accessible
+
+    with start() as client:
+        uid, other = account(client, "Ada")
+        with db(True) as c:
+            p = identity(c, client)
+            f = make(c, p, "file", "Original.txt", {"ext": "txt"})
+            output = {"id": f["id"], "rev": 1, "name": f["name"]}
+            meta = {
+                "generated": {"generate": "xlsx", "generated": output},
+                "outputs": {"outputs": [output]},
+                "proposal": {"proposal": "missing", "proposalState": "rejected"},
+            }[kind]
+            obj, leaf = branch(c, p, meta)
+            grant(c, obj, "user", uid, ["view"])
+            chat = obj["id"]
+            original = c.one("SELECT * FROM messages WHERE id=?", leaf)
+            if kind != "proposal":
+                c.run("UPDATE resources SET deleted=1 WHERE id=?", f["id"])
+
+            def verify(value):
+                assert "Geheimes Rechenergebnis" not in str(value)
+                assert "Original.txt" not in str(value)
+
+            verify(accessible(c, p, original))
+            verify(context(c, p, chat, leaf))
+            verify(exports.portable(c, p, original))
+            fork = copy_chat(c, p, obj, leaf)
+            verify(c.all("SELECT text FROM messages WHERE chat=?", fork["id"]))
+            assert leaf not in {x["id"] for x in links.candidates(c, p, chat, leaf)}
+        verify(ok(client.get(f"/api/chats/{chat}")))
+        verify(ok(other.get(f"/api/chats/{chat}")))
+        verify(ok(client.get(f"/api/items/{chat}/impact")))

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from server import chat, main, network, tools
 from server.db import migrate
 from server.protocols import Chunk
-from tests.helpers import ok, provider, start
+from tests.helpers import account, ok, provider, start
 from tests.test_assistants import review, run_trial, save, share
 from tests.test_extension_directory import LOCAL, release, template
 from tests.test_tools import create
@@ -47,6 +47,12 @@ def seed():
             ok(share(a, obj, "all", audience="group"))
             if name == "Projektnotiz":
                 release(a, obj)
+        obj = template(a, "Teamkalender")
+        for name in ("Irma", "Lin"):
+            uid, _ = account(a, name)
+            ok(share(a, obj, uid))
+        team = ok(a.post("/api/admin/groups", json={"name": "Seminar"}))["id"]
+        ok(share(a, obj, team, audience="group"))
         obj = save(
             a, model, description="Antwortet mit kurzen Sätzen und schlägt einen nächsten Schritt vor."
         )

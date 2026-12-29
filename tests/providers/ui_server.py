@@ -1,0 +1,108 @@
+"""One temporary instance, no gateway, no seeded secrets, no external calls."""
+
+import os
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import uvicorn
+from fastapi import HTTPException
+from fastapi.staticfiles import StaticFiles
+
+
+def run(root, first=False):
+    for name in list(os.environ):
+        if name.startswith("CHATBOB_"):
+            del os.environ[name]
+    os.environ["CHATBOB_DATA"] = root
+    os.environ["CHATBOB_BRIDGE"] = str(Path(root) / "missing.sock")
+    if first:
+        os.environ["CHATBOB_SETUP_CODE"] = "synthetic-setup-only-42"
+    from server import chat, main, protocols, providers
+    from server.db import migrate
+
+    from ..helpers import ok, provider, start
+
+    main.ROOT = Path(__file__).resolve().parents[2] / ".local" / "provider-ui"
+    assets = main.ROOT / "dist"
+    if not (assets / "index.html").is_file():
+        raise RuntimeError("Build with --outDir .local/provider-ui/dist first.")
+    main.app.router.routes[:] = [r for r in main.app.router.routes if getattr(r, "name", "") != "web"]
+    main.app.mount("/", StaticFiles(directory=assets), name="web")
+    migrate()
+    port = 18447 if first else 18449
+    a = None if first else start()
+    base = f"http://127.0.0.1:{port}/mock/"
+
+    async def resolve(url, internal=False):
+        assert internal and url.startswith(base)
+        return ["127.0.0.1"]
+
+    async def listing(cfg, key, url, method, guard):
+        assert url.startswith(base) and method == "GET"
+        guard()
+        if url == base + "manual/team/v1/models":
+            raise HTTPException(502, "Anbieter verweigert Zugriff")
+        return {
+            "data": [
+                {
+                    "id": "local/sample",
+                    "mode": "chat",
+                    "max_input_tokens": 1048576,
+                    "max_output_tokens": 65536,
+                    "supported_parameters": ["temperature", "top_p"],
+                },
+                {"id": "extra/" + cfg["url"].split("/")[-1], "mode": "chat"},
+            ]
+        }
+
+    async def reply(cfg, key, mid, messages, settings, guard, stream):
+        if cfg["url"] == base + "manual/team/v1":
+            assert mid == "local/sample" and not stream
+        else:
+            assert cfg["url"] == base + "probe" and mid == "local/sample" and settings["max_tokens"] == 16
+        assert messages == [{"role": "user", "content": "Answer briefly: 2+3=?"}]
+        guard()
+        yield protocols.Chunk("5", {"prompt_tokens": 12, "completion_tokens": 1}, "stop")
+
+    async def conversation(cfg, key, mid, messages, settings, guard, stream):
+        assert cfg["url"] == base + "manual/team/v1" and mid == "local/sample"
+        assert messages[-1] == {"role": "user", "content": "Wie viel ist 2 + 3?"}
+        guard()
+        yield protocols.Chunk(
+            "Werkstattprobe ergibt fünf.", {"prompt_tokens": 14, "completion_tokens": 5}, "stop"
+        )
+
+    def reject(*args, **kwargs):
+        raise AssertionError("Unexpected provider")
+
+    providers.resolve = resolve
+    protocols.get_json = listing
+    protocols.stream_response = reply
+    chat.stream_response = conversation
+    protocols.request = reject
+    for name in () if first else ("Nord", "Sued", "Vorschau", "Probe", "Sperre"):
+        path = name.lower()
+        co, _ = provider(
+            a,
+            base + path,
+            name=name,
+            exact="local/sample",
+            manual={
+                "params": {"temperature": 0.7},
+                "priceIn": 10,
+                "priceOut": 20,
+                "output": 16,
+                "limits": {"messages": 1},
+            }
+            if path == "probe"
+            else {"params": {"temperature": 0.7}},
+        )
+        if path in ("sued", "vorschau"):
+            ok(a.post("/api/connections/" + co + "/probe", json={}))
+    uvicorn.run(main.app, host="127.0.0.1", port=port, access_log=False, log_level="warning")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="chatbob-provider-") as workdir:
+        run(workdir, first="--first" in sys.argv)

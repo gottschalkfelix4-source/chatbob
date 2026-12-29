@@ -103,7 +103,15 @@ class Plan(Strict):
 
 class Request(Strict):
     plan: Plan
-    offset: int = Field(default=0, ge=0, le=50000)
+    offset: int = Field(default=0, ge=0, le=MAX_CELLS)
+
+
+class Details(Request):
+    """A point number refers to the signed, sorted list, not to an arbitrary column query."""
+
+    signature: str = Field(pattern=r"^[a-f0-9]{64}$")
+    point: int | None = Field(default=None, ge=0, lt=MAX_GROUPS)
+    reason: Literal["", "empty", "totals", "duplicates", "join", "missing", "filtered", "invalid"] = ""
 
 
 class Export(Strict):
@@ -118,6 +126,8 @@ class Row:
     index: int
     values: dict
     right: int | None = None
+    bucket: str | None = None
+    measure: int | float | None = None
 
 
 @dataclass
@@ -254,6 +264,9 @@ def source_info(c, p, source, saving=False):
         require(c, p, obj["id"], "file", "download")
         if obj["project"]:
             require(c, p, obj["project"], "project", "edit")
+    can_save = allowed(c, p, obj, "download") and {"export", "upload"} <= p.rights
+    if obj["project"] and can_save:
+        can_save = allowed(c, p, require(c, p, obj["project"], "project"), "edit")
     detail = {
         "id": obj["id"],
         "name": obj["name"],
@@ -264,7 +277,8 @@ def source_info(c, p, source, saving=False):
         "expires": obj["expires"],
         "hash": row["hash"],
         "options": obj["meta"].get("options", {}),
-        "canSave": allowed(c, p, obj, "download") and {"export", "upload"} <= p.rights,
+        "canView": allowed(c, p, obj, "view"),
+        "canSave": can_save,
     }
     return detail, obj, row
 
@@ -393,7 +407,7 @@ def aggregate(values, stat):
     return min(values) if stat == "min" else max(values)
 
 
-def summarize(p, plan):
+def summarize(p, plan, *, on_exclusion=None):
     main = load(p, plan.source)
     frames = [main]
     columns = main.columns.copy()
@@ -417,10 +431,12 @@ def summarize(p, plan):
             return columns[col]
         return f"{col} ({columns[col]})"
 
-    def explain(row, reason, value=""):
+    def explain(row, reason, value="", column=""):
         counts[reason] += 1
         if len(samples) < 30:
             samples.append({"row": row.index, "reason": reason, "value": display(value)[:100]})
+        if on_exclusion is not None:
+            on_exclusion(Row(row.index, values, other_index), reason, column)
 
     if plan.trim:
         trace.append("Leerzeichen am Anfang und Ende von Textfeldern entfernt.")
@@ -492,6 +508,7 @@ def summarize(p, plan):
     text_size = 0
     for row in main.rows:
         values = clean(row.values)
+        other_index = None
         if not any(not blank(v) for v in values.values()):
             explain(row, "empty")
             continue
@@ -504,7 +521,7 @@ def summarize(p, plan):
             "subtotal",
             "zwischensumme",
         ):
-            explain(row, "totals", values.get("A"))
+            explain(row, "totals", values.get("A"), "A")
             continue
         if plan.unique:
             signature = tuple(values.get(k) for k in main.columns)
@@ -512,7 +529,6 @@ def summarize(p, plan):
                 explain(row, "duplicates")
                 continue
             seen.add(signature)
-        other_index = None
         if join:
             match = lookup.get(key(values.get(join.left), join.fold))
             if match:
@@ -522,7 +538,7 @@ def summarize(p, plan):
             else:
                 counts["unmatched"] += 1
                 if join.how == "inner":
-                    explain(row, "join", values.get(join.left))
+                    explain(row, "join", values.get(join.left), join.left)
                     continue
         if calc:
             a = number(values.get(calc.left), decimals[calc.left])
@@ -532,13 +548,13 @@ def summarize(p, plan):
                 counts["calculationErrors"] += 1
         missing = next((k for k in plan.dropMissing if blank(values.get(k))), None)
         if missing:
-            explain(row, "missing", label(missing))
+            explain(row, "missing", label(missing), missing)
             continue
         failed = next(
             (f for f in plan.filters if not matches(f, values.get(f.column), decimals[f.column])), None
         )
         if failed:
-            explain(row, "filtered", values.get(failed.column))
+            explain(row, "filtered", values.get(failed.column), failed.column)
             continue
         text_size += sum(len(v) for v in values.values() if isinstance(v, str))
         check(text_size <= 4000000, "Zu viele Textdaten · Auswahl oder Verknüpfung eingrenzen", 413)
@@ -546,16 +562,29 @@ def summarize(p, plan):
         value = values.get(plan.metric) if plan.metric else 1
         numeric = number(value, decimals.get(plan.metric, main.decimal))
         if blank(value) or plan.aggregate != "count" and numeric is None:
-            explain(row, "invalid", value)
+            explain(row, "invalid", value, plan.metric)
             continue
-        name = display(values.get(plan.group)) or "(leer)" if plan.group else "Gesamt"
+        name = display(values.get(plan.group)) if plan.group else "Gesamt"
         check(len(name) <= 300, "Gruppenname zu lang · andere Spalte wählen", 422)
-        groups[name].append(numeric if plan.aggregate != "count" else 1)
+        measurement = numeric if plan.aggregate != "count" else 1
+        groups[name].append(measurement)
+        rows[-1].bucket = name
+        rows[-1].measure = scalar(measurement)
         check(
             len(groups) <= MAX_GROUPS, "Mehr als 1.000 Gruppen · Filter oder kleinere Kategorie wählen", 413
         )
+    # Never merge a genuine "(leer)" value with the empty group.
+    empty_label = "(leer)"
+    if "" in groups:
+        suffix = 1
+        while empty_label in groups:
+            suffix += 1
+            empty_label = f"(leer) · {suffix}"
+        for row in rows:
+            if row.bucket == "":
+                row.bucket = empty_label
     grouped = [
-        {"label": k, "value": scalar(aggregate(v, plan.aggregate)), "count": len(v)}
+        {"label": k or empty_label, "value": scalar(aggregate(v, plan.aggregate)), "count": len(v)}
         for k, v in groups.items()
     ]
     if plan.order != "original":
@@ -592,9 +621,11 @@ def summarize(p, plan):
 
 
 @router.get("/analysis/files")
-def files(p: User):
+def files(p: User, project: str | None = None):
     p.need("office")
     with db() as c:
+        if project is not None:
+            require(c, p, project, "project", "view")
         return [
             {
                 "id": x["id"],
@@ -606,7 +637,7 @@ def files(p: User):
                 "local": policy_local(c, x),
             }
             for x in listing(c, p, "file", "use", temp=True)
-            if x["meta"]["ext"] in SUPPORTED
+            if x["meta"]["ext"] in SUPPORTED and (project is None or x["project"] == project)
         ]
 
 
@@ -625,20 +656,57 @@ def inspect_table(source: Source, p: User):
     }
 
 
+def sample_row(data, row):
+    return {
+        "row": row.index,
+        "right": row.right,
+        "values": [display(row.values.get(col["id"]))[:300] for col in data["columns"]],
+    }
+
+
 @router.post("/analysis/run")
 def run(body: Request, p: User):
     frames, data, rows = summarize(p, body.plan)
     with db() as c:
         ensure(c, p, frames, body.plan)
-    sample = [
-        {
-            "row": row.index,
-            "right": row.right,
-            "values": [display(row.values.get(col["id"]))[:300] for col in data["columns"]],
-        }
-        for row in rows[body.offset : body.offset + PAGE]
-    ]
+    sample = [sample_row(data, row) for row in rows[body.offset : body.offset + PAGE]]
     return {**data, "rows": sample, "offset": body.offset, "page": PAGE}
+
+
+@router.post("/analysis/details")
+def details(body: Details, p: User):
+    """Recompute the original analysis. Keep at most one page of excluded rows."""
+    check(body.point is None or not body.reason, "Gruppe oder Ausschlussgrund wählen", 422)
+    excluded = []
+    count = 0
+
+    def collect(row, reason, column):
+        nonlocal count
+        if body.reason and reason != body.reason:
+            return
+        if body.offset <= count < body.offset + PAGE:
+            excluded.append((row, reason, column))
+        count += 1
+
+    frames, data, rows = summarize(p, body.plan, on_exclusion=collect if body.point is None else None)
+    check(body.signature == data["signature"], "Analyse geändert · erneut auswerten", 409)
+    if body.point is not None:
+        check(body.point < len(data["groups"]), "Datenpunkt nicht vorhanden", 422)
+        point = data["groups"][body.point]
+        count = point["count"]
+        selected = [r for r in rows if r.bucket == point["label"]]
+        sample = [
+            {**sample_row(data, row), "measure": row.measure}
+            for row in selected[body.offset : body.offset + PAGE]
+        ]
+    else:
+        sample = [
+            {**sample_row(data, row), "reason": reason, "column": column}
+            for row, reason, column in excluded
+        ]
+    with db() as c:
+        ensure(c, p, frames, body.plan)
+    return {"rows": sample, "offset": body.offset, "page": PAGE, "count": count}
 
 
 @router.post("/analysis/save")

@@ -36,15 +36,15 @@ def endpoint(o, action="status"):
 
 def share(a, obj, target, actions=None, audience="user"):
     path = "/api/items/" + obj["id"]
-    impact = ok(a.get(path + "/impact"))
+    request = {
+        "audience": audience,
+        "target": target,
+        "actions": actions if actions is not None else ["view", "use"],
+    }
+    checked = a.post(path + "/share/review", json=request)
     return a.post(
         path + "/share",
-        json={
-            "audience": audience,
-            "target": target,
-            "actions": actions if actions is not None else ["view", "use"],
-            "impact": impact["version"],
-        },
+        json={**request, "impact": checked.json().get("version")},
     )
 
 

@@ -1,8 +1,51 @@
 # T27 · Upgrade, Rückfall und Wiederherstellung
 
+## Linux-Probe von 0.6.1 auf 0.7.0 am 29. Dezember 2026
+
+**Beide Läufe endeten mit `T27 OK`.** Der [Prüftreiber](../tests/ops_upgrade.py) lud die Serverquellen von 0.6.1 aus dem lokalen Release-Commit `78ec5e548d5a49011c90d939cdf7d8161c7e143f`. Als Ziel dienten nacheinander die beiden lokal gebauten Linux-Images für AMD64. Nach Aktualisierung der Oberfläche durchlief RC2 alle Schritte erneut. Der Server meldete jeweils vor dem Upgrade 0.6.1 und danach 0.7.0. Beide Fassungen liefen in getrennten Prozessen mit Python 3.12.16 und SQLite 3.46.1 aus dem jeweiligen Ziel-Image. Für den älteren Stand prüft das Verfahren die Kompatibilität der Serverquellen auf der neuen Laufzeit.
+
+| Prüfobjekt | Kennung |
+|---|---|
+| Lokales App-Image 0.7.0 RC1 | `sha256:4acc4608b8158a95ef3eea5a6aab31ad787e684313dff14ec80bbdfe79a74048` |
+| Lokales App-Image 0.7.0 RC2 | `sha256:1b003cd055c2fd8b5d7bdb73e08f7b1a64f8d3448ef5603460b640759d7c68f3` |
+| Pfade und Inhalte der Serverquellen beider Images, SHA-256 nach dem Verfahren des Prüftreibers | `e9166600704c06b4f03ac6089bfec8536ea9c4181ad925e8aaac0c0e35ce100c` |
+
+Jeder Lauf verwendete nur synthetische Daten in einem eigenen flüchtigen Arbeitsverzeichnis. Die Container hatten keine Netzwerkverbindung, keine Hostverzeichnisse und keine Bestandsvolumes. Die lokalen Image-IDs beschreiben die geprüften Builds. Ein separat veröffentlichtes Image kann eine andere Kennung haben. Die folgenden Beobachtungen gelten für jeden der beiden Läufe.
+
+- **Upgrade und Rückweg.** Nach zwei Starts unter 0.7.0 stimmten Profil, privater Verlauf, Dateifreigabe und beide XLSX-Prüfsummen. Beide Versionen verwenden Schema 3. Für den Rückfall startete 0.6.1 ausschließlich auf einem getrennt wiederhergestellten Stand von vor der Umstellung. Die Aufgabe war pausiert. Das erneute Upgrade dieses Stands gelang. Ein Wechsel zu 0.6.1 auf der bereits weitergeschriebenen Datenbank wurde bewusst ausgelassen.
+- **Vier Wiederherstellungen.** Je ein älteres und ein neueres Inhaltsarchiv wurden mit dem aktuellen Rechtestand sowohl aus einer laufenden Testinstanz als auch mit getrenntem Rechte- und Tresorarchiv wiederhergestellt. Das neuere Inhaltsarchiv mit dem veralteten Rechtestand lehnte die Anwendung ab. Zurückgezogene Rechte, gelöschte Dateien und vergessene Erinnerungen blieben gesperrt. Die neueren Archive bewahrten beide Revisionen der Teamnotiz und den Beitrag für das berechtigte Konto.
+- **Kontentrennung und Zustellung.** Nach jeder Wiederherstellung sah nur das zugehörige Konto die frühere Buchung von 0,18 EUR und die später erfasste Schätzung von 0,12 USD. Sitzungen, Tickets, letzte Dateiaufrufe, externe Zustellkanäle und ausstehende Zustellversuche waren leer. Zwei weitere Prüfungen derselben Fälligkeit erzeugten weder einen zweiten Lauf noch eine zusätzliche Benachrichtigung.
+
+Zum Wiederholen im Projektverzeichnis muss der obige Commit lokal vorliegen. `CHATBOB_IMAGE` auf die lokale Image-ID oder den lokalen Namen des gewünschten Ziel-Images setzen.
+
+~~~sh
+uv run --offline --frozen python -m tests.ops_upgrade --source-commit 78ec5e548d5a49011c90d939cdf7d8161c7e143f --candidate-image "${CHATBOB_IMAGE:?Lokales Ziel-Image angeben}"
+~~~
+
+**Abgleich mit RC4.** Die letzte Browserkorrektur stabilisiert die Markdown-Vorschau beim Schreiben und die Tastatursteuerung beim Schließen von Menüs. Das lokale RC4-Image `sha256:8c0eb278dd6c34558ec63630409a2ac1237544f447dc557b77625b24c22331f7` enthält dieselben 98 Serverdateien wie RC2. Der oben geprüfte Backend-Stand blieb erhalten. Alle 136 Dateien der Weboberfläche stimmten mit einem unabhängigen Vite-Build überein. Die [Gesamtprüfsumme der Webausgabe](OPERATIONS-TESTS.md#lokaler-release-kandidat-070) lautete `5b6671f9903539fe407bb57cd1a432c530ce27c2700fbd559db2a60dd47a432d`. Alle 351 Frontend-Tests bestanden. Für RC4 wurde T27 nicht erneut ausgeführt.
+
+## Frühere Prüfungen
+
 **Prüfstand 28. Dezember 2026** · Der neue Server migrierte zwei getrennte Ausgangsbestände von Schema 1 und 2 auf Schema 3. Beide alten Server wiesen die aktualisierte Datenbank ab. Auf dem separat gesicherten alten Stand gelang jeweils der Rückfall und anschließend das erneute Upgrade. Alle acht Wiederherstellungen bewahrten die geprüften Sperren und Löschentscheidungen. Die bereits bearbeitete Fälligkeit wurde je Instanz genau einmal zugestellt.
 
-## Aufbau
+## Zusätzliche Probe mit 0.6.1 vom 29. Dezember 2026
+
+Der lokale Quellstand von **0.6.1** am Commit `78ec5e548d5a49011c90d939cdf7d8161c7e143f` lief mit dem aktuellen Entwicklungsstand in getrennten Verzeichnissen und Python-Prozessen. Der erste Lauf verwendete Python 3.12.14 und SQLite 3.53.1 unter Windows. Er endete mit `T27 OK`. Die Prüfsumme über Pfade und Inhalte der aktuellen Serverquellen dieses Laufs lautete `44dc03f3736ae07f299355ab09877c63ac7c9aa04d1b21cfed3d4cc211c7814f`. Dieser Lauf belegt die Quellkompatibilität vor Erstellung des neuen Release-Images.
+
+Beide Generationen verwenden Schema 3. Der ältere Server wurde ausschließlich mit dem gesonderten gesicherten Stand gestartet. Ein identischer SQLite-Schemawert garantiert keine Rückwärtskompatibilität der Rechteprüfung. Die jüngere Version lehnte den veralteten Rechtestand zum jüngeren Inhaltsarchiv anhand des Sicherungszeitpunkts ab. Vier unabhängige Wiederherstellungen mit aktuellem Rechtestand bewahrten die geprüften Zugriffs- und Vergessensentscheidungen, die beiden XLSX-Dateihashes und die einmalige Aufgabenzustellung. In jeder wiederhergestellten Instanz blieben die zuletzt geöffneten Dateien, Zustellkanäle und Zugangstickets leer. Zusätzlich bestanden 58 isolierte Prüfungen in 44,82 Sekunden.
+
+**Verbrauch beim Rückspielen.** In einem zweiten Quelllauf mit der Server-Prüfsumme `c78516a7a6e1228960ad946d1894cdb0564029c327ea93e3409ae5eb36e67452` meldete die Boot-Antwort des Entwicklungsstands noch 0.6.1. Für ein synthetisches Konto gab es eine alte Buchung von 0,18 EUR mit der Währung aus der gespeicherten Antwort. Erst nach beiden Inhaltssicherungen kam ein neuer geschätzter Verbrauch von 0,12 USD hinzu. Alle vier Wiederherstellungen mit aktuellem Rechtestand zeigten beide Beträge getrennt beim richtigen Konto und keinen beim zweiten Nutzer. Der Rückweg über den getrennten früheren Stand enthielt nur den damaligen Euro-Betrag. Der Test erzeugt die Buchungsbelege direkt in der Testdatenbank und führt keine kostenpflichtige Aktion aus.
+
+Zum Wiederholen muss der vollständige, vertrauenswürdige Release-Commit bereits lokal vorliegen. `--source-commit` übernimmt nur die Python- und SQL-Dateien unter `server/` aus einem lokalen Git-Archiv. Es werden keine Arbeitsdateien ausgecheckt. Der [innere Testtreiber](../tests/ops_upgrade_runner.py) startet jedes Testszenario mit separater Datenablage ohne Zugang der App zu bestehenden Konfigurationsvariablen.
+
+```sh
+uv run --offline --frozen python -m tests.ops_upgrade --source-commit 78ec5e548d5a49011c90d939cdf7d8161c7e143f
+uv run --offline --frozen pytest -q tests/test_ops_restore.py tests/test_memory_privacy.py tests/test_team.py tests/test_account_revisions.py
+```
+
+Für den Test eines bereits lokal vorhandenen Ziel-Images dem ersten Befehl zusätzlich `--candidate-image IMAGE` anhängen und `IMAGE` durch den lokalen Namen oder die Image-ID ersetzen. Der Treiber löst den Namen in die lokale ID auf und verwendet den Anwendungsstand des Containers als Ziel. Beide Fassungen laufen dann mit seiner Python-Laufzeit. Der Container erhält weder Netzwerk noch Hostverzeichnisse oder bestehende Volumes.
+
+## Aufbau der Ausgangstests mit Schema 1 und 2
 
 | Ausgangsstand | Lokale Linux-Referenz für AMD64 | Lokale Image-ID |
 |---|---|---|

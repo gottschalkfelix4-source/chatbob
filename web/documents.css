@@ -483,83 +483,6 @@
   border-bottom: none;
   white-space: nowrap;
 }
-.chart {
-  margin: 12px 0;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: auto;
-  background: var(--paper);
-}
-.gridScroll .chart {
-  position: absolute;
-  top: calc(7 * var(--chart-row, 32px));
-  left: 18px;
-  width: min(460px, calc(100% - 36px));
-  z-index: 1;
-}
-.gridScroll:has(.cells tr:nth-child(20)) .chart,
-.gridScroll .chart + .chart {
-  position: relative;
-  top: auto;
-}
-.chart figcaption {
-  text-align: center;
-  font-weight: 600;
-}
-.plot {
-  display: flex;
-  gap: 10px;
-  height: 170px;
-  align-items: flex-end;
-  border-bottom: 1px solid var(--edge);
-  margin: 8px auto 28px;
-}
-.column {
-  height: 100%;
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  flex-direction: column;
-  flex: 1;
-  position: relative;
-  min-width: 34px;
-}
-.column .bar {
-  position: relative;
-  background: var(--accent);
-  width: min(63px, 70%);
-  display: flex;
-  justify-content: center;
-}
-.column b {
-  position: absolute;
-  bottom: -24px;
-  max-width: 100%;
-  font-size: 13px;
-  font-weight: 480;
-}
-.bar span {
-  font-size: 13px;
-  position: absolute;
-  top: -21px;
-}
-.chart details {
-  font-size: 13px;
-  color: var(--muted);
-}
-.chart summary {
-  cursor: pointer;
-}
-.chart table {
-  width: 100%;
-}
-.chart th {
-  text-align: left;
-}
-.chart td {
-  text-align: right;
-}
 .paperScroll,
 .pdfScroll,
 .slideStage,
@@ -641,7 +564,10 @@
   flex-shrink: 0;
 }
 .slideStrip button {
-  height: 65px;
+  min-height: 65px;
+  height: auto;
+  display: block;
+  text-align: left;
   font-size: 12px;
   margin: 0 0 9px;
   width: 100%;
@@ -653,9 +579,124 @@
 .slideStrip button.current {
   border-color: var(--accent);
 }
-.slideStrip button b {
+.slideStrip button[draggable="true"] {
+  cursor: grab;
+}
+.slideStrip button.dropTarget {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.formatBar .layoutPreset {
+  width: clamp(90px, 18cqw, 160px);
+  text-overflow: ellipsis;
+}
+.slideDetail select {
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.slideShow .slideCanvas {
+  margin: auto;
+}
+.slideShow .row {
+  padding-top: 8px;
+}
+.slideShow:fullscreen {
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 10px;
+}
+.slideShow:fullscreen .slideStage {
+  background: none;
+  padding: 0;
+}
+.slideShow .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.slideChartTitle {
+  text-align: center;
+  place-self: center;
+  font-size: 1.15em;
+}
+.slideChartInput {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 32px;
+  gap: 8px;
+  align-items: center;
+}
+.slideChartLine {
+  display: contents;
+}
+.slideChartLine input {
+  width: 100%;
+  min-width: 0;
+}
+.slideStrip button span {
+  display: block;
+  margin-top: 4px;
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.slideStrip .slideMini {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: white;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.slidePoints {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 5px 8px;
+  min-width: 0;
+  margin: 0;
+}
+.slidePoints legend {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 4px;
   overflow-wrap: anywhere;
+}
+.slidePoints :is(label, div) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(74px, 40%);
+  gap: 8px;
+  align-items: center;
+  padding: 4px;
+  font-size: 14px;
+}
+.slidePoints span {
+  overflow-wrap: anywhere;
+}
+.slidePoints input {
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+  font-size: 15px;
+  min-height: 30px;
+  padding: 5px 8px;
+  font-variant-numeric: tabular-nums;
+}
+.slidePoints .pointSelected input {
+  border-color: var(--accent);
+}
+.slidePoints .pointChanged {
+  background: var(--tint);
+}
+.slidesLayout .slideStage {
+  flex: 0 0 auto;
+}
+.formatBar:has(.layoutPreset) > span {
+  white-space: nowrap;
 }
 .slideDetail {
   flex: 1;
@@ -667,6 +708,7 @@
   container-type: inline-size;
 }
 .slideCanvas {
+  container-type: inline-size;
   position: relative;
   background: white;
   color: #1c1917;
@@ -696,6 +738,57 @@
 .slideObject:disabled {
   opacity: 1;
 }
+.slideObject.moving {
+  user-select: none;
+  cursor: grabbing;
+  z-index: 2;
+  outline: 1px solid var(--accent);
+}
+.slideObject.slideTable table {
+  table-layout: fixed;
+  border-collapse: collapse;
+  border: 0;
+  height: 100%;
+}
+.slideTable tr {
+  background: #e8f0f5;
+}
+.slideTable tr:nth-child(even) {
+  background: #d6e5ec;
+}
+.slideTable tr:first-child {
+  background: #28465c;
+  color: #fff;
+  font-weight: 600;
+}
+.slideTable td {
+  border: 1px solid white;
+  padding: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.slideTable td button {
+  display: block;
+  text-align: left;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.2em 0.4em;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.slideTable td button[aria-pressed="true"],
+.slideTable td button:hover {
+  box-shadow: inset 0 0 0 2px #389be9;
+}
+.slideTable td.changed {
+  background: #e0f7df;
+  color: #146325;
+}
 .slideObject img {
   width: 100%;
   height: 100%;
@@ -714,7 +807,7 @@
 }
 .slideChartRow {
   display: grid;
-  grid-template-columns: 26% 1fr 16%;
+  grid-template-columns: 26% 1fr 21%;
   gap: 2%;
   align-items: center;
   text-align: right;
@@ -847,6 +940,21 @@
   flex: 1;
   padding: 12px;
 }
+.sourceText {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-family: var(--mono);
+  line-height: 1.65;
+  tab-size: 2;
+}
+.sourceText mark,
+.paragraph mark {
+  color: #211607;
+  background-color: #ffe295;
+  border-radius: 2px;
+}
 .textEditor textarea {
   font-family: var(--mono);
   font-size: inherit;
@@ -943,15 +1051,6 @@
   .wordPage {
     padding-left: 12%;
   }
-}
-.gridScroll .chart {
-  z-index: 5;
-  left: 54px;
-  width: min(460px, calc(100% - 70px));
-}
-.gridScroll .chart + .chart {
-  position: relative;
-  margin: 0 12px;
 }
 .diffEdit {
   display: grid;

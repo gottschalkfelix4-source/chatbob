@@ -66,6 +66,8 @@ self.addEventListener("push", (event) => {
         proof,
       });
       if (!permitted?.ok || !permitted.display || !permitted.channel) return;
+      // The permit response may finish after a sign-out or a new login.
+      if (!(await stillConnected(permitted.channel))) return;
       const en = self.navigator.language.toLowerCase().startsWith("en");
       const tag = "chatbob-" + id;
       const data = {

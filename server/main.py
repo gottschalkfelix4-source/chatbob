@@ -25,6 +25,7 @@ from . import (
     exports,
     helpers,
     imports,
+    library,
     links,
     media,
     oidc,
@@ -83,36 +84,51 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
-@app.middleware("http")
-async def boundary(request: Request, call_next):
-    path = request.url.path
+def rejected(request: Request):
+    path = request.scope["path"]
+    if not path.startswith(PREFIX + "/api/"):
+        return None
     site = request.headers.get("sec-fetch-site", "")
     auth_header = request.headers.get("authorization", "")
+    if len(request.headers.getlist("authorization")) > 1:
+        return JSONResponse({"detail": "Genau eine Anmeldung verwenden"}, 401)
+    if auth_header and not path.startswith(PREFIX + "/api/v1/"):
+        return JSONResponse({"detail": "API-Zugang nur unter /api/v1"}, 403)
+    if path.startswith(PREFIX + "/api/v1/") and not auth_header:
+        return JSONResponse({"detail": "Persönlicher API-Schlüssel erforderlich"}, 401)
+    if site == "cross-site":
+        return JSONResponse({"detail": "Ungültige Herkunft"}, 403)
+    if request.method not in ("GET", "OPTIONS", "HEAD") and not auth_header:
+        if request.headers.get("x-chatbob") != "1" or site == "same-site":
+            return JSONResponse({"detail": "Ungültige Anfrage"}, 403)
+        origin = request.headers.get("origin")
+        if origin and origin.rstrip("/") != os.environ.get(
+            "CHATBOB_ORIGIN", str(request.base_url).rstrip("/")
+        ).rstrip("/"):
+            return JSONResponse({"detail": "Ursprung prüfen"}, 403)
+    if int(request.headers.get("content-length", "0")) > 50 * 1024 * 1024:
+        return JSONResponse({"detail": "Anfrage zu groß"}, 413)
+    return None
+
+
+@app.middleware("http")
+async def boundary(request: Request, call_next):
     code = ident()[:12]
     try:
-        if path.startswith(PREFIX + "/api/"):
-            if auth_header and not path.startswith(PREFIX + "/api/v1/"):
-                return JSONResponse({"detail": "API-Zugang nur unter /api/v1"}, 403)
-            if path.startswith(PREFIX + "/api/v1/") and not auth_header:
-                return JSONResponse({"detail": "Persönlicher API-Schlüssel erforderlich"}, 401)
-            if site == "cross-site":
-                return JSONResponse({"detail": "Ungültige Herkunft"}, 403)
-            if request.method not in ("GET", "OPTIONS", "HEAD") and not auth_header:
-                if request.headers.get("x-chatbob") != "1" or site == "same-site":
-                    return JSONResponse({"detail": "Ungültige Anfrage"}, 403)
-                origin = request.headers.get("origin")
-                if origin and origin.rstrip("/") != os.environ.get(
-                    "CHATBOB_ORIGIN", str(request.base_url).rstrip("/")
-                ).rstrip("/"):
-                    return JSONResponse({"detail": "Ursprung prüfen"}, 403)
-            if int(request.headers.get("content-length", "0")) > 50 * 1024 * 1024:
-                return JSONResponse({"detail": "Anfrage zu groß"}, 413)
-        response = await call_next(request)
+        response = rejected(request)
+        if response is None:
+            response = await call_next(request)
     except Exception as exc:  # noqa: BLE001 - the HTTP boundary must never echo raw exception data
         log.error("request %s %s", code, type(exc).__name__)
         with suppress(Exception), db(True) as c:
             c.audit(None, "request.error", None, type(exc).__name__, code)
         response = JSONResponse({"detail": "Verarbeitung fehlgeschlagen · " + code}, 500)
+    else:
+        if response.status_code >= 500:
+            from .ops_metrics import http_category
+
+            with suppress(Exception), db(True) as c:
+                c.audit(None, "request.error", None, http_category(response.status_code), code)
     response.headers.update(
         {
             "Content-Security-Policy": "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'",
@@ -120,7 +136,9 @@ async def boundary(request: Request, call_next):
             "Referrer-Policy": "no-referrer",
             "X-Frame-Options": "DENY",
             "Permissions-Policy": "microphone=(self), camera=(self), display-capture=(self), geolocation=()",
-            "Cache-Control": "no-store",
+            "Cache-Control": "no-store, no-transform"
+            if response.headers.get("content-type", "").startswith("text/event-stream")
+            else "no-store",
             "Cross-Origin-Resource-Policy": "same-origin",
             "X-Support-Code": code,
         }
@@ -152,6 +170,7 @@ for mod in (
     admin,
     providers,
     chat,
+    library,
     workspace,
     workspace_search,
     documents,

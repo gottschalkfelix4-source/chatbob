@@ -16,14 +16,19 @@ Der [Betriebsleitfaden](OPERATIONS.md) beschreibt Schlüsselablage, Speichergren
 
 ## API für eigene Textclients
 
+Die [API-Anleitung](API.md) beschreibt Ablauf, Fehlerbehandlung und ein vollständiges Clientbeispiel. Die [HTTPS-Prüfung](PROXY-CHECKS.md) zeigt den Betrieb mit verschachteltem Pfadpräfix.
+
 Bei freigegebenem API-Recht im Profil einen modellgebundenen Schlüssel erstellen. Den einmalig angezeigten Wert in der Clientumgebung aufbewahren. Basis ist `/api/v1` hinter dem optionalen URL-Präfix. Für jeden Aufruf den HTTP-Header `Authorization: Bearer <persönlicher Schlüssel>` setzen.
 
 | Methode und Pfad | Funktion |
 | --- | --- |
+| GET `/scope` | Wirksame Rechte, lokale Beschränkung, Ablauf und verfügbare Modellkennungen des Schlüssels. |
 | GET `/models` | Erlaubte Profile. `id` ist die lokale Modellkennung. |
 | POST `/plan` | Textauftrag planen. Das Beispiel unten zeigt die Nutzdaten. Prüfe die Zieladressen und das Budget. |
 | POST `/send` | Dieselben Daten senden. Bei erforderlicher Freigabe nach Nutzerbestätigung `approval` aus dem Plan hinzufügen. Das Ergebnis enthält `chat`, `question` und `answers`. |
-| GET `/messages/{id}/events?after=-1` | Ereignisse der Antwort bis zum Ende lesen. Bei Wiederverbindung nach der letzten Sequenz fortsetzen. |
+| POST `/requests/status` | Mit `{"request":"example-turn-0001"}` nach einer unterbrochenen Übermittlung prüfen, ob der Auftrag bereits vorliegt. |
+| GET `/messages/{id}` | Aktueller Stand einer eigenen Antwort. |
+| GET `/messages/{id}/events?after=-1` | Ereignisse der Antwort bis zum Ende lesen. Optional `delta=true` setzen und nach einer Unterbrechung mit der letzten Sequenz erneut verbinden. |
 | POST `/messages/{id}/stop` | Laufende Antwort abbrechen. |
 | GET `/chats/{id}` | Eigenen API-Chat lesen. Für die Fortsetzung `chat` und die ausgewählte Antwort-ID als `parent` setzen. |
 | GET `/chats/{id}/export` | Export sofern zusätzlich berechtigt. |

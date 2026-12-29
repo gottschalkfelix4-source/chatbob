@@ -25,29 +25,6 @@
   padding: 0 19px;
   position: relative;
 }
-.modelChoose {
-  padding: 5px 8px;
-  gap: 8px;
-  text-align: left;
-  min-width: 0;
-  flex-shrink: 0;
-  max-width: 40%;
-}
-.modelChoose > span {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 1px;
-}
-.modelChoose b {
-  font-size: 15px;
-  font-weight: 620;
-}
-.modelChoose small {
-  font-size: 12px;
-  line-height: 1.15;
-}
-.modelChoose svg,
 .mode svg {
   width: 15px;
   height: 15px;
@@ -573,10 +550,6 @@
     padding: 0 8px;
     gap: 3px;
   }
-  .modelChoose {
-    max-width: 52%;
-    padding: 5px 3px;
-  }
   .composer {
     padding: 12px 8px 9px;
   }
@@ -666,4 +639,16 @@
   .composeWrap {
     max-height: 65%;
   }
+}
+
+.draftCompare {
+  max-height: min(24dvh, 12rem);
+  border-inline-start: 2px solid currentColor;
+  padding-inline-start: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.draftNotice {
+  padding: 0.5rem;
+  justify-content: center;
 }

@@ -1,0 +1,26 @@
+.fileProgress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  padding: 5px 0;
+  font-size: 0.9rem;
+}
+.fileProgress .ellipsis {
+  max-width: min(36vw, 21rem);
+}
+.fileProgress progress {
+  height: 5px;
+  width: 72px;
+  accent-color: currentColor;
+}
+.fileProgress > svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.fileProgress small {
+  font-variant-numeric: tabular-nums;
+}

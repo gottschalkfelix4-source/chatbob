@@ -131,6 +131,63 @@
 .studioOpen .entryName {
   gap: 4px;
 }
+.studioIssues,
+.studioScope {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.studioIssues ul {
+  margin: 0;
+  padding-inline-start: 1.2em;
+}
+.studioModes {
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  min-width: 0;
+}
+.studioCopyForm {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.studioModes .check {
+  align-items: flex-start;
+  padding-block: 12px;
+}
+.studioModes small {
+  display: block;
+  line-height: 1.45;
+  margin-top: 6px;
+}
+.studioFieldList span {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.studioDiff {
+  max-height: 42dvh;
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.studioDiff > div + div {
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.studioDiff del {
+  color: var(--dim);
+}
 @media (max-width: 780px), (max-height: 560px) {
   .studioDialog > .dialogHead {
     top: -17px;

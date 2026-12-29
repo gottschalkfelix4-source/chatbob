@@ -22,6 +22,14 @@ CREATE TABLE IF NOT EXISTS resources(
 CREATE INDEX IF NOT EXISTS resource_list ON resources(kind,updated DESC);
 CREATE INDEX IF NOT EXISTS resource_owner ON resources(owner,kind);
 CREATE INDEX IF NOT EXISTS resource_project ON resources(project,kind);
+CREATE TABLE IF NOT EXISTS library_visits(
+ owner TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
+ object TEXT NOT NULL REFERENCES resources ON DELETE CASCADE,
+ opened INTEGER NOT NULL, PRIMARY KEY(owner,object));
+CREATE INDEX IF NOT EXISTS visit_cleanup ON library_visits(opened);
+CREATE TRIGGER IF NOT EXISTS clear_visits_on_trash AFTER UPDATE OF deleted ON resources
+ WHEN NEW.deleted IS NOT NULL AND NEW.kind='file'
+ BEGIN DELETE FROM library_visits WHERE object=NEW.id; END;
 CREATE TABLE IF NOT EXISTS grants(
  object TEXT NOT NULL REFERENCES resources ON DELETE CASCADE, audience TEXT NOT NULL, target TEXT NOT NULL,
  actions TEXT NOT NULL, expires INTEGER, PRIMARY KEY(object,audience,target));

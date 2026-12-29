@@ -33,11 +33,17 @@ def run(root):
     chat.stream_response = dummy
     migrate()
     a = start()
-    users = [account(a, name) for name in ("Lena", "Mira", "Anton", "Jana")]
-    _, m = provider(a, "http://127.0.0.1:18440/unused", name="Kompakt", users=[uid for uid, _ in users])
-    for index, (_, client) in enumerate(users):
-        ok(client.patch("/api/profile", json={"model": m, "memoryMode": "auto" if index else "off"}))
-    ok(users[-1][1].patch("/api/profile", json={"historySearch": True}))
+    users = {name: account(a, name) for name in ("Lena", "Mira", "Anton", "Jana", "Emma")}
+    _, m = provider(
+        a, "http://127.0.0.1:18440/unused", name="Kompakt", users=[uid for uid, _ in users.values()]
+    )
+    for name, (_, client) in users.items():
+        ok(
+            client.patch(
+                "/api/profile", json={"model": m, "memoryMode": "off" if name == "Lena" else "auto"}
+            )
+        )
+    ok(users["Jana"][1].patch("/api/profile", json={"historySearch": True}))
     uvicorn.run(main.app, host="127.0.0.1", port=18440, access_log=False, log_level="warning")
 
 

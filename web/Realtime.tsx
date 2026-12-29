@@ -14,7 +14,13 @@ import { Issue, Icon } from "./ui";
 import { VoiceActivity } from "./audioGate";
 import VoiceOrb from "./VoiceOrb";
 import { Recording, RealtimeOutput } from "./realtimeAudio";
-import { microphoneConstraints } from "./microphone";
+import {
+  captureContext,
+  connectMicrophone,
+  MissingMicrophone,
+  captureFrame,
+  captureRate,
+} from "./microphone";
 import "./voice.css";
 import "./realtime.css";
 
@@ -71,7 +77,10 @@ function request(h: Hub, props: Props) {
     parent: props.parent,
     project: h.chat?.project || h.project?.id,
     assistant: h.assistant?.id,
+    assistantRevision: h.assistant?.rev,
+    assistantRelease: h.assistant?.releaseId,
     collection: h.collection?.id,
+    collectionRevision: h.collection?.rev,
     temporary: h.temp,
     local: h.local,
     files: refs.map(({ id, rev, anchor }) => ({
@@ -123,27 +132,16 @@ function consent(plan: Obj) {
   ]);
 }
 function explain(error: unknown) {
-  if (error instanceof DOMException) {
-    if (error.name === "NotAllowedError")
-      return t(
-        "Mikrofon gesperrt. Bitte Browserfreigabe prüfen.",
-        "Microphone blocked. Check your browser permissions.",
-      );
-    if (error.name === "NotFoundError" || error.name === "OverconstrainedError")
-      return t(
-        "Kein Mikrofon gefunden. Unter Einstellungen → Sprache das Standardgerät auswählen.",
-        "Microphone not found. Select the default device under Settings → Voice.",
-      );
-    if (error.name === "NotReadableError")
-      return t(
-        "Mikrofon belegt. Andere Aufnahmeprogramme schließen.",
-        "Microphone busy. Close other recording applications.",
-      );
-  }
   return (
     (error as Error).message ||
     t("Echtzeitgespräch unterbrochen.", "Realtime conversation interrupted.")
   );
+}
+function enableInput(s: Session) {
+  const available = !s.paused && !s.limited && (!s.manual || s.held);
+  s.stream?.getAudioTracks().forEach((track) => {
+    track.enabled = available;
+  });
 }
 const preview = (scope: Obj, ctrl: AbortController) =>
   call<Obj>("voice/realtime/plan", "POST", scope, ctrl.signal).then(
@@ -168,7 +166,9 @@ export default function Realtime(props: Props) {
     [paused, pause] = useState(false),
     [speaker, sound] = useState(true);
   const [note, notify] = useState(""),
-    [retry, reload] = useState(0);
+    [retry, reload] = useState(0),
+    [fallback, offerDefault] = useState(false);
+  const once = useRef(false);
   const service = JSON.stringify(h.catalog.services.realtime);
   latest.current = { h, props };
   const live = (s: Session) =>
@@ -198,7 +198,8 @@ export default function Realtime(props: Props) {
       ws.close();
       void invalidate("chats", "items");
     }
-    void s.context.close().catch(() => {});
+    s.context.onstatechange = null;
+    if (s.context.state !== "closed") void s.context.close().catch(() => {});
   }
   function close() {
     release();
@@ -209,6 +210,7 @@ export default function Realtime(props: Props) {
     release();
     status("idle");
     show(undefined);
+    offerDefault(error instanceof MissingMicrophone);
     fail(explain(error));
   }
   useLayoutEffect(() => {
@@ -221,6 +223,7 @@ export default function Realtime(props: Props) {
     window.addEventListener("bob:read", close);
     window.addEventListener("pagehide", close);
     window.addEventListener("offline", close);
+    window.addEventListener("blur", abortPress);
     return () => {
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("bob:hangup", close);
@@ -228,15 +231,35 @@ export default function Realtime(props: Props) {
       window.removeEventListener("bob:read", close);
       window.removeEventListener("pagehide", close);
       window.removeEventListener("offline", close);
+      window.removeEventListener("blur", abortPress);
       release();
     };
   }, []);
-  const original = useRef({ service, user: h.user.id, page: h.page });
+  const { files, assistant, project, collection, temporary, local } = request(
+    h,
+    props,
+  );
+  const selected = JSON.stringify([
+    files,
+    assistant,
+    h.assistant?.rev,
+    h.assistant?.releaseId,
+    project,
+    collection,
+    h.collection?.rev,
+    temporary,
+    local,
+  ]);
+  const original = useRef({ service, user: h.user.id, page: h.page, selected });
   useLayoutEffect(() => {
     const expected = session.current?.scope || initial.current;
     const bound = original.current;
     if (
       h.cid !== expected.chat ||
+      !h.can("chat") ||
+      !h.can("voice") ||
+      (h.chat && props.parent !== expected.parent) ||
+      bound.selected !== selected ||
       service !== bound.service ||
       bound.user !== h.user.id ||
       h.page !== bound.page ||
@@ -264,11 +287,14 @@ export default function Realtime(props: Props) {
     const ctrl = new AbortController();
     show(undefined);
     fail("");
+    offerDefault(false);
+    const useDefault = once.current;
+    once.current = false;
     void preview(initial.current, ctrl)
       .then((data) => {
         if (ctrl.signal.aborted || document.hidden) return;
         show(data);
-        return start(data);
+        return start(data, useDefault);
       })
       .catch((e) => {
         if (!ctrl.signal.aborted) fail(explain(e));
@@ -283,6 +309,7 @@ export default function Realtime(props: Props) {
   function flush(s: Session) {
     const turn = s.turn;
     if (
+      !s.paused &&
       turn?.enabled &&
       !turn.cancelled &&
       turn.socket.readyState === WebSocket.OPEN
@@ -318,6 +345,8 @@ export default function Realtime(props: Props) {
   }
   function cancelSpeech(s: Session) {
     s.limited = false;
+    s.held = false;
+    enableInput(s);
     s.vad?.reset();
     s.speech = s.pending = undefined;
     interrupt(s);
@@ -350,6 +379,7 @@ export default function Realtime(props: Props) {
     if (event.type === "done") {
       s.turn = undefined;
       s.limited = false;
+      enableInput(s);
       turn.output.stop();
       if (event.chat && event.answer) {
         s.scope = { ...s.scope, chat: event.chat, parent: event.answer };
@@ -400,6 +430,7 @@ export default function Realtime(props: Props) {
   function pump(s: Session) {
     if (
       !live(s) ||
+      s.paused ||
       s.turn ||
       !s.pending ||
       s.retrieving ||
@@ -488,6 +519,7 @@ export default function Realtime(props: Props) {
         s.vad.reset();
         s.held = false;
         s.limited = true;
+        enableInput(s);
       }
       s.speech.complete = true;
       s.speech = undefined;
@@ -495,23 +527,9 @@ export default function Realtime(props: Props) {
     }
     flush(s);
   }
-  async function start(plan: Obj) {
+  async function start(plan: Obj, useDefault: boolean) {
     if (session.current || document.hidden) return;
-    if (
-      !isSecureContext ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof AudioContext === "undefined" ||
-      typeof AudioWorkletNode === "undefined"
-    ) {
-      fail(
-        t(
-          "HTTPS oder localhost mit Mikrofonzugriff und AudioWorklet erforderlich.",
-          "Use HTTPS or localhost with microphone access and AudioWorklet.",
-        ),
-      );
-      return;
-    }
-    const context = new AudioContext();
+    const context = captureContext();
     const s: Session = {
       context,
       scope: initial.current,
@@ -532,25 +550,20 @@ export default function Realtime(props: Props) {
     pause(false);
     status("connect");
     try {
-      await context.resume();
-      if (!live(s)) return;
-      await context.audioWorklet.addModule(
-        new URL("./capture.js", document.baseURI).href,
+      const stream = await connectMicrophone(
+        context,
+        h.user.id,
+        useDefault,
+        () => live(s),
+        (e) => lost(s, e),
       );
-      if (!live(s)) return;
-      const stream = await navigator.mediaDevices.getUserMedia(
-        microphoneConstraints(h.user.id),
-      );
+      if (!stream) return;
       if (!live(s)) {
         stream.getTracks().forEach((x) => x.stop());
         return;
       }
       s.stream = stream;
       const track = stream.getAudioTracks()[0];
-      if (!track || track.readyState === "ended")
-        throw new DOMException("No microphone", "NotFoundError");
-      track.onended = () =>
-        lost(s, Error(t("Mikrofon getrennt.", "Microphone disconnected.")));
       if (!s.manual && !track.getSettings?.().echoCancellation) {
         s.manual = true;
         manual(true);
@@ -561,17 +574,19 @@ export default function Realtime(props: Props) {
           ),
         );
       }
+      enableInput(s);
       const source = context.createMediaStreamSource(stream),
         worklet = new AudioWorkletNode(context, "chatbob-capture");
       s.node = worklet;
       s.vad = new VoiceActivity(
-        context.sampleRate,
+        captureRate(context.sampleRate),
         Math.min(0.12, Math.max(0.005, Number(prefs.threshold) || 0.028)),
         Math.min(2200, Math.max(250, Number(prefs.silence) || 750)),
+        false,
       );
       worklet.port.onmessage = (e) => {
         try {
-          frame(s, e.data);
+          frame(s, captureFrame(e.data, context.sampleRate));
         } catch (e) {
           lost(s, e);
         }
@@ -593,6 +608,11 @@ export default function Realtime(props: Props) {
     if (!s || !s.manual || s.paused || s.limited || s.held === held) return;
     if (held) interrupt(s);
     s.held = held;
+    enableInput(s);
+  }
+  function abortPress() {
+    const s = session.current;
+    if (s?.held) cancelSpeech(s);
   }
   function mute() {
     const s = session.current;
@@ -600,10 +620,14 @@ export default function Realtime(props: Props) {
     s.paused = !s.paused;
     pause(s.paused);
     s.held = false;
-    if (s.speech) cancelSpeech(s);
+    // A completed sentence may still be queued behind the previous answer
+    // or a new permit. Muting must discard it before a delayed ready event.
+    if (s.paused && (s.speech || s.pending || (s.turn && !s.turn.enabled)))
+      cancelSpeech(s);
     s.vad?.reset();
-    for (const track of s.stream?.getAudioTracks() || [])
-      track.enabled = !s.paused;
+    volume.current = 0;
+    if (meter.current) meter.current.style.transform = "scaleX(0.03)";
+    enableInput(s);
   }
   function toggleSpeaker() {
     const s = session.current;
@@ -625,11 +649,29 @@ export default function Realtime(props: Props) {
       aria-label={t("Echtzeitgespräch", "Realtime conversation")}
     >
       {error ? (
-        <div className="row">
-          <Issue error={error} retry={() => reload((n) => n + 1)} />
+        <div className="row wrap">
+          <Issue
+            error={error}
+            retry={fallback ? undefined : () => reload((n) => n + 1)}
+          />
           <Icon label={t("Schließen", "Close")} onClick={close}>
             <X />
           </Icon>
+          {fallback && (
+            <button
+              className="defaultMic"
+              type="button"
+              onClick={() => {
+                once.current = true;
+                reload((n) => n + 1);
+              }}
+            >
+              {t(
+                "Einmal mit Standardmikrofon starten",
+                "Use default microphone once",
+              )}
+            </button>
+          )}
         </div>
       ) : !plan || phase === "idle" ? (
         <div className="row">
@@ -674,10 +716,22 @@ export default function Realtime(props: Props) {
             <div aria-hidden className="directLevel">
               <span ref={meter} hidden={paused} />
             </div>
-            <div className="directTranscript" ref={transcript}>
+            {phase === "connect" && (
+              <small>
+                {t(
+                  "Falls der Browser fragt, erlaube den Mikrofonzugriff.",
+                  "Allow microphone access if your browser asks.",
+                )}
+              </small>
+            )}
+            <div className="directTranscript" ref={transcript} aria-live="off">
               {question && (
                 <div data-final={question.final}>
-                  <small>{t("Du", "You")}</small>
+                  <small>
+                    {question.final
+                      ? t("Du", "You")
+                      : t("Du · vorläufig", "You · interim")}
+                  </small>
                   <p>{question.text}</p>
                 </div>
               )}
@@ -703,13 +757,14 @@ export default function Realtime(props: Props) {
                 disabled={paused || phase === "connect"}
                 onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {
+                  if (!e.isPrimary || e.button !== 0) return;
                   e.currentTarget.setPointerCapture(e.pointerId);
                   press(true);
                 }}
                 onPointerUp={() => press(false)}
-                onLostPointerCapture={() => press(false)}
-                onPointerCancel={() => press(false)}
-                onBlur={() => press(false)}
+                onLostPointerCapture={abortPress}
+                onPointerCancel={abortPress}
+                onBlur={abortPress}
                 onKeyDown={(e) => {
                   if ([" ", "Enter"].includes(e.key)) {
                     e.preventDefault();

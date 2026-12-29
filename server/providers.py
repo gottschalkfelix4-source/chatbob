@@ -5,10 +5,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import protocols
+from .accounts import is_removed
 from .admin import checked_limits
 from .auth import User
 from .db import check, db, encode, now, seal, unseal, valid
 from .model_catalog import (
+    DEFAULTS,
     LEVELS,
     cache_catalog,
     cached_report,
@@ -16,6 +18,7 @@ from .model_catalog import (
     effort_profile,
     enabled_params,
     inherit_connection,
+    legacy_manual,
     manual_on_save,
     output_profile,
     preset,
@@ -23,6 +26,14 @@ from .model_catalog import (
 )
 from .network import headers_for, normalize, resolve, route
 from .policy import current, grant, listing, make, require, resource
+from .provider_diagnostics import (
+    PROBE_MESSAGES,
+    probe_incident,
+    probe_limits,
+    probe_reservation,
+    removal_impact,
+)
+from .quotas import consumption, reserve
 
 router = APIRouter(prefix="/api")
 CAPS = [
@@ -102,9 +113,12 @@ class Connection(BaseModel):
     allowedGroups: list[str] = []
     restricted: bool = False
     autoServices: bool = Field(False, strict=True)
+    expectedRev: int | None = Field(default=None, ge=1, strict=True)
 
 
 class Model(BaseModel):
+    expectedRev: int | None = Field(default=None, ge=1, strict=True)
+    catalogAt: int | None = Field(default=None, ge=1, strict=True)
     name: str
     connection: str
     exact: str
@@ -238,6 +252,19 @@ def service_for(c, p, kind, local, consent):
     check(not external(conn) or consent is True, "Externer Versand nicht bestätigt", 428)
     if kind in HELPERS:
         helper_model(c, p, kind, conn, sv, local)
+    else:
+        # A service can use an ID absent from the chat catalogue. If an
+        # administrator explicitly disabled that exact ID here, respect it.
+        check(
+            not c.one(
+                """SELECT 1 FROM resources WHERE kind='model' AND deleted IS NULL
+            AND json_extract(meta,'$.connection')=? AND json_extract(meta,'$.active')=0
+            AND json_extract(meta,'$.exact') IN (SELECT value FROM json_each(?))""",
+                conn["id"],
+                encode(models),
+            ),
+            "Dienstmodell deaktiviert",
+        )
     return conn, sv, secret(c, conn)
 
 
@@ -316,6 +343,16 @@ def builtin_search_enabled(c):
     return "search" not in c.setting("services", {}) and c.setting("builtinSearch", True)
 
 
+def effective_routes(cfg):
+    def template(stream):
+        return protocols.chat_endpoint(cfg, "{model}", stream).replace("%7Bmodel%7D", "{model}")
+
+    urls = {"models": route(cfg, "models"), "chat": template(True)}
+    if (plain := template(False)) != urls["chat"]:
+        urls["chatOnce"] = plain
+    return urls
+
+
 @router.get("/connections")
 def connections(p: User):
     check(p.admin or "personal" in p.rights)
@@ -330,12 +367,14 @@ def connections(p: User):
                     **co,
                     "keySet": bool(c.one("SELECT 1 FROM vault WHERE id=?", co["id"])),
                     "external": external(co),
-                    "effective": {k: route(cfg, k) for k in ("models", "chat")},
+                    "effective": effective_routes(cfg),
+                    "canProbe": can_connect(c, p, co),
                     "models": [
                         {
                             **m,
                             "meta": {
                                 **m["meta"],
+                                "manualLimits": sorted(legacy_manual(m["meta"], preset(c, co))),
                                 **output_profile(m["meta"], cfg),
                                 "documentedCaps": documented_caps(m["meta"], cfg),
                             },
@@ -352,7 +391,17 @@ def connections(p: User):
 def preview(body: Connection, p: User):
     check(p.admin or "personal" in p.rights)
     cfg = body.model_dump()
-    return {k: route(cfg, k) for k in ("models", "chat")}
+    return effective_routes(cfg)
+
+
+def check_audience(c, body, previous=None):
+    """Keep retired IDs inert until deliberately replaced, never accept new unknown IDs."""
+    previous = previous or {}
+    for gid in set(body.allowedGroups) - set(previous.get("allowedGroups", [])):
+        check(c.one("SELECT 1 FROM groups WHERE id=?", gid), "Gruppe nicht mehr vorhanden", 409)
+    for uid in set(body.allowedUsers) - set(previous.get("allowedUsers", [])):
+        row = c.one("SELECT id,email FROM accounts WHERE id=?", uid)
+        check(row and not is_removed(row), "Konto nicht mehr vorhanden", 409)
 
 
 @router.put("/connections/{oid}")
@@ -364,13 +413,14 @@ async def save_connection(oid: str, body: Connection, p: User):
     )
     if not p.admin or body.personal:
         p.need("personal")
+        check(not body.allowedGroups and not body.allowedUsers, "Persönliche Verbindungen bleiben privat")
         check(
             body.personal and not body.internal and not body.ca,
             "Persönliche Verbindung erfordert öffentliches HTTPS",
         )
     if body.internal or body.ca or body.removeKey:
         p.recent()
-    cfg = body.model_dump(exclude={"key", "removeKey", "approved", "name"})
+    cfg = body.model_dump(exclude={"key", "removeKey", "approved", "name", "expectedRev"})
     cfg["url"] = normalize(cfg["url"])
     checked_limits(cfg["limits"])
     if body.internal:
@@ -401,11 +451,18 @@ async def save_connection(oid: str, body: Connection, p: User):
                 422,
             )
         if oid == "new":
+            check_audience(c, body)
             obj = make(c, p, "connection", body.name, cfg)
             oid = obj["id"]
         else:
             old = manage(c, p, oid)
+            check(
+                body.expectedRev in (None, old["rev"]),
+                "Verbindung inzwischen geändert. Erneut öffnen.",
+                409,
+            )
             check(old["meta"]["personal"] == body.personal, "Besitzbereich ist fest", 422)
+            check_audience(c, body, old["meta"])
             if not key and not body.removeKey and secret(c, old):
                 check(
                     all(
@@ -437,7 +494,8 @@ async def save_connection(oid: str, body: Connection, p: User):
             422,
         )
         c.audit(p.id, "connection.save", oid)
-        return {"id": oid}
+        saved = resource(c, oid, "connection")
+        return {"id": oid, "rev": saved["rev"], "canProbe": can_connect(c, p, saved)}
 
 
 def validate_params(cfg):
@@ -459,9 +517,65 @@ def validate_params(cfg):
             check(type(v) in (int, float) and -1e10 < v < 1e10, "Modellparameter prüfen", 422)
 
 
+def apply_limits(c, co, body, cfg, previous):
+    # Only the server's discovery evidence can create reported/tested capability states.
+    previous_report = previous.get("reported", {})
+    cfg["reported"] = (
+        previous_report
+        if previous_report.get("source") in ("provider", "offline")
+        and previous_report.get("id") == cfg["exact"]
+        else {}
+    )
+    trusted = cached_report(co, cfg["exact"]) or cfg["reported"] or None
+    manual = manual_on_save(body, previous, preset(c, co))
+    check("input" not in manual or cfg["input"] is not None, "Manuelle Eingabegrenze fehlt", 422)
+    if body.manualLimits is not None:
+        for name, value in DEFAULTS.items():
+            if name not in manual:
+                cfg[name] = value
+    refresh(cfg, trusted, manual)
+    check(
+        cfg["context"] > cfg["output"] or (trusted and "output" not in manual),
+        "Kontext muss größer als Ausgabe sein",
+        422,
+    )
+
+
+@router.post("/models/preview")
+def preview_limits(body: Model, p: User):
+    """Render the same computed profile as save without trusting browser-supplied evidence."""
+    with db() as c:
+        p = current(c, p.session)
+        co = manage(c, p, body.connection)
+        cfg = body.model_dump()
+        cfg["exact"] = valid(body.exact, 300)
+        row = c.one(
+            """SELECT id FROM resources WHERE kind='model' AND deleted IS NULL
+            AND json_extract(meta,'$.connection')=? AND json_extract(meta,'$.exact')=?""",
+            co["id"],
+            cfg["exact"],
+        )
+        old = manage(c, p, row["id"], "model") if row else None
+        check(
+            body.expectedRev is None or old and old["rev"] == body.expectedRev,
+            "Modell inzwischen geändert. Erneut öffnen.",
+            409,
+        )
+        previous = old["meta"] if old else {}
+        for field in ("input", "context", "output", "runtime"):
+            if field not in body.model_fields_set and field in previous:
+                cfg[field] = previous[field]
+        cfg["caps"] = previous.get("caps", {})
+        apply_limits(c, co, body, cfg, previous)
+        return {
+            k: cfg.get(k)
+            for k in ("input", "context", "output", "runtime", "manualLimits", "reported", "separateLimits")
+        } | output_profile(cfg, co["meta"])
+
+
 @router.put("/models/{mid}")
 def save_model(mid: str, body: Model, p: User):
-    cfg = body.model_dump(exclude={"name"})
+    cfg = body.model_dump(exclude={"name", "expectedRev", "catalogAt"})
     cfg["exact"] = valid(body.exact, 300)
     checked_limits(body.limits)
     check(set(body.caps) <= set(CAPS), "Fähigkeiten prüfen", 422)
@@ -470,11 +584,15 @@ def save_model(mid: str, body: Model, p: User):
         p = current(c, p.session)
         p.recent()
         co = manage(c, p, body.connection)
+        if body.catalogAt is not None:
+            snapshot = cached_report(co, cfg["exact"])
+            check(snapshot and snapshot["at"] == body.catalogAt, "Katalog geändert. Liste neu öffnen.", 409)
         cfg["personal"] = co["meta"]["personal"]
         check(
             not (cfg["personal"] and (body.allowedUsers or body.allowedGroups)),
             "Persönliche Modelle bleiben privat",
         )
+        check_audience(c, body)
         check(
             not c.one(
                 """SELECT 1 FROM resources WHERE kind='model' AND id!=? AND json_extract(meta,'$.connection')=?
@@ -489,6 +607,7 @@ def save_model(mid: str, body: Model, p: User):
         previous = {}
         if mid != "new":
             old = manage(c, p, mid, "model")
+            check(body.expectedRev in (None, old["rev"]), "Modell inzwischen geändert. Erneut öffnen.", 409)
             check(
                 old["meta"]["connection"] == body.connection and old["meta"]["exact"] == cfg["exact"],
                 "Modell-ID ist fest",
@@ -509,23 +628,7 @@ def save_model(mid: str, body: Model, p: User):
                 422,
             )
             cfg["caps"][k] = {"state": v["state"], "reason": valid(v.get("reason", "Manuell")), "at": now()}
-        # Only the server's discovery evidence can create reported/tested capability states.
-        previous_report = previous.get("reported", {})
-        cfg["reported"] = (
-            previous_report
-            if previous_report.get("source") in ("provider", "offline")
-            and previous_report.get("id") == cfg["exact"]
-            else {}
-        )
-        trusted = cached_report(co, cfg["exact"]) or cfg["reported"] or None
-        manual = manual_on_save(body, previous, preset(c, co))
-        check("input" not in manual or cfg["input"] is not None, "Manuelle Eingabegrenze fehlt", 422)
-        refresh(cfg, trusted, manual)
-        check(
-            cfg["context"] > cfg["output"] or (trusted and "output" not in manual),
-            "Kontext muss größer als Ausgabe sein",
-            422,
-        )
+        apply_limits(c, co, body, cfg, previous)
         for param, value in cfg["params"].items():
             if param in previous.get("params", {}) and value == previous["params"][param]:
                 continue
@@ -559,9 +662,89 @@ def save_model(mid: str, body: Model, p: User):
         return {"id": mid}
 
 
-@router.delete("/connections/{oid}")
-@router.delete("/models/{oid}")
-def remove(oid: str, p: User):
+class ParameterPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    models: list[str] = Field(min_length=1, max_length=4)
+    mode: Literal["auto", "fast", "deep", "research", "learn", "write"] = "auto"
+    local: bool = False
+    params: dict = {}
+    output: int | None = Field(default=None, ge=1, le=10**9, strict=True)
+
+
+@router.post("/models/parameters")
+def parameter_preview(body: ParameterPreview, p: User):
+    """Local overrides only. A complete chat plan also accounts for the actual input and available budget."""
+    from .context import parameters
+
+    check(len(set(body.models)) == len(body.models), "Modell doppelt gewählt", 422)
+    # Keep the draft intact. The chat composer omits explicit reasoning
+    # effort in comparisons so every selected model may apply its own mode.
+    if len(body.models) > 1:
+        body.params = {k: v for k, v in body.params.items() if k != "reasoning_effort"}
+    result = []
+    with db() as c:
+        p = current(c, p.session)
+        for mid in body.models:
+            m, co = get_model(c, p, mid, body.local)
+            settings, origin, _ = parameters(p, m, body, [], connection=co["meta"])
+            if body.output is None:
+                # Never report a fabricated context reservation for an empty draft.
+                settings.pop("max_tokens")
+                origin.pop("max_tokens")
+            result.append(
+                {
+                    "id": mid,
+                    "name": m["name"],
+                    "provider": co["name"],
+                    "settings": settings,
+                    "origin": origin,
+                    "effectiveLimits": m["meta"]["effectiveLimits"],
+                    "available": sorted(enabled_params(m["meta"])),
+                }
+            )
+    return {"items": result}
+
+
+@router.get("/connections/{oid}/capacity")
+@router.get("/models/{oid}/capacity")
+def capacity(oid: str, p: User):
+    """Aggregated capacity, restricted to the same manager as each provider record."""
+    with db() as c:
+        p = current(c, p.session)
+        obj = resource(c, oid)
+        check(obj["kind"] in ("model", "connection"))
+        manage(c, p, oid, obj["kind"])
+        limits = obj["meta"].get("limits", {})
+        usage = consumption(c, {obj["kind"]: oid}, limits, breakdown=True)
+        jobs = c.all(
+            """SELECT state, COUNT(*) n, min(created) oldest FROM jobs WHERE state IN ('waiting','running')
+            AND (model=? OR json_extract(reservation,'$.connection')=?) GROUP BY state""",
+            oid,
+            oid,
+        )
+        return {
+            **usage,
+            "limits": limits,
+            "at": now(),
+            "queue": {r["state"]: {"count": r["n"], "oldest": r["oldest"]} for r in jobs},
+        }
+
+
+@router.get("/connections/{oid}/dependencies")
+@router.get("/models/{oid}/dependencies")
+def dependencies(oid: str, p: User):
+    with db() as c:
+        p = current(c, p.session)
+        obj = resource(c, oid)
+        check(obj["kind"] in ("model", "connection"))
+        manage(c, p, oid, obj["kind"])
+        return removal_impact(c, obj)
+
+
+@router.post("/connections/{oid}/disable")
+@router.post("/models/{oid}/disable")
+def disable(oid: str, body: dict, p: User):
+    """Emergency revocation is entirely local, including when DNS or the service is down."""
     with db(True) as c:
         p = current(c, p.session)
         p.recent()
@@ -569,14 +752,33 @@ def remove(oid: str, p: User):
         check(obj["kind"] in ("model", "connection"))
         manage(c, p, oid, obj["kind"])
         check(
-            not c.one(
-                """SELECT id FROM resources WHERE json_extract(meta,'$.connection')=?
-            OR json_extract(meta,'$.model')=?""",
-                oid,
+            type(body.get("revision")) is int and obj["rev"] == body["revision"],
+            "Eintrag inzwischen geändert",
+            409,
+        )
+        if obj["meta"].get("active"):
+            c.run(
+                "UPDATE resources SET meta=json_set(meta,'$.active',json('false')),rev=rev+1,updated=? WHERE id=?",
+                now(),
                 oid,
             )
-            and not any(s["connection"] == oid for s in c.setting("services", {}).values()),
-            "Abhängige Dienste oder Modelle zuerst entfernen",
+            c.audit(p.id, obj["kind"] + ".disable", oid)
+    return {"ok": True}
+
+
+@router.delete("/connections/{oid}")
+@router.delete("/models/{oid}")
+def remove(oid: str, p: User, revision: int | None = None):
+    with db(True) as c:
+        p = current(c, p.session)
+        p.recent()
+        obj = resource(c, oid)
+        check(obj["kind"] in ("model", "connection"))
+        manage(c, p, oid, obj["kind"])
+        check(revision in (None, obj["rev"]), "Eintrag inzwischen geändert", 409)
+        check(
+            removal_impact(c, obj)["removable"],
+            "Abhängigkeiten zuerst lösen oder laufende Aufträge beenden",
             409,
         )
         c.run("DELETE FROM resources WHERE id=?", oid)
@@ -638,55 +840,123 @@ def service(kind: str, body: dict, p: User):
         return services
 
 
+def probe_target(c, user, oid, body, exact):
+    co = manage(c, user, oid)
+    check(can_connect(c, user, co), "Verbindung nicht freigegeben")
+    check(body.get("connectionRev") in (None, co["rev"]), "Verbindung inzwischen geändert", 409)
+    if not exact:
+        return co, None
+    user.need("chat")
+    check(
+        not co["meta"]["allowedModels"] or exact in co["meta"]["allowedModels"], "Modell nicht zugelassen"
+    )
+    row = c.one(
+        """SELECT id FROM resources WHERE kind='model' AND deleted IS NULL
+        AND json_extract(meta,'$.connection')=? AND json_extract(meta,'$.exact')=?""",
+        oid,
+        exact,
+    )
+    model = get_model(c, user, row["id"])[0] if row else None
+    check(
+        body.get("modelRev") is None or model and model["rev"] == body["modelRev"],
+        "Modell inzwischen geändert",
+        409,
+    )
+    return co, model
+
+
+@router.post("/connections/{oid}/probe/preview")
+def probe_preview(oid: str, body: dict, p: User):
+    exact = valid(body.get("exact", ""), 300)
+    with db() as c:
+        user = current(c, p.session)
+        co, model = probe_target(c, user, oid, body, exact)
+        counts = probe_limits(model, co, cached_report(co, exact))
+        _, warnings = reserve(c, user, counts, model, co)
+        return {
+            **counts,
+            "warnings": warnings,
+            "currency": model["meta"].get("currency", "EUR") if model else None,
+            "message": PROBE_MESSAGES[0]["content"],
+            "route": protocols.chat_endpoint(co["meta"], exact, False),
+            "streamRoute": protocols.chat_endpoint(co["meta"], exact),
+            "connectionRev": co["rev"],
+            "modelRev": model["rev"] if model else None,
+        }
+
+
 @router.post("/connections/{oid}/probe")
 async def probe(oid: str, body: dict, p: User):
     action = body.get("action", "models")
     check(action in ("models", "chat", "stream", "cancel"), "Probe prüfen", 422)
+    exact = valid(body.get("exact", ""), 300) if action != "models" else None
+    if exact:
+        check(body.get("confirmed") is True, "Test mit bis zu 256 Ausgabetokens bestätigen", 428)
     with db() as c:
-        co = manage(c, p, oid)
+        p = current(c, p.session)
+        co, model = probe_target(c, p, oid, body, exact)
         cfg = co["meta"]
+        evidence = cached_report(co, exact) if exact else None
         key = secret(c, co)
+
+    def verify(c, user):
+        fresh, target = probe_target(c, user, oid, body, exact)
+        check(fresh["rev"] == co["rev"], "Verbindung geändert", 409)
+        if exact:
+            check(
+                (target and (target["id"], target["rev"])) == (model and (model["id"], model["rev"])),
+                "Modell geändert",
+                409,
+            )
+            if not model:
+                check(cached_report(fresh, exact) == evidence, "Katalog geändert", 409)
+        return fresh
+
     guard = guard_for(p, co)
     t = time.monotonic()
     report = {}
-    exact = body.get("exact", "")
     try:
         if action == "models":
             report["models"] = await protocols.models(cfg, key, guard)
         else:
-            check(body.get("confirmed") is True, "Test mit bis zu 256 Ausgabetokens bestätigen", 428)
-            exact = valid(exact, 300)
-            check(not cfg["allowedModels"] or exact in cfg["allowedModels"])
-            output = ""
-            generator = protocols.stream_response(
-                cfg,
-                key,
-                exact,
-                [{"role": "user", "content": "Answer briefly: 2+3=?"}],
-                {"max_tokens": 256},
-                guard,
-                action != "chat",
-            )
-            try:
-                async for ch in generator:
-                    output += ch.text
-                    if action == "cancel" and output:
-                        break
-            finally:
-                await generator.aclose()
-            check(output.strip(), "Anbieter lieferte keinen Text", 502)
-            report["answer"] = output[:200].replace(key, "***") if key else output[:200]
+            report["exact"] = exact
+            with probe_reservation(p, co, model, evidence, verify) as (send_guard, usage, spend):
+                report["usage"] = spend
+                spend["currency"] = model["meta"].get("currency", "EUR") if model else None
+                output = ""
+                generator = protocols.stream_response(
+                    cfg,
+                    key,
+                    exact,
+                    PROBE_MESSAGES,
+                    {"max_tokens": spend["output"]},
+                    send_guard,
+                    action != "chat",
+                )
+                try:
+                    async for ch in generator:
+                        if ch.usage:
+                            usage.update(ch.usage)
+                        output = (output + ch.text)[:4096]
+                        if action == "cancel" and output.strip():
+                            break
+                finally:
+                    await generator.aclose()
+                check(output.strip(), "Anbieter lieferte keinen Text", 502)
+                report["answer"] = (output.replace(key, "***") if key else output)[:200]
     except HTTPException as e:
         report["error"] = e.detail
+        report.update(probe_incident(e))
     report.update({"at": now(), "ok": "error" not in report, "ms": round((time.monotonic() - t) * 1000)})
     guard()
     with db(True) as c:
         user = current(c, p.session)
-        fresh = manage(c, user, oid)
-        check(fresh["rev"] == co["rev"] and can_connect(c, user, fresh), "Verbindung geändert", 409)
+        fresh = verify(c, user)
         cfg = fresh["meta"]
         cfg.setdefault("tests", {})[action] = {
-            k: report[k] for k in ("at", "ok", "ms", "error") if k in report
+            k: report[k]
+            for k in ("at", "ok", "ms", "error", "exact", "supportCode", "failure")
+            if k in report
         }
         if action == "models" and report["ok"]:
             report.update(
@@ -694,28 +964,22 @@ async def probe(oid: str, body: dict, p: User):
             )
         else:
             c.run("UPDATE resources SET meta=? WHERE id=?", encode(cfg), oid)
-        c.audit(p.id, "probe." + action, oid, "ok" if report["ok"] else "failed")
-        if action in ("chat", "stream") and report["ok"]:
-            m = c.one(
-                """SELECT id FROM resources WHERE kind='model' AND json_extract(meta,'$.connection')=?
-                  AND json_extract(meta,'$.exact')=?""",
-                oid,
-                exact,
+        result = "ok" if report["ok"] else report.get("failure", "failed")
+        c.audit(p.id, "probe." + action, oid, result, report.get("supportCode"))
+        if action in ("chat", "stream") and report["ok"] and model:
+            obj = resource(c, model["id"])
+            for k in ["text", "stream"] if action == "stream" else ["text"]:
+                previous = obj["meta"]["caps"].get(k, {})
+                if (
+                    previous.get("state") in ("manual", "unsupported")
+                    and previous.get("source") != "reported"
+                ):
+                    continue
+                obj["meta"]["caps"][k] = {"state": "tested", "at": now(), "connectionRev": co["rev"]}
+            c.run(
+                "UPDATE resources SET meta=?,rev=rev+1,updated=? WHERE id=?",
+                encode(obj["meta"]),
+                now(),
+                model["id"],
             )
-            if m:
-                obj = resource(c, m["id"])
-                for k in ["text", "stream"] if action == "stream" else ["text"]:
-                    previous = obj["meta"]["caps"].get(k, {})
-                    if (
-                        previous.get("state") in ("manual", "unsupported")
-                        and previous.get("source") != "reported"
-                    ):
-                        continue
-                    obj["meta"]["caps"][k] = {"state": "tested", "at": now(), "connectionRev": co["rev"]}
-                c.run(
-                    "UPDATE resources SET meta=?,rev=rev+1,updated=? WHERE id=?",
-                    encode(obj["meta"]),
-                    now(),
-                    m["id"],
-                )
     return report

@@ -84,3 +84,33 @@
     box-sizing: border-box;
   }
 }
+
+.taskInbox .entryName > :is(strong, span) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.taskInbox .entryName small {
+  white-space: normal;
+}
+.taskInbox button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.taskTimeChange {
+  padding: 0.45rem 0.7rem;
+  background: var(--soft);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.projectTasks {
+  min-width: 0;
+  gap: 0.65rem;
+}
+.projectTasks :is(h3, p) {
+  margin: 0;
+}
+.projectTasks .entryName > strong {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

@@ -45,6 +45,22 @@ Als Gegenproben speist der Browser Klicks, kurze Rausch- und Tonfolgen, ein Brum
 
 Im anschließenden Einzellauf mit dem verfeinerten Verfahren lagen zwischen Signal und Stille 155 ms. Die Ausgabe blieb während der Störgeräusche aktiv. Nach einem simulierten TTS-Ausfall nahm das gleiche Gespräch die nächste gesprochene Frage entgegen und zeigte die Antwort als Text. Ein gesonderter Test mit vorgegebenen Erkennungsergebnissen prüft die Korrektur des Diktats und die Befehle für Datei und Entwurf. Er überprüft die Steuerung unabhängig von der Erkennungsqualität.
 
+### Wiederholung am 29.12.2026
+
+Nach der Anpassung für hohe Abtastraten lief die integrierte Reihe mit Standardempfindlichkeit und 20 Unterbrechungen erneut. Jede neue Frage verwendete dasselbe Textmodell, denselben Chat, den passenden Vorgänger und die identische Version von Kosten.xlsx. Die 21 Durchläufe aus Erkennung, Textantwort und Synthese liefen mit maximal einer gleichzeitigen Anfrage. Der erste Versuch endete nach drei Fragen wegen eines nicht mehr erreichbaren lokalen Vite-Testservers. Die Tabelle enthält ausschließlich den vollständig wiederholten Lauf.
+
+| Zeitspanne in ms | Anzahl | Median | p95 | Maximum |
+|---|---:|---:|---:|---:|
+| Erstes Eingangssignal bis zum ersten Aufnahmepaket | 20 | 51,9 | 70,5 | 72,8 |
+| Erstes Aufnahmepaket bis zum Pausieren | 20 | 109,8 | 131,0 | 131,7 |
+| Pausieren bis zur Stille am Audioausgang | 20 | 5,4 | 8,6 | 13,1 |
+| Erstes Eingangssignal bis zur Stille am Audioausgang | 20 | 167,7 | 182,7 | 201,8 |
+| Erstes Eingangssignal bis zum Entfernen der alten Quelle | 20 | 412,8 | 429,9 | 432,2 |
+| Vosk einschließlich isoliertem Containerstart | 21 | 2237,4 | 2742,4 | 3016,9 |
+| eSpeak NG einschließlich isoliertem Containerstart | 21 | 849,8 | 1110,0 | 1242,6 |
+
+Die lokale Pause hält den Ausgang bis zur bestätigten Unterbrechung stumm. Nach der Bestätigung wurde in keinem der 20 Fälle die alte Quelle wieder abgespielt. Das Ziel von 300 ms gilt für das Stoppen der hörbaren Ausgabe. Die letzten beiden Zeilen zeigen die unabhängigen Laufzeiten der Sprachdienste mit einem neuen Container für jeden Aufruf. Der Textadapter ist eine Testgegenstelle. Es gab keine physischen Audiogeräte und keine Messung der Laufzeit eines echten Chatmodells.
+
 ## Lokal wiederholen
 
 Vorausgesetzt sind die installierten Projektabhängigkeiten, der Playwright-Browser Chromium, die beiden lokalen Docker-Images `chatbob-voice:check` und `chatbob-office:local` sowie die synthetischen Testdateien [Kosten.xlsx](../tests/fixtures/Kosten.xlsx) und [Beleg.png](../tests/fixtures/Beleg.png). Der Lauf lädt keine Images nach. Beide Worker verwenden `--network=none`, ein schreibgeschütztes Dateisystem und keine eingebundenen Benutzerordner.

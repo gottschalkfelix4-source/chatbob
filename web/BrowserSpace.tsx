@@ -6,6 +6,8 @@ import {
   Download,
   ChevronLeft,
   ChevronRight,
+  Bookmark,
+  BookmarkCheck,
 } from "lucide-react";
 import {
   type Obj,
@@ -31,6 +33,8 @@ interface Visit {
   ticket: string;
   action: "read" | "handoff";
   expires: number;
+  limit: number;
+  warnings: { key: string; limit: string }[];
 }
 interface PageData {
   title: string;
@@ -51,17 +55,36 @@ export default function BrowserSpace() {
     [index, show] = useState(0);
   const [values, update] = useState<Record<string, string>>({}),
     [url, address] = useState("");
+  const [pins, mark] = useState<string[]>([]),
+    [query, search] = useState(""),
+    [focus, jump] = useState("");
+  const article = useRef<HTMLElement>(null);
   const [pending, preview] = useState<Visit>(),
     [external, handoff] = useState(""),
     [hosts, edit] = useState<string>();
   const [busy, wait] = useState(false),
     [error, report] = useState<unknown>();
   const active = useRef(""),
+    sequence = useRef(0),
     controller = useRef<AbortController | null>(null);
   const page = pages[index],
-    blocked = h.local || h.temp;
-  const scope = [h.project?.id, h.cid, h.local, h.temp].join("/");
+    isolated = !!h.project?.meta?.isolated,
+    blocked = h.local || h.temp || isolated;
+  const paused = !!external || !!session?.paused;
+  const scope = [
+    h.user.id,
+    h.project?.id,
+    h.cid,
+    h.local,
+    h.temp,
+    isolated,
+  ].join("/");
+  const exhausted =
+    session &&
+    (session.steps >= session.limit || session.bytes >= session.maxBytes);
+  const canExport = h.can("export");
   function discard() {
+    sequence.current++;
     controller.current?.abort();
     controller.current = null;
     const path = active.current;
@@ -73,6 +96,9 @@ export default function BrowserSpace() {
     setSession(undefined);
     preview(undefined);
     history([]);
+    mark([]);
+    search("");
+    jump("");
     show(0);
     update({});
     address("");
@@ -83,28 +109,76 @@ export default function BrowserSpace() {
     clear();
     return discard;
   }, [scope]);
+  function applyStatus(status: Obj) {
+    setSession(status);
+    if (!status.paused) handoff("");
+    else preview(undefined);
+  }
+  async function refresh(path: string) {
+    if (!path || active.current !== path) return;
+    const operation = ++sequence.current;
+    try {
+      const current = await call<Obj>(path);
+      if (active.current === path && operation === sequence.current)
+        applyStatus(current);
+    } catch (err) {
+      if (active.current === path && operation === sequence.current) {
+        clear();
+        report(err);
+      }
+    }
+  }
   useEffect(() => {
     if (!session) return;
     const path = active.current;
-    let alive = true;
     const check = () => {
-      void call(path).catch((err) => {
-        if (alive && active.current === path) {
-          clear();
-          report(err);
-        }
-      });
+      if (!controller.current) void refresh(path);
     };
     const timer = setInterval(check, 12000);
+    const expiry = setTimeout(
+      () => {
+        if (active.current === path) {
+          clear();
+          report(t("Browsersitzung beendet.", "Browser session ended."));
+        }
+      },
+      Math.max(0, session.expires - Date.now()),
+    );
     window.addEventListener("focus", check);
     return () => {
-      alive = false;
+      clearTimeout(expiry);
       clearInterval(timer);
       window.removeEventListener("focus", check);
     };
-  }, [session]);
+  }, [session?.id, session?.expires]);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(
+      () => {
+        preview(undefined);
+        report(
+          t(
+            "Prüfung abgelaufen. Ziel erneut prüfen.",
+            "Preview expired. Check the destination again.",
+          ),
+        );
+      },
+      Math.max(0, pending.expires - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [pending]);
+  useEffect(() => {
+    if (!focus) return;
+    const target = article.current?.querySelector<HTMLElement>(
+      '[data-passage="' + focus + '"]',
+    );
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+    jump("");
+  }, [focus]);
   async function perform(fn: (signal: AbortSignal) => Promise<void>) {
-    if (busy) return;
+    if (busy || controller.current) return;
+    sequence.current++;
     const ac = new AbortController();
     controller.current = ac;
     report(undefined);
@@ -112,7 +186,10 @@ export default function BrowserSpace() {
     try {
       await fn(ac.signal);
     } catch (err) {
-      if (!ac.signal.aborted) report(err);
+      if (!ac.signal.aborted) {
+        report(err);
+        await refresh(active.current);
+      }
     } finally {
       if (controller.current === ac) {
         controller.current = null;
@@ -121,6 +198,7 @@ export default function BrowserSpace() {
     }
   }
   function plan(target: string, action: "read" | "handoff" = "read") {
+    if (paused || exhausted || pending) return;
     void perform(async (signal) => {
       if (!active.current) {
         const fresh = await post(base, {
@@ -147,11 +225,33 @@ export default function BrowserSpace() {
     });
   }
   function cancel() {
+    sequence.current++;
     controller.current?.abort();
     controller.current = null;
-    wait(false);
     preview(undefined);
-    if (active.current) void post(active.current + "/cancel").catch(() => {});
+    const path = active.current;
+    if (!path) {
+      wait(false);
+      return;
+    }
+    wait(true);
+    void post(path + "/cancel")
+      .catch(() => {})
+      .then(() => refresh(path))
+      .finally(() => {
+        if (active.current === path) wait(false);
+      });
+  }
+  function resume() {
+    void perform(async (signal) => {
+      const status = await call<Obj>(
+        active.current + "/resume",
+        "POST",
+        {},
+        signal,
+      );
+      if (!signal.aborted) applyStatus(status);
+    });
   }
   function visit(v: Visit) {
     void perform(async (signal) => {
@@ -163,7 +263,7 @@ export default function BrowserSpace() {
         signal,
       );
       if (signal.aborted) return;
-      setSession(packet.session);
+      applyStatus(packet.session);
       if (packet.handoff) {
         handoff(packet.handoff);
         return;
@@ -194,6 +294,62 @@ export default function BrowserSpace() {
     );
     saveText(notes.join("\n\n"), "Chatbob-Notizen.txt");
   }
+  function toggle(key: string) {
+    mark((prev) =>
+      prev.includes(key)
+        ? prev.filter((k) => k !== key)
+        : prev.length < 36
+          ? [...prev, key]
+          : prev,
+    );
+  }
+  const all = pages.flatMap((p, index) =>
+    p.blocks.map((block, position) => ({
+      p,
+      index,
+      position,
+      key: index + "." + position,
+      text: block.text,
+    })),
+  );
+  const selected = all.filter((b) => pins.includes(b.key));
+  const needle = query.trim().toLocaleLowerCase();
+  const visible = needle
+    ? all.filter((b) => b.text.toLocaleLowerCase().includes(needle))
+    : selected;
+  function bookmark(key: string, i: number) {
+    const pinned = pins.includes(key);
+    const label =
+      (pinned
+        ? t("Beleg entfernen", "Remove evidence")
+        : t("Absatz merken", "Save passage")) +
+      " · " +
+      (i + 1);
+    return (
+      <Icon
+        label={label}
+        aria-pressed={pinned}
+        disabled={!pinned && pins.length >= 36}
+        onClick={() => toggle(key)}
+      >
+        {pinned ? <BookmarkCheck /> : <Bookmark />}
+      </Icon>
+    );
+  }
+  function exportEvidence() {
+    const notes = selected.map(({ p, index, position, text }) =>
+      [
+        index + 1 + ". " + p.title,
+        p.url,
+        new Date(p.fetched).toISOString() +
+          " · " +
+          t("Absatz ", "Passage ") +
+          (position + 1),
+        text,
+      ].join("\n"),
+    );
+    saveText(notes.join("\n\n"), "Chatbob-Belege.txt");
+  }
   if (policy.error)
     return <Issue error={policy.error} retry={() => void policy.refetch()} />;
   if (!policy.data) return <Busy />;
@@ -207,10 +363,11 @@ export default function BrowserSpace() {
         {session && (
           <>
             <small>
-              {session.steps} / {session.limit} · {t("Ende", "Ends")}{" "}
-              {date(session.expires)}
+              {session.steps} / {session.limit} {t("Schritte", "steps")} ·{" "}
+              {Math.ceil(session.bytes / 1024)} / {session.maxBytes / 1024} KiB
+              · {t("Ende", "Ends")} {date(session.expires)}
             </small>
-            {page && (
+            {page && canExport && (
               <Icon
                 label={t(
                   "Notizen und Entwürfe speichern",
@@ -224,11 +381,11 @@ export default function BrowserSpace() {
             <button
               onClick={() => {
                 if (
-                  !Object.values(values).some(Boolean) ||
+                  (!pins.length && !Object.values(values).some(Boolean)) ||
                   confirm(
                     t(
-                      "Sitzung beenden und lokale Entwürfe verwerfen?",
-                      "End session and discard local drafts?",
+                      "Sitzung beenden und lokale Belege und Entwürfe verwerfen?",
+                      "End session and discard local evidence and drafts?",
                     ),
                   )
                 )
@@ -242,10 +399,15 @@ export default function BrowserSpace() {
       </div>
       {blocked ? (
         <p>
-          {t(
-            "Der Browser bleibt in lokalen und temporären Chats ausgeschaltet.",
-            "Browsing is unavailable in local and temporary chats.",
-          )}
+          {isolated
+            ? t(
+                "Nur Projektwissen · Der Browser bleibt in diesem Projekt ausgeschaltet.",
+                "Project knowledge only · The browser is disabled in this project.",
+              )
+            : t(
+                "Der Browser bleibt in lokalen und temporären Chats ausgeschaltet.",
+                "Browsing is unavailable in local and temporary chats.",
+              )}
         </p>
       ) : (
         <>
@@ -306,7 +468,7 @@ export default function BrowserSpace() {
                 "No sites have been approved.",
               )}
             </p>
-          ) : external ? (
+          ) : paused ? (
             <div className="stack tight">
               <h3>{t("Du übernimmst", "Your turn")}</h3>
               <p>
@@ -315,15 +477,17 @@ export default function BrowserSpace() {
                   "Paused. Your own browser uses its cookies there. Chatbob sends no draft fields.",
                 )}
               </p>
-              <a
-                href={external}
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerPolicy="no-referrer"
-              >
-                <ExternalLink /> {external}
-              </a>
-              <button onClick={() => handoff("")}>
+              {external && (
+                <a
+                  href={external}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  referrerPolicy="no-referrer"
+                >
+                  <ExternalLink /> {external}
+                </a>
+              )}
+              <button disabled={busy} onClick={resume}>
                 {t("Lesen fortsetzen", "Resume reading")}
               </button>
             </div>
@@ -363,12 +527,12 @@ export default function BrowserSpace() {
                   spellCheck={false}
                   required
                   maxLength={2048}
-                  disabled={busy}
+                  disabled={busy || exhausted}
                   onChange={(e) => address(e.target.value)}
                 />
                 <Icon
                   label={t("Ziel prüfen", "Check destination")}
-                  disabled={busy || !url.trim()}
+                  disabled={busy || exhausted || !url.trim()}
                   type="submit"
                 >
                   <ArrowRight />
@@ -379,7 +543,7 @@ export default function BrowserSpace() {
                   {list.hosts.map((host) => (
                     <button
                       key={host}
-                      disabled={busy}
+                      disabled={busy || exhausted}
                       onClick={() => {
                         address("https://" + host + "/");
                         plan("https://" + host + "/");
@@ -398,32 +562,127 @@ export default function BrowserSpace() {
               )}
             </>
           )}
+          {exhausted && (
+            <small role="status">
+              {t(
+                "Sitzungslimit erreicht. Gelesene Seiten und Entwürfe bleiben bis zum Ende dieser Sitzung verfügbar.",
+                "Session limit reached. Pages and drafts remain available until this session ends.",
+              )}
+            </small>
+          )}
+          {page && (
+            <details className="expand readerStudy">
+              <summary>
+                {t(
+                  "Seiten durchsuchen und Belege vergleichen",
+                  "Search pages and compare evidence",
+                )}{" "}
+                · {pins.length} / 36
+              </summary>
+              <div className="stack tight">
+                <Field
+                  label={t("In gelesenen Seiten suchen", "Search read pages")}
+                >
+                  <input
+                    type="search"
+                    autoComplete="off"
+                    maxLength={120}
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                  />
+                </Field>
+                <div className="spread wrap">
+                  <small role="status">
+                    {needle
+                      ? visible.length +
+                        " " +
+                        t("Treffer", "matches") +
+                        (visible.length > 40
+                          ? t(" · erste 40 angezeigt", " · first 40 displayed")
+                          : "")
+                      : t(
+                          "Markiere Absätze mit dem Lesezeichen. Gespeichert werden nur markierte Texte mit Quellenangabe.",
+                          "Bookmark paragraphs. Only marked passages and their citations are exported.",
+                        )}
+                  </small>
+                  {needle && (
+                    <button onClick={() => search("")}>
+                      {t("Nur gemerkte Absätze", "Bookmarked passages only")}
+                    </button>
+                  )}
+                  {canExport && (
+                    <button disabled={!pins.length} onClick={exportEvidence}>
+                      <Download />
+                      {t("Belege speichern", "Save evidence")}
+                    </button>
+                  )}
+                </div>
+                <div className="readerEvidence">
+                  {visible.slice(0, 40).map((b) => (
+                    <div className="readerPassage" key={b.key}>
+                      {bookmark(b.key, b.position)}
+                      <div>
+                        <button
+                          className="readerLink"
+                          disabled={busy || paused}
+                          onClick={() => {
+                            switchTo(b.index);
+                            jump(b.key);
+                          }}
+                        >
+                          {b.index + 1}. {b.p.title} · {t("Absatz", "Passage")}{" "}
+                          {b.position + 1}
+                          <small>
+                            {b.p.url} · {date(b.p.fetched)}
+                          </small>
+                        </button>
+                        <blockquote>{b.text}</blockquote>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </details>
+          )}
           {page && (
             <div className="readingColumns">
-              <article key={index}>
+              <article key={index} ref={article}>
                 <small>
                   {page.url} · {date(page.fetched)}
                 </small>
                 <h2>{page.title}</h2>
-                {!external && (
+                {!paused && (
                   <button
-                    disabled={busy}
+                    disabled={busy || exhausted}
                     onClick={() => plan(page.url, "handoff")}
                   >
                     <ExternalLink />
                     {t("Übernehmen", "Take over")}
                   </button>
                 )}
-                {page.blocks.map((b, i) =>
-                  b.kind === "heading" ? (
-                    <h3 key={i}>{b.text}</h3>
-                  ) : (
-                    <p key={i}>
-                      {b.kind === "list" ? "• " : ""}
-                      {b.text}
-                    </p>
-                  ),
-                )}
+                {page.blocks.map((b, i) => {
+                  const key = index + "." + i;
+                  return (
+                    <div
+                      key={i}
+                      tabIndex={-1}
+                      data-passage={key}
+                      className={
+                        "readerPassage" + (pins.includes(key) ? " pinned" : "")
+                      }
+                    >
+                      {bookmark(key, i)}
+                      {b.kind === "heading" ? (
+                        <h3>{b.text}</h3>
+                      ) : (
+                        <p>
+                          {b.kind === "list" ? "• " : ""}
+                          {b.text}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
                 {page.limited && (
                   <small>{t("Auszug gekürzt", "Excerpt shortened")}</small>
                 )}
@@ -431,6 +690,7 @@ export default function BrowserSpace() {
               <aside className="stack">
                 <Field label={t("Notizen zur Quelle", "Source notes")}>
                   <textarea
+                    autoComplete="off"
                     maxLength={5000}
                     value={values[index + ".note"] || ""}
                     onChange={(e) =>
@@ -467,6 +727,7 @@ export default function BrowserSpace() {
                             </select>
                           ) : f.type === "textarea" ? (
                             <textarea
+                              autoComplete="off"
                               value={value}
                               maxLength={2500}
                               onChange={(e) => set(e.target.value)}
@@ -491,6 +752,30 @@ export default function BrowserSpace() {
                         </Field>
                       );
                     })}
+                    <button
+                      className="readerClear"
+                      disabled={
+                        !form.some((_, k) => values[[index, j, k].join(".")])
+                      }
+                      onClick={() => {
+                        if (
+                          confirm(
+                            t(
+                              "Alle Eingaben in diesem Formular löschen?",
+                              "Clear all fields of this form?",
+                            ),
+                          )
+                        ) {
+                          const next = { ...values };
+                          form.forEach(
+                            (_, k) => delete next[[index, j, k].join(".")],
+                          );
+                          update(next);
+                        }
+                      }}
+                    >
+                      {t("Felder leeren", "Clear fields")}
+                    </button>
                   </details>
                 ))}
                 {!!page.links.length && (
@@ -500,7 +785,7 @@ export default function BrowserSpace() {
                       <button
                         className="readerLink"
                         key={l.url}
-                        disabled={!!external || busy}
+                        disabled={paused || busy || exhausted}
                         onClick={() => plan(l.url)}
                       >
                         {l.name}
@@ -521,7 +806,7 @@ export default function BrowserSpace() {
                       <button
                         key={i}
                         className="readerLink"
-                        disabled={busy || !!external}
+                        disabled={busy || paused}
                         aria-current={i === index ? "page" : undefined}
                         onClick={() => switchTo(i)}
                       >
@@ -543,6 +828,21 @@ export default function BrowserSpace() {
               close={cancel}
             >
               <p>{pending.url}</p>
+              <small>
+                {t("Gültig bis", "Valid until")} {date(pending.expires)}
+                {pending.action === "read"
+                  ? " · " + Math.floor(pending.limit / 1024) + " KiB"
+                  : ""}
+              </small>
+              {pending.warnings?.length > 0 && (
+                <p role="status">
+                  {t("Kontingent fast ausgeschöpft", "Quota nearly exhausted")}{" "}
+                  ·{" "}
+                  {pending.warnings
+                    .map((x) => x.limit + " (" + x.key + ")")
+                    .join(", ")}
+                </p>
+              )}
               <p>
                 {pending.action === "read"
                   ? t(

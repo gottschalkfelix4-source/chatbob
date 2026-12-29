@@ -4,21 +4,29 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 import zlib
 from collections import defaultdict
 
 from fastapi import HTTPException
 
 from .db import check, decode, digest, encode, now
-from .policy import require
+from .policy import allowed, require
 
-VERSION = "source-sections-1"
+VERSION = "source-sections-2"
 MAX_CACHE = 48 * 1024 * 1024
 SHEET = re.compile(r"^(.+)!([A-Z]+)(\d+)$")
 TABLE = re.compile(r"^(T\d+)\.R(\d+)C(\d+)\.P\d+$")
 TITLE = re.compile(r"^(?:heading|überschrift)\s*(\d)?", re.IGNORECASE)
 MARKDOWN = re.compile(r"^(#{1,6})\s+(.+)")
 WORD = re.compile(r"[\w]+", re.UNICODE)
+FILLER_WORDS = """aber als am an auf aus bei bis bitte das dass dem den der des die diese dieser dieses du ein eine
+    einem einen einer er es für gibt hat haben ich im in ist kann kannst laut mit mir nach sind so und
+    oder über um vom von vor war was welche welchem welchen welcher welches wie wird wo zu zum zur
+    a an and are as at by do does for from how i in is it of on or please the to what where which with
+    would you"""
+STOP = frozenset(FILLER_WORDS.split())
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
 
 
 def tokens(value):
@@ -26,7 +34,13 @@ def tokens(value):
 
 
 def window(value, size=1200):
+    for text, _, _ in located_windows(value, size):
+        yield text
+
+
+def located_windows(value, size=1200):
     """Prefer paragraph, sentence and word boundaries with a small overlap."""
+    origin = len(value) - len(value.lstrip())
     text = value.strip()
     offset = 0
     while offset < len(text):
@@ -37,7 +51,11 @@ def window(value, size=1200):
                 if cut >= 0:
                     end = cut + len(token)
                     break
-        yield text[offset:end].strip()
+        item = text[offset:end]
+        start = origin + offset + len(item) - len(item.lstrip())
+        part = item.strip()
+        if part:
+            yield part, start, start + len(part)
         if end == len(text):
             break
         overlap = text.find(" ", end - 96, end - 50)
@@ -111,8 +129,14 @@ def sections(anchors, headers=True):
             if name and col not in ("A", "1"):
                 prefix.append("Zeile · " + name)
         context = " | ".join(prefix)[:420]
-        for n, chunk in enumerate(window(text)):
+        for n, (chunk, start, stop) in enumerate(located_windows(entry["text"])):
             part = {"anchor": key, "text": chunk}
+            if (
+                len(text) > 1200
+                and entry.get("raw") == entry["text"]
+                and re.fullmatch(r"L\d+|P\d+|(?:header|footer)\d+\.P\d+|T\d+\.R\d+C\d+\.P\d+", key)
+            ):
+                part["location"] = f"{key} · {start + 1}–{stop}"
             if context:
                 part["section"] = context
             if n:
@@ -197,40 +221,103 @@ def local_index(c, p, f, rev, anchors=None, token=None):
     return cached if cached else build_index(f, anchors or [])
 
 
-def ranked(index, query, selection="", include_all=False):
-    """Return scores and stable passage numbers, favouring exact terms and phrases."""
+def _fold(word):
+    return unicodedata.normalize("NFC", word).translate(UMLAUTS)
+
+
+def _words(query, mode):
+    asked = tokens(unicodedata.normalize("NFC", query))
+    if mode == "any":
+        asked = asked - STOP or asked
+    return sorted(asked, key=lambda t: (-len(t), t))
+
+
+def _postings(positions, asked):
+    """Look up literal tokens first, then a bounded number of German compound variants."""
+    alternatives = {term: _fold(term) for term in asked if len(term) >= 4 and term.isalpha()}
+    # Exact hits should also match a compound in a second passage, e.g. 'Frist' /
+    # 'Lieferfrist'. Limit the vocabulary walk for long prompts and large tables.
+    fuzzy = list(alternatives.items())[:8]
+    matches = {term: {} for term, _ in fuzzy}
+    if fuzzy:
+        for word, rows in positions.items():
+            if len(word) < 3 or not word.isalpha():
+                continue
+            folded = _fold(word)
+            for term, spelling in fuzzy:
+                if term == word:
+                    continue
+                if spelling == folded:
+                    credit = 0.96
+                elif spelling in folded:
+                    credit = 0.63
+                elif (
+                    len(folded) >= 4
+                    and spelling.startswith(folded)
+                    and spelling[len(folded) :] in ("e", "en", "n", "s", "er", "es")
+                ):
+                    credit = 0.72
+                else:
+                    continue
+                alt = matches[term]
+                for i in rows:
+                    alt[i] = max(alt.get(i, 0), credit)
+    for term in asked:
+        found = matches.pop(term, {})
+        for i in positions.get(term, ()):
+            found[i] = 1.0
+        yield found
+
+
+def _phrase(text):
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+
+
+def ranked(index, query, selection="", include_all=False, *, mode="any"):
+    """Return stable passage numbers. Strict modes remain filters with optional services."""
     parts, positions = index["parts"], index["positions"]
-    asked = sorted(tokens(query), key=lambda t: (-len(t), t))[:60]
+    asked = _words(query, mode)
+    if mode == "all":
+        check(asked and len(asked) <= 60, "Zwischen 1 und 60 Suchbegriffe eingeben", 422)
+    asked = asked[:60]
     scores = defaultdict(float)
+    occurrences = defaultdict(int)
     total = 0.0
     longest = max(len(parts), 1)
-    for term in asked:
-        matches = positions.get(term, [])
+    for matches in _postings(positions, asked):
         weight = math.log1p(longest / (1 + len(matches)))
         total += weight
-        for idx in matches:
-            scores[idx] += weight
-    if not scores:
-        stems = [word for word in asked if len(word) >= 4][:8]
-        if stems:
-            for word, rows in positions.items():
-                if any(term in word for term in stems):
-                    for idx in rows:
-                        scores[idx] = max(scores[idx], 0.25)
-            total = 1.0
-    phrase = query.casefold().strip()
+        for idx, credit in matches.items():
+            scores[idx] += weight * credit
+            if mode == "all":
+                occurrences[idx] += 1
+    phrase = _phrase(query)
     if selection:
         for i, part in enumerate(parts):
-            if part["anchor"] == selection:
+            if part["anchor"] == selection or part.get("location") == selection:
                 scores[i] += max(total, 1) * 2
-    if include_all:
+    if (include_all and mode == "any") or mode == "phrase":
         for i in range(len(parts)):
             scores.setdefault(i, 0.0)
+    if mode == "phrase":
+        literal = re.compile(
+            (r"(?<!\w)" if phrase and phrase[0].isalnum() else "")
+            + re.escape(phrase)
+            + (r"(?!\w)" if phrase and phrase[-1].isalnum() else "")
+        )
     out = []
     for i, weight in scores.items():
+        if mode == "all" and occurrences[i] != len(asked):
+            continue
+        if mode == "phrase":
+            part = parts[i]
+            if not any(literal.search(_phrase(text)) for text in (part["text"], part.get("section", ""))):
+                continue
         score = weight / (total or 1)
-        if phrase and phrase in parts[i]["text"].casefold():
+        if phrase and phrase in _phrase(parts[i]["text"]):
             score += 0.24
+        elif mode == "phrase":
+            score += 0.12
         out.append((min(score, 3.0), i))
     return sorted(out, key=lambda item: (-item[0], item[1]))
 
@@ -248,9 +335,48 @@ def members(c, p, col):
             if e.status_code not in (403, 404):
                 raise
             continue
-        if f["expires"] or col["project"] and col["project"] != f["project"]:
+        if f["expires"] or (col["project"] and col["project"] != f["project"]) or not allowed(c, p, f):
             continue
         yield f, ref
+
+
+def visible_collection(c, p, obj):
+    """Return a response copy. Raw references, including anchors, are private to authorized readers."""
+    if obj["kind"] != "collection" or "files" not in obj["meta"]:
+        return obj
+    files = []
+    if "knowledge" in p.rights and allowed(c, p, obj, "use"):
+        files = [ref for _, ref in members(c, p, obj)]
+    return {**obj, "meta": {**obj["meta"], "files": files}}
+
+
+def update_collection(c, p, obj, meta, *, restore=False):
+    """Avoid losing inaccessible members during an edit based on a filtered response."""
+    p.need("knowledge")
+    original = obj["meta"].get("files", [])
+    visible = visible_collection(c, p, obj)["meta"].get("files", [])
+    proposed = meta.get("files", [])
+    if not restore and proposed == original:
+        return meta
+    if restore:
+        source = {**obj, "meta": meta}
+        accessible = visible_collection(c, p, source)["meta"].get("files", [])
+        check(
+            visible == original and accessible == proposed,
+            "Wiederherstellung nicht möglich · Zugriffsrechte der Quellen prüfen",
+            409,
+        )
+        return meta
+    check(allowed(c, p, obj, "use"), "Zum Ändern der Quellen wird das Nutzungsrecht benötigt")
+    if visible == original:
+        return meta
+    # Metadata-only edits from the UI resend the displayed list.
+    if proposed == visible:
+        return {**meta, "files": original}
+    known = {ref["id"] for ref in visible}
+    merged = proposed + [ref for ref in original if ref["id"] not in known]
+    check(len(merged) <= 25, "Auswahl zu groß · weniger Quellen wählen", 422)
+    return {**meta, "files": merged}
 
 
 def collection_refs(c, p, col, query):
@@ -265,10 +391,47 @@ def collection_refs(c, p, col, query):
         hits = ranked(index, query, preferred)
         score = hits[0][0] if hits else 0
         anchor = index["parts"][hits[0][1]]["anchor"] if hits else ""
-        chosen.append((score, {"id": f["id"], "rev": f["rev"], "anchor": anchor}))
+        chosen.append((score, {"id": f["id"], "rev": f["rev"], "anchor": anchor, "retrieved": True}))
     check(chosen, "Keine freigegebenen, lesbaren Quellen in dieser Sammlung", 422)
     chosen.sort(key=lambda pair: -pair[0])
     return [ref for score, ref in chosen[:8] if score > 0 or not chosen[0][0]]
+
+
+def _focused(part, terms, size):
+    """Keep the matching words, including when a shared context budget cuts the last sentence."""
+    text = part["text"]
+    if len(text) <= size:
+        return part
+    offset = 0
+    if terms:
+        hits = []
+        needles = {_fold(term) for term in terms}
+        for match in WORD.finditer(text):
+            token = _fold(match[0].casefold())
+            if token in needles or any(len(term) >= 4 and term in token for term in needles):
+                hits.append((match.start(), token))
+        # Prefer passages covering several different terms rather than repeated headers.
+        if hits:
+            length = max(1, size * 3 // 4)
+            left = 0
+            counts = defaultdict(int)
+            best = 0
+            for position, token in hits:
+                counts[token] += 1
+                while hits[left][0] < position - length:
+                    old = hits[left][1]
+                    counts[old] -= 1
+                    if not counts[old]:
+                        del counts[old]
+                    left += 1
+                if len(counts) > best:
+                    best = len(counts)
+                    offset = max(0, min(len(text) - size, hits[left][0] - size // 8))
+    item = {**part, "text": text[offset : offset + size]}
+    if item.get("location"):
+        start = int(item["location"].rsplit("–", 1)[0].rsplit(" ", 1)[1]) + offset
+        item["location"] = f"{part['anchor']} · {start}–{start + len(item['text']) - 1}"
+    return item
 
 
 def passages(c, p, f, base, anchors, query, selection="", limit=8, budget=9000):
@@ -276,12 +439,18 @@ def passages(c, p, f, base, anchors, query, selection="", limit=8, budget=9000):
     index = local_index(c, p, f, base, anchors)
     hits = ranked(index, query, selection)
     chosen = []
+    terms = _words(query, "any")[:60]
     for _, i in (hits or [(0, i) for i in range(min(limit, len(index["parts"])))])[:limit]:
         part = index["parts"][i]
-        remaining = budget - len(part.get("section", "")) - len(part["anchor"]) - 40
+        remaining = budget - len(encode({**part, "text": ""})) - 8
         if remaining < 30:
             break
-        item = {**part, "text": part["text"][:remaining]}
+        item = _focused(part, terms, remaining)
+        while len(encode(item)) > budget and remaining > 30:
+            remaining = max(30, remaining * 3 // 4)
+            item = _focused(part, terms, remaining)
+        if len(encode(item)) > budget:
+            break
         chosen.append(item)
         budget -= len(encode(item))
     return chosen

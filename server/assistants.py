@@ -7,14 +7,15 @@ import re
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import extension_directory
+from . import assistant_templates, extension_directory
 from .auth import User
-from .db import check, db, encode, now
+from .db import check, db, decode, digest, encode, now
 from .policy import allowed, current, make, policy_local, require, resource, unpack
 from .providers import external, get_model
 
 router = APIRouter(prefix="/api/assistants")
 router.include_router(extension_directory.router)
+router.include_router(assistant_templates.router)
 
 # Defense in depth. Neither arbitrary nested settings nor provider credentials are a supported field.
 CREDENTIAL = re.compile(
@@ -37,6 +38,7 @@ class Test(Version):
 
 class Review(Version):
     reviewed: bool
+    trialStamp: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class FileRef(BaseModel):
@@ -97,7 +99,7 @@ def _file(c, p, ref):
     }
 
 
-def _tool(c, p, ref, local, *, publication=False, credentials=True):
+def _tool(c, p, ref, local, *, publication=False, credentials=True, keys=None):
     from .tools import get_tool
 
     if isinstance(ref, str):
@@ -112,19 +114,24 @@ def _tool(c, p, ref, local, *, publication=False, credentials=True):
     check(not publication or not connection["meta"].get("personal"), "Persönliche Verbindung nicht teilbar")
     if item["meta"]["auth"] == "personal" and credentials:
         # Only check the presence of the visitor's own credential. Never read or decrypt it.
-        check(
-            c.one(
-                """SELECT 1 FROM resources r JOIN vault v ON r.id=v.id
+        key = c.one(
+            """SELECT r.id FROM resources r JOIN vault v ON r.id=v.id
                     WHERE r.owner=? AND r.kind='toolkey' AND json_extract(meta,'$.tool')=?
-                    AND json_extract(meta,'$.rev')=? AND json_extract(meta,'$.connectionRev')=?""",
-                p.id,
-                item["id"],
-                item["rev"],
-                connection["rev"],
-            ),
+                    AND json_extract(meta,'$.rev')=? AND json_extract(meta,'$.connectionRev')=?
+                    AND r.deleted IS NULL AND (r.expires IS NULL OR r.expires>?)""",
+            p.id,
+            item["id"],
+            item["rev"],
+            connection["rev"],
+            now(),
+        )
+        check(
+            key,
             "Eigenen Zugang für das ausgewählte Werkzeug verbinden",
             409,
         )
+        if keys is not None:
+            keys.append(key["id"])
     return {"id": item["id"], "rev": item["rev"], "name": item["name"], "risk": item["meta"]["risk"]}
 
 
@@ -142,15 +149,21 @@ def _model(c, p, mid, local, publication=False):
     return {"model": model["id"], "modelRev": model["rev"], "connectionRev": connection["rev"]}
 
 
-def _dependencies(c, p, meta, local, *, publication=False, saving=False):
+def _dependencies(c, p, meta, local, *, publication=False, saving=False, keys=None):
     refs = meta.get("files", [])
     check(isinstance(refs, list) and len(refs) <= 25, "Höchstens 25 Referenzdateien", 422)
     files = [_file(c, p, ref) for ref in refs]
+    if isinstance(meta.get("fields"), dict) and meta["fields"].get("mode") == "copy":
+        check(len(files) == 1, "Genau eine Vorlagendatei auswählen", 422)
+        _, anchors = assistant_templates.source(c, p, files[0])
+        assistant_templates.fields(decode(anchors))
     check(len({ref["id"] for ref in files}) == len(files), "Datei nur einmal zuordnen", 422)
     local = bool(local or any(f["local"] for f in files))
     refs = meta.get("tools", [])
     check(isinstance(refs, list) and len(refs) <= 16, "Höchstens 16 Werkzeuge", 422)
-    tools = [_tool(c, p, ref, local, publication=publication, credentials=not saving) for ref in refs]
+    tools = [
+        _tool(c, p, ref, local, publication=publication, credentials=not saving, keys=keys) for ref in refs
+    ]
     check(len({ref["id"] for ref in tools}) == len(tools), "Werkzeug nur einmal zuordnen", 422)
     model = {}
     if meta.get("model"):
@@ -162,6 +175,47 @@ def _dependencies(c, p, meta, local, *, publication=False, saving=False):
                 409,
             )
     return {"files": files, "tools": tools, "model": model, "local": local}
+
+
+def _access(c, p, a, local, *, publication=False):
+    """Bind the concrete dependencies and the visitor's credential identities to this use."""
+    keys = []
+    deps = _dependencies(c, p, a["meta"], local, publication=publication, keys=keys)
+    return deps, digest(encode([a["id"], a["rev"], deps, keys]))
+
+
+def verify_access(c, p, a, ref):
+    if ref.get("assistantRelease"):
+        extension_directory.check_release(c, p, ref["assistantRelease"], a["id"], "assistant")
+    _, stamp = _access(c, p, a, policy_local(c, a) or ref["assistantLocal"])
+    check(stamp == ref["assistantAccess"], "Abhängigkeiten des Assistenten geändert", 409)
+
+
+def _issues(c, user, meta, local):
+    """Explain *all* missing references by position only, never by inaccessible names or IDs."""
+    issues = []
+    for pos, ref in enumerate(meta.get("files", []), 1):
+        try:
+            file = _file(c, user, ref)
+            local = local or file["local"]
+        except HTTPException as error:
+            issues.append({"kind": "file", "number": pos, "reason": error.detail})
+    for pos, ref in enumerate(meta.get("tools", []), 1):
+        try:
+            _tool(c, user, ref, local)
+        except HTTPException as error:
+            issues.append({"kind": "tool", "number": pos, "reason": error.detail})
+    if meta.get("model"):
+        try:
+            model = _model(c, user, meta["model"], local)
+            check(
+                all(meta.get(k, v) == v for k, v in model.items()),
+                "Modellprofil erneut speichern und prüfen",
+                409,
+            )
+        except HTTPException as error:
+            issues.append({"kind": "model", "number": 1, "reason": error.detail})
+    return issues
 
 
 def _definitions(meta, kind):
@@ -190,7 +244,7 @@ def _definitions(meta, kind):
         settings = meta.get("fields") or {}
         check(isinstance(settings, dict), "Vorlagenfelder prüfen", 422)
         mode = settings.get("mode", "standard")
-        check(mode in ("standard", "learn", "write"), "Vorlagenmodus prüfen", 422)
+        check(mode in ("standard", "learn", "write", "copy"), "Vorlagenmodus prüfen", 422)
         fields = {
             k: _string(settings.get(k, ""), 360) for k in ("tone", "audience", "length", "correction")
         }
@@ -209,6 +263,8 @@ def prepare(c, p, kind, name, meta, local, o=None, *, restoring=False):
     deps = _dependencies(c, p, meta, local, saving=True)
     data["files"] = [{k: ref[k] for k in ("id", "rev", "anchor")} for ref in deps["files"]]
     if kind == "assistant":
+        if o:
+            _close_trial(c, o)
         data["tools"] = [{"id": x["id"], "rev": x["rev"]} for x in deps["tools"]]
         data.update(deps["model"])
         # A caller cannot self-certify by supplying draft=false or restoration metadata.
@@ -271,34 +327,43 @@ def conversation(c, p, body, chat):
             and not body.vision
             and not body.regenerate
             and not body.params
+            and body.output is None
+            and not body.search
+            and not body.questions
+            and not body.exclude
+            and body.teamRevision is None
+            and body.teamReply is None
             and len(body.models) == 1
             and body.parent == trial.get("leaf")
             and not body.continueFiles,
             "Testgespräch ausschließlich im privaten Testbereich fortsetzen",
         )
     release = getattr(body, "assistantRelease", None)
+    revision = getattr(body, "assistantRevision", None)
+    check(revision is None or body.assistant, "Assistent fehlt", 422)
     if release is not None:
         check(body.assistant and not trial, "Verzeichniszuordnung prüfen", 422)
         extension_directory.check_release(c, p, release, body.assistant, "assistant")
     if not body.assistant:
-        return
+        return {}
     a = require(c, p, body.assistant, "assistant", "use")
+    check(revision is None or a["rev"] == revision, "Assistent geändert · erneut auswählen", 409)
     check(a["owner"] == p.id or _verified(a), "Assistent ist ein privater Entwurf")
     if a["meta"].get("memory") != "personal" or trial:
         body.noPersonal = True
-    deps = _dependencies(
-        c, p, a["meta"], policy_local(c, a) or body.local or (chat and policy_local(c, chat))
-    )
+    deps, stamp = _access(c, p, a, policy_local(c, a) or body.local or (chat and policy_local(c, chat)))
     body.local = deps["local"]
     if trial:
         check(
             trial["assistantRev"] == a["rev"]
+            and trial.get("access") == stamp
             and trial["target"] == _model(c, p, body.models[0], body.local),
             "Testaufbau geändert · Test zurücksetzen",
             409,
         )
     if a["meta"].get("model"):
         check(body.models == [a["meta"]["model"]], "Das Modellprofil des Assistenten auswählen", 409)
+    return {"assistantAccess": stamp, "assistantRelease": release, "assistantLocal": body.local}
 
 
 def _owner(c, p, oid, rev):
@@ -327,7 +392,8 @@ def _trial(c, a):
     complete = c.one(
         """SELECT 1 FROM messages m JOIN jobs j ON j.id=m.id
                    WHERE m.chat=? AND m.id=? AND m.owner=? AND j.owner=m.owner AND m.role='assistant'
-                   AND m.state='done' AND j.state='done' AND length(trim(m.text))>0""",
+                   AND m.state='done' AND j.state='done' AND length(trim(m.text))>0
+                   AND json_extract(m.meta,'$.error') IS NULL""",
         chat["id"],
         chat["meta"].get("leaf"),
         a["owner"],
@@ -335,16 +401,27 @@ def _trial(c, a):
     return {
         "id": chat["id"],
         "target": chat["meta"]["target"],
+        "stamp": digest(encode([chat["id"], a["rev"], chat["meta"].get("leaf")])),
         "expires": chat["expires"],
         "busy": bool(busy),
         "ready": bool(complete and not busy),
     }
 
 
+def _close_trial(c, a, expected=None):
+    existing = _trial(c, a)
+    if expected is not None:
+        check(existing and existing["stamp"] == expected, "Testverlauf geändert · erneut prüfen", 409)
+    if existing:
+        check(not existing["busy"], "Laufenden Test zuerst stoppen", 409)
+        c.run("DELETE FROM resources WHERE id=?", existing["id"])
+
+
 @router.get("/{oid}/status")
 def status(oid: str, p: User, release: str | None = None):
     p.need("chat")
     with db() as c:
+        p = current(c, p.session)
         obj = require(c, p, oid)
         check(obj["kind"] in ("assistant", "template"))
         if release is not None:
@@ -364,10 +441,23 @@ def status(oid: str, p: User, release: str | None = None):
         try:
             check(allowed(c, p, obj, "use"), "Freigabe zum Verwenden fehlt")
             check(not assistant or owner or published, "Privater Entwurf")
-            deps = _dependencies(c, p, obj["meta"], result["local"])
+            deps, stamp = _access(c, p, obj, result["local"])
             result.update(deps)
+            if result["trial"]:
+                trial_chat = resource(c, result["trial"]["id"], "chat")
+                target = result["trial"]["target"]
+                check(
+                    trial_chat["meta"].get("access") == stamp
+                    and target == _model(c, p, target["model"], result["local"]),
+                    "Testaufbau geändert · Test zurücksetzen",
+                    409,
+                )
         except HTTPException as error:
             result["problem"] = error.detail
+            if allowed(c, p, obj, "use") and (not assistant or owner or published):
+                result["issues"] = _issues(c, p, obj["meta"], result["local"])
+            if result["trial"]:
+                result["trial"]["ready"] = False
         return result
 
 
@@ -378,6 +468,7 @@ def resolve(oid: str, body: Selection, p: User):
         user = current(c, p.session)
         user.need("chat")
         obj = require(c, user, oid, "template", "use")
+        check(obj["meta"].get("fields", {}).get("mode") != "copy", "Dateivorlage direkt ausfüllen", 422)
         if body.release is not None:
             extension_directory.check_release(c, user, body.release, oid, "template")
         check(obj["rev"] == body.rev, "Vorlage geändert · erneut öffnen", 409)
@@ -393,7 +484,7 @@ def trial(oid: str, body: Test, p: User):
     """Only creates the private shell. /plan and /send enforce normal consent, cost and ACL checks."""
     with db(True) as c:
         user, a = _owner(c, p, oid, body.rev)
-        deps = _dependencies(c, user, a["meta"], policy_local(c, a))
+        deps, stamp = _access(c, user, a, policy_local(c, a))
         check(
             not a["meta"].get("model") or a["meta"]["model"] == body.model,
             "Modellprofil des Assistenten auswählen",
@@ -403,6 +494,11 @@ def trial(oid: str, body: Test, p: User):
         existing = _trial(c, a)
         if existing:
             check(existing["target"] == target, "Anderes Modellprofil · Test zurücksetzen", 409)
+            check(
+                resource(c, existing["id"], "chat")["meta"].get("access") == stamp,
+                "Testaufbau geändert · Test zurücksetzen",
+                409,
+            )
             return existing
         make(
             c,
@@ -413,6 +509,7 @@ def trial(oid: str, body: Test, p: User):
                 "assistantTest": a["id"],
                 "assistantRev": a["rev"],
                 "target": target,
+                "access": stamp,
                 "exclude": True,
                 "noPersonal": True,
             },
@@ -423,13 +520,10 @@ def trial(oid: str, body: Test, p: User):
 
 
 @router.delete("/{oid}/trial")
-def reset(oid: str, rev: int, p: User):
+def reset(oid: str, rev: int, p: User, ifMatch: str | None = None):
     with db(True) as c:
         _, a = _owner(c, p, oid, rev)
-        existing = _trial(c, a)
-        if existing:
-            check(not existing["busy"], "Laufenden Test zuerst stoppen", 409)
-            c.run("DELETE FROM resources WHERE id=?", existing["id"])
+        _close_trial(c, a, ifMatch)
         return {"ok": True}
 
 
@@ -444,11 +538,17 @@ def publish(oid: str, body: Review, p: User):
         check(body.reviewed, "Definition und Testantwort prüfen", 428)
         _private_content(a["name"], a["meta"])
         check(a["meta"].get("instructions", "").strip(), "Anweisungen ergänzen", 422)
-        deps = _dependencies(c, user, a["meta"], policy_local(c, a), publication=True)
+        deps, stamp = _access(c, user, a, policy_local(c, a), publication=True)
         test = _trial(c, a)
         check(test and test["ready"], "Diese Version zuerst erfolgreich testen", 409)
+        check(
+            resource(c, test["id"], "chat")["meta"].get("access") == stamp,
+            "Testaufbau geändert · Test zurücksetzen",
+            409,
+        )
         target = _model(c, user, test["target"]["model"], deps["local"], publication=True)
         check(test["target"] == target, "Modellprofil geändert · Test zurücksetzen", 409)
+        _close_trial(c, a, body.trialStamp)
         meta = {**a["meta"], "draft": False, "verifiedRevision": a["rev"] + 1}
         # Never copy a trial ID, transcript, account secret, or credentials into the definition.
         c.run("UPDATE resources SET rev=rev+1,updated=?,meta=? WHERE id=?", now(), encode(meta), oid)
@@ -466,6 +566,7 @@ def withdraw(oid: str, body: Review, p: User):
         user, a = _owner(c, p, oid, body.rev)
         check(body.reviewed, "Rücknahme bestätigen", 428)
         check(_verified(a), "Assistent ist bereits privat", 409)
+        _close_trial(c, a)
         meta = {**a["meta"], "draft": True}
         meta.pop("verifiedRevision", None)
         c.run("DELETE FROM grants WHERE object=?", oid)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 program = Path(sys.argv[0]).name
 args = sys.argv[1:]
 case, work = os.environ["CASE"], Path(os.environ["HOME"])
+version = os.environ["EXPECTED_VERSION"]
 with (work / "actions").open("a") as out:
     print(json.dumps([program, *args]), file=out)
 if program=="ip":
@@ -25,14 +27,14 @@ elif program=="curl":
     asset=dest.name
     assert "--proto" in args and args[args.index("--proto")+1]=="=https"
     if asset.endswith(".xml"):
-        assert args[-1]=="https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.6.1/deploy/unraid/"+asset
+        assert args[-1]==f"https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v{version}/deploy/unraid/"+asset
         data=Path("/fixture", asset).read_bytes()
         dest.write_bytes(data)
         if asset=="chatbob-office.xml":
             if case=="badxml": dest.write_bytes(data[:80])
             if case=="transfer": raise SystemExit(18)
     else:
-        assert args[-1]=="https://github.com/gottschalkfelix4-source/chatbob/releases/download/v0.6.1/"+asset
+        assert args[-1]==f"https://github.com/gottschalkfelix4-source/chatbob/releases/download/v{version}/"+asset
         names=["chatbob-amd64.tar.gz", "chatbob-office-amd64.tar.gz"]
         if asset=="SHA256SUMS":
             data="".join(hashlib.sha256(n.encode()).hexdigest()+"  "+n+"\n" for n in names)
@@ -67,7 +69,7 @@ elif program=="docker":
     elif cmd=="image": print("linux/amd64")
     elif cmd=="create":
         name=args[args.index("--name")+1]
-        assert args[-1]=="ghcr.io/gottschalkfelix4-source/"+name+":0.6.1"
+        assert args[-1]==f"ghcr.io/gottschalkfelix4-source/{name}:{version}"
         assert "--pull=never" in args
         print(("1" if name=="chatbob" else "2")*64)
     elif cmd=="start":
@@ -127,6 +129,7 @@ def scenario(case):
             "PATH": f"{stubs}:/usr/local/bin:/usr/bin:/bin",
             "HOME": str(work),
             "CASE": case,
+            "EXPECTED_VERSION": os.environ["EXPECTED_VERSION"],
             "CHATBOB_APPDATA": str(appdata),
             "CHATBOB_TEMPLATES": str(templates),
             "CHATBOB_PORT": "18128",
@@ -278,6 +281,8 @@ def sandbox():
 def host():
     here = Path(__file__).resolve()
     root = here.parents[1]
+    version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
     endpoint = subprocess.check_output(
         ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True
     ).strip()
@@ -301,6 +306,8 @@ def host():
             "/tmp:rw,exec,nosuid,nodev,size=24m,mode=1777",
             "--memory=128m",
             "--pids-limit=24",
+            "--env",
+            f"EXPECTED_VERSION={version}",
             "--mount",
             f"type=bind,source={root / 'deploy' / 'unraid'},target=/fixture,readonly",
             "--mount",

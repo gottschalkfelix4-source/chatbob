@@ -101,3 +101,226 @@
   padding: 6px 2px 2px;
   white-space: pre-wrap;
 }
+.avPlayer {
+  border: 1px solid var(--line);
+  overflow: clip;
+  background: var(--paper);
+  border-radius: 14px;
+}
+.avPlayer video::cue {
+  color: #fff;
+  background: #10141de8;
+  text-shadow: 0 1px 3px #000;
+}
+.avTrack {
+  padding: 10px 12px 4px;
+  container-type: inline-size;
+}
+.avTrackControls,
+.avFilter,
+.avFilter label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.avTrackControls select,
+.avFilter select {
+  width: auto;
+  max-width: 100%;
+  padding: 6px;
+  font-size: 14px;
+}
+.avTrackControls .icon {
+  height: 36px;
+  width: 36px;
+  min-width: 36px;
+  flex: none;
+}
+.avTrack .icon[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.avTime {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.avTime span {
+  color: var(--icon);
+  font-weight: 400;
+}
+.avSeek {
+  position: relative;
+  padding: 11px 0;
+  border-radius: 8px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+.avSeek:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+.avSeek input[type="range"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+  padding: 0;
+}
+.avLanes {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-inline: 7px;
+}
+.avLane {
+  background: var(--line);
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+  position: relative;
+}
+.avLane i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 4px;
+  border-radius: 4px;
+  background: #5588db;
+  border-right: 1px solid var(--paper);
+}
+.avLane.frames i {
+  background: #9e76cf;
+}
+.avLane.ocr i {
+  background: #288e74;
+}
+.avLanes strong {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  margin-left: -1px;
+  width: 2px;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--paper);
+}
+.avLanes strong::before {
+  position: absolute;
+  content: "";
+  left: -4px;
+  top: -3px;
+  width: 10px;
+  height: 7px;
+  clip-path: polygon(0 0, 100% 0, 100% 50%, 50% 100%, 0 50%);
+  background: var(--ink);
+}
+.avFilter {
+  gap: 8px;
+}
+.avFilter label {
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  flex: 1 1 190px;
+  padding: 0 8px;
+  color: var(--icon);
+}
+.avFilter label:focus-within {
+  outline: 2px solid var(--focus);
+}
+.avFilter label input[type="search"] {
+  border: 0;
+  background: transparent;
+  outline: none;
+  flex: 1;
+  min-width: 70px;
+  padding-inline: 4px;
+}
+.avMarks {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+.avMarks:empty {
+  display: none;
+}
+.avMarks li {
+  padding: 12px;
+}
+.avMarks li:first-child {
+  border-top: 0;
+  border-radius: 12px 12px 0 0;
+}
+.avMarks li:last-child {
+  border-radius: 0 0 12px 12px;
+}
+.avMarks li[data-active="true"]:not(.chosen) {
+  background: var(--rail);
+}
+.avMarks .avNow {
+  font-size: 12px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 1px 5px;
+  color: var(--ink);
+}
+.avMarks .avAttach {
+  margin-left: auto;
+}
+.avMarks button,
+.avMarks small {
+  color: var(--icon);
+}
+.avMarks li.chosen button {
+  color: var(--ink);
+}
+.avMarks li button svg {
+  width: 17px;
+}
+.avMarks p,
+.avOcrText {
+  user-select: text;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.avOcrText {
+  padding-top: 8px;
+  max-height: 225px;
+  overflow: auto;
+}
+.avFrames img {
+  max-width: 100%;
+  display: block;
+  border-radius: 6px;
+}
+@container (max-width:355px) {
+  .avTime {
+    flex: 1;
+  }
+  .avTime span {
+    display: block;
+  }
+  .avTrackControls .grow {
+    display: none;
+  }
+  .avTrackControls select {
+    width: 62px;
+    padding: 4px;
+    font-size: 13px;
+  }
+}
+@media (forced-colors: active) {
+  .avSeek input[type="range"] {
+    opacity: 1;
+  }
+  .avLanes {
+    visibility: hidden;
+  }
+}

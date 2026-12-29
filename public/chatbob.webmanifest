@@ -1,0 +1,13 @@
+{
+  "name": "Chatbob",
+  "short_name": "Chatbob",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#faf9f7",
+  "background_color": "#faf9f7",
+  "icons": [
+    { "src": "./bob.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "./bob.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

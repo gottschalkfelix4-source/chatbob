@@ -67,6 +67,9 @@ def media_type(raw, ext):
 
 OFFICE = {"xlsx": "xl/workbook.xml", "docx": "word/document.xml", "pptx": "ppt/presentation.xml"}
 CONVERT = {"odt": "docx", "ods": "xlsx", "odp": "pptx", "doc": "docx", "xls": "xlsx", "ppt": "pptx"}
+ODF = {"odt": "text", "ods": "spreadsheet", "odp": "presentation"}
+ODF_OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+ODF_MANIFEST = "{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}"
 IMAGES = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "webp": "WEBP"}
 TEXT = {
     "txt",
@@ -104,6 +107,10 @@ TEXT = {
     "vtt",
 }
 MIME = {
+    **{ext: "application/vnd.oasis.opendocument." + kind for ext, kind in ODF.items()},
+    "doc": "application/msword",
+    "xls": "application/vnd.ms-excel",
+    "ppt": "application/vnd.ms-powerpoint",
     "board": "application/vnd.chatbob.board+json",
     "stl": "model/stl",
     "obj": "model/obj",
@@ -197,13 +204,22 @@ def check_declarations(root, low, ext):
                     "Externer Datenabruf im Dokument gesperrt",
                     422,
                 )
-    if ext in ("odt", "ods", "odp"):
+    if ext in ODF:
         for node in root.iter():
             if not isinstance(node.tag, str):
                 continue
             kind = node.tag.rsplit("}", 1)[-1].casefold()
             check(
-                kind not in ("script", "event-listener", "event-listeners", "library-embedded"),
+                kind
+                not in (
+                    "script",
+                    "event-listener",
+                    "event-listeners",
+                    "library-embedded",
+                    "applet",
+                    "plugin",
+                    "object-ole",
+                ),
                 MACRO_NOTICE,
                 422,
             )
@@ -266,6 +282,7 @@ def package(raw, ext, remaining=None):
     try:
         with ZipFile(io.BytesIO(raw)) as z:
             seen = set()
+            body_matches, manifests = False, []
             remaining["parts"] -= len(z.infolist())
             remaining["bytes"] -= sum(e.file_size for e in z.infolist())
             check(min(remaining.values()) >= 0, "Entpacktes Dokument zu groß", 413)
@@ -325,6 +342,12 @@ def package(raw, ext, remaining=None):
                         422,
                     )
                     package(z.read(e), "xlsx", remaining)
+                if "digitalsignature" in low or low.startswith("_xmlsignatures/"):
+                    warnings.append("Signiertes Dokument · nur Leseansicht")
+                if ext == "xlsx" and any(
+                    part in low for part in ("pivot", "slicer", "/diagrams/", "/chartsheets/", "/richdata/")
+                ):
+                    warnings.append("Komplexes Excel-Objekt · nur Leseansicht")
                 if any(
                     k in low
                     for k in (
@@ -351,10 +374,35 @@ def package(raw, ext, remaining=None):
                     )
                     root = xml(data)
                     check_declarations(root, low, ext)
+                    if ext in ODF and name == "content.xml":
+                        body = root.find(ODF_OFFICE + "body")
+                        parts = [] if body is None else [e.tag for e in body if isinstance(e.tag, str)]
+                        body_matches = root.tag == ODF_OFFICE + "document-content" and parts == [
+                            ODF_OFFICE + ODF[ext]
+                        ]
+                    if ext in ODF and name == "META-INF/manifest.xml":
+                        manifests = [
+                            e.get(ODF_MANIFEST + "media-type")
+                            for e in root.findall(ODF_MANIFEST + "file-entry")
+                            if e.get(ODF_MANIFEST + "full-path") == "/"
+                        ]
                     if ext == "xlsx" and low.startswith("xl/drawings/") and root.findall(".//{*}sp"):
                         warnings.append("Zeichnungsobjekte · nur Leseansicht")
+                    if (
+                        ext == "xlsx"
+                        and low.startswith("xl/worksheets/")
+                        and root.find(".//{*}extLst") is not None
+                    ):
+                        warnings.append("Erweiterte Excel-Funktionen · nur Leseansicht")
+                    if ext == "docx" and low == "word/settings.xml":
+                        for item in root.iter("{*}documentProtection"):
+                            enabled = next(
+                                (v for k, v in item.attrib.items() if k.endswith("}enforcement")), ""
+                            )
+                            if enabled.lower() in ("1", "true", "on"):
+                                warnings.append("Dokument mit Bearbeitungsschutz · nur Leseansicht")
                     if ext == "pptx" and root.find(".//{*}timing") is not None:
-                        warnings.append("Animationen · vor Freigabe in Office prüfen")
+                        warnings.append("Animationen · nur Leseansicht")
             if ext in OFFICE:
                 check(
                     OFFICE[ext] in z.namelist() and "[Content_Types].xml" in z.namelist(),
@@ -362,7 +410,15 @@ def package(raw, ext, remaining=None):
                     422,
                 )
             else:
-                check("content.xml" in z.namelist(), "Ungültiges OpenDocument", 422)
+                check(
+                    body_matches
+                    and manifests == [MIME[ext]]
+                    and "mimetype" in z.namelist()
+                    and z.getinfo("mimetype").file_size < 128
+                    and z.read("mimetype") == MIME[ext].encode(),
+                    "OpenDocument · Typ, Inhalt und Dateiendung müssen übereinstimmen",
+                    422,
+                )
     except (
         BadZipFile,
         ET.XMLSyntaxError,

@@ -22,6 +22,49 @@
   width: 100%;
   max-width: 100%;
 }
+.csvPreviewNav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.csvPreviewNav select {
+  width: min(100%, 165px);
+}
+.csvPreviewNav .csvStats {
+  margin: 0;
+}
+.csvImport .formbuttons {
+  position: sticky;
+  bottom: 0;
+  background: var(--paper);
+  box-shadow: 0 24px var(--paper);
+  padding-block: 8px;
+  z-index: 3;
+}
+.csvViewport thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+}
+.csvViewport thead th:focus-within {
+  background: var(--hover);
+}
+.csvViewport thead .csvMismatch {
+  font-weight: 600;
+  margin-top: 3px;
+}
+.csvViewport th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--paper);
+}
+.csvViewport thead th:first-child {
+  z-index: 2;
+}
 .csvStats,
 .csvWarning {
   font-size: 0.92em;
@@ -46,9 +89,25 @@
   width: 100%;
   font-size: 0.92em;
 }
-.csvViewport caption {
-  text-align: left;
-  padding: 8px 10px;
+.csvImport.stack {
+  gap: 10px;
+}
+.csvHints {
+  margin-bottom: 6px;
+}
+.csvHints summary {
+  cursor: pointer;
+  font-size: 0.91rem;
+  padding: 5px 0;
+}
+.csvPreviewNote {
+  margin-block: 4px 6px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.csvImport select,
+.csvViewport thead th {
+  scroll-margin-block: 65px;
 }
 .csvViewport th,
 .csvViewport td {
@@ -81,6 +140,31 @@
   font-weight: 400;
 }
 @media (max-width: 740px) {
+  .csvImport.stack {
+    gap: 8px;
+  }
+  .csvPreviewNav .csvStats {
+    max-width: 48%;
+    font-size: 0.84rem;
+  }
+  .csvPreviewNav select {
+    max-width: 48%;
+  }
+  .csvPreviewNav {
+    margin-bottom: 0;
+  }
+  .csvHints summary {
+    font-size: 0.845rem;
+  }
+  .csvControls label > span {
+    font-size: 0.85rem;
+  }
+  .csvImport .check {
+    font-size: 0.9rem;
+  }
+  .csvImport .formbuttons {
+    padding-block: 5px;
+  }
   .csvControls {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
@@ -90,6 +174,6 @@
   }
   .csvViewport th + th,
   .csvViewport td {
-    min-width: 144px;
+    min-width: 156px;
   }
 }

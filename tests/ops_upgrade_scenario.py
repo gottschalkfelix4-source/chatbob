@@ -1,4 +1,4 @@
-"""Inside the throwaway T27 container only. Invoke through tests.ops_upgrade."""
+"""Inside the throwaway T27 workspace only. Invoke through tests.ops_upgrade."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import openpyxl
@@ -25,7 +26,7 @@ from server.main import app
 from server.personal import tick
 from server.policy import grant, make, principal, resource
 
-ROOT = Path("/tmp")
+ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "fixture.json"
 OLD = ROOT / "previous.cba"
 NEW = ROOT / "current.cba"
@@ -51,6 +52,45 @@ def verify_files(client, s):
         result = client.get("/api/files/" + s["book"] + "/download", params={"rev": revision})
         assert result.status_code == 200
         assert sha256(result.content).hexdigest() == s["versions"][revision - 1]
+
+
+def fixture_charge(c, s, *, after):
+    """A completed usage entry, without a model or network request."""
+    data = s["billing"]
+    counters = {"messages": 1, "cost": 0.12 if after else 0.18, "groups": ["all"]}
+    if after:
+        counters["_currency"] = "USD"
+    else:
+        # Older releases kept the currency on the historical response only.
+        c.run("UPDATE messages SET meta=json_set(meta,'$.origin.currency','EUR') WHERE id=?", data["old"])
+    c.run(
+        "INSERT INTO usage VALUES(?,?,?,?,?,?,?,?)",
+        data["new"] if after else data["old"],
+        s["owner"],
+        "fixture-model",
+        data["at"],
+        json.dumps(counters),
+        int(not after),
+        12,
+        None,
+    )
+
+
+def verify_charges(s, *, after=False):
+    if "billing" not in s:
+        return
+    from server import quotas
+
+    # Pin only the reporting window, in case the upgrade crosses UTC midnight.
+    with db() as c, patch.object(quotas, "now", return_value=s["billing"]["at"]):
+        own = quotas.consumption(c, {"owner": s["owner"]}, {})
+        assert own["total"]["messages"] == (2 if after else 1)
+        expected = [{"currency": "EUR", "used": 0.18, "measured": 0.18}]
+        if after:
+            expected.append({"currency": "USD", "used": 0.12, "estimated": 0.12})
+            assert "cost" not in own["total"]
+        assert own["currencies"] == expected
+        assert not quotas.consumption(c, {"owner": s["recipient"]}, {})["currencies"]
 
 
 def verify_data(s, schema, *, revoked=False, offline=False):
@@ -109,6 +149,7 @@ def seed():
         "vpw": secrets.token_hex(24),
     }
     admin = TestClient(app, headers=HEAD)
+    print("Reference version", ok(admin.get("/api/boot")).get("version", "unknown"))
     ok(
         admin.post(
             "/api/setup",
@@ -201,7 +242,11 @@ def seed():
     migrate()
     with db() as c:
         s["schema"] = c.one("PRAGMA user_version")["user_version"]
-    assert s["schema"] in (1, 2)
+    assert s["schema"] in (1, 2, 3)
+    if s["schema"] == 3:
+        s["billing"] = {"at": database.now(), "old": reply, "new": uuid4().hex}
+        with db(True) as c:
+            fixture_charge(c, s, after=False)
     verify_data(s, s["schema"])
     ops.backup(OLD, s["pw"].encode())
     ops.backup_vault(VAULT, s["vpw"].encode())
@@ -272,6 +317,9 @@ def change_authority(s):
     )
     with db() as c:
         assert c.one("SELECT 1 FROM task_event_sources")
+    ok(user.post("/api/items/library/opened", json={"id": s["book"], "actor": s["owner"]}))
+    with db() as c:
+        assert c.one("SELECT 1 FROM library_visits WHERE object=?", s["book"])
     ops.backup(NEW, user_pw)
     save_state(s)
     path = "/api/items/" + s["obsolete"]
@@ -287,10 +335,14 @@ def change_authority(s):
     with db(True) as c:
         grant(c, resource(c, s["book"]), "user", s["recipient"], [])
         grant(c, resource(c, s["project"]), "user", s["recipient"], [])
+        if "billing" in s:
+            # Only the newest policy and live slot contain this second charge.
+            fixture_charge(c, s, after=True)
     tick(s["due"] + 1)
     tick(s["due"] + 2)
     assert len(ok(user.get("/api/notifications"))) == 1
     verify_data(s, 3, revoked=True)
+    verify_charges(s, after=True)
     ops.backup(AFTER, user_pw, policy=True)
     for data in (OLD, NEW):
         ops.verify(data, user_pw)
@@ -304,7 +356,11 @@ def change_authority(s):
 
 
 def main(action):
-    assert os.geteuid() == 10001 and Path.cwd() in (Path("/app"), ROOT / "current")
+    assert not sys.flags.optimize
+    if ROOT == Path("/tmp"):
+        assert os.geteuid() == 10001 and Path.cwd() in (Path("/app"), ROOT / "legacy", ROOT / "current")
+    else:
+        assert ROOT.name.startswith("chatbob-t27-") and Path.cwd() in (ROOT / "legacy", ROOT / "current")
     assert Path(database.__file__).resolve().parents[1] == Path.cwd()
     assert folder().parent == ROOT and not os.getenv("CHATBOB_MASTER_KEY")
     if action == "seed":
@@ -315,15 +371,21 @@ def main(action):
     if action == "upgrade":
         with TestClient(app, headers=HEAD) as candidate:
             assert ok(candidate.get("/api/ping"))["ok"]
+            print("Candidate version", ok(candidate.get("/api/boot")).get("version", "unknown"))
         migrate()
         verify_data(s, 3)
+        verify_charges(s)
         print(
             "Upgrade",
             s["schema"],
             "-> 3 and repeat startup passed. XLSX, grant, profile, source and task intact.",
         )
     elif action == "reject":
-        reject_old_runtime()
+        if s["schema"] < 3:
+            reject_old_runtime()
+        else:
+            # A matching schema number is not evidence that older code enforces current rules.
+            print("Both generations use schema 3. No in-place downgrade attempted.")
     elif action == "rollback":
         # No user changes have been accepted since the checkpoint. Return to a
         # separate old slot. Never change user_version to downgrade a live database.
@@ -339,6 +401,7 @@ def main(action):
     elif action == "rollforward":
         migrate()
         verify_data(s, 3, offline=True)
+        verify_charges(s)
         print("Returned from the rollback slot to schema 3.")
     elif action == "changes":
         change_authority(s)
@@ -347,7 +410,8 @@ def main(action):
         try:
             offline_restore(s, NEW, BEFORE, refused)
         except ops.RecoveryError as err:
-            assert "älteres Schema" in str(err) and not refused.exists()
+            reason = "älteres Schema" if s["schema"] < 3 else "mindestens so aktuell"
+            assert reason in str(err) and not refused.exists()
         else:
             raise AssertionError("Older policy cannot authorize schema 3 data")
         for name, data in (("old", OLD), ("new", NEW)):
@@ -369,11 +433,15 @@ def main(action):
                 "task_event_history",
                 "task_event_log",
                 "extension_releases",
+                "library_visits",
             ):
                 assert not c.one(f"SELECT 1 FROM {table}")
         migrate()
         migrate()
         user = verify_data(s, 3, revoked=True, offline=folder().name.endswith("offline"))
+        verify_charges(s, after=True)
+        if "billing" in s:
+            print("Latest EUR and USD charges verified separately and only for their owner.")
         room = "/api/team/" + s["room"]
         if "-new-" in folder().name:
             assert ok(user.get(room + "/note"))["text"] == "Notiz 1"

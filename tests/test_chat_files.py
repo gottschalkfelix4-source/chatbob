@@ -92,6 +92,7 @@ def test_real_file_and_preview(model, ext, kind):
         d = ok(a.post("/api/send", json=q))
         r = finish(a, d, 15)[0]
         assert r["state"] == "done", r["meta"].get("error")
+        assert r["text"] == "Datei erstellt."
         f = r["meta"]["generated"]
         assert f["rev"] == 1 and f["type"] == kind and f["name"].endswith("." + ext)
         assert {"view", "download"}.issubset(f["actions"])
@@ -114,8 +115,10 @@ def test_real_file_and_preview(model, ext, kind):
         _, b = account(a)
         assert b.get(url + "/download").status_code in (403, 404)
         with db(True) as c:
+            assert c.one("select text from messages where id=?", r["id"])["text"] == "Datei erstellt."
             c.run("update resources set deleted=1 where id=?", f["id"])
         assert finish(a, d)[0]["meta"]["generated"] == {"blocked": True}
+        assert finish(a, d)[0]["text"] == "Datei nicht verfügbar."
 
 
 def test_quota_and_truncation_leave_no_partial_file(model, monkeypatch):

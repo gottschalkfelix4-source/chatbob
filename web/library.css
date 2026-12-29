@@ -1,0 +1,100 @@
+.catalogFilters,
+.catalogSummary,
+.catalogFolders,
+.catalogOrganize {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.catalogFilters select {
+  max-width: 100%;
+  width: auto;
+  flex: 0 1 auto;
+  font-size: 14px;
+}
+.catalogSummary {
+  justify-content: space-between;
+}
+.catalogFolders,
+.catalogOrganize {
+  align-items: stretch;
+  flex-direction: column;
+}
+.catalogFolders button,
+.catalogFolders span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+}
+.catalogFolders [aria-current] {
+  font-weight: 650;
+}
+.catalogOrganize {
+  padding: 10px 0;
+  border-block: 1px solid var(--line);
+}
+.catalogOrganize input {
+  min-width: min(100%, 210px);
+}
+.catalogPages {
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.fileFavorite {
+  color: var(--ink);
+  width: 15px;
+  height: 15px;
+  vertical-align: text-bottom;
+  fill: currentColor;
+}
+.libraryEntries .entry > button.grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.libraryEntries img {
+  height: auto;
+  object-fit: contain;
+}
+.libraryEntries .entry > .tag {
+  max-width: 185px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .catalogFilters {
+    gap: 6px;
+  }
+  .catalogFilters select {
+    flex: 1 1 124px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .libraryEntries .entry {
+    gap: 7px;
+  }
+  .libraryEntries .entry > .tag {
+    display: none;
+  }
+  .libraryEntries .entryName small {
+    font-size: 13px;
+  }
+}
+.projectDetails {
+  padding: 6px 0 24px;
+  min-width: 0;
+}
+.projectDetails .stack.tight > .quiet {
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.projectInstructions {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}

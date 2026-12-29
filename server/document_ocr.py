@@ -1,20 +1,26 @@
 """OCR is a local, page-bound derivative. Source bytes and native PDF text stay intact."""
 
+import re
+
 from .db import check
 
 SCAN_NOTICE = "OCR erforderlich · "
 
 
-def possible_scan(page, text):
-    """Include raster scans with a short native footer, not just textless pages."""
+def possible_scan(page, text, coverage=None):
+    """Include a large scanned attachment beside a native heading or paragraph."""
     if not text.strip():
         return True
-    if len(text.strip()) > 80:
-        return False
+    substantial = len(text.strip()) > 80
+    coverage = coverage or {}
+    if coverage.get("INLINE IMAGE", 0) >= 0.18:
+        return True
     resources = page.get("/Resources")
     objects = resources.get_object().get("/XObject") if resources else None
     if objects:
-        for ref in objects.get_object().values():
+        for name, ref in objects.get_object().items():
+            if substantial and coverage.get(name, 0) < 0.18:
+                continue  # Do not mark a native article because of a small logo.
             image = ref.get_object()
             if (
                 image.get("/Subtype") == "/Image"
@@ -42,12 +48,19 @@ def pending(parsed):
 
 
 def keep_native(native, recognized):
-    """Keep short existing text when it was missed by OCR without duplicating matching lines."""
-    existing = {" ".join(line.split()) for line in recognized.splitlines()}
-    extra = [
-        line for line in native.splitlines() if line.strip() and " ".join(line.split()) not in existing
-    ]
-    return "\n".join([*extra, recognized])
+    """Keep existing text missed by OCR without duplicating matching lines."""
+
+    def key(line):
+        value = " ".join(line.split())
+        # A printed title separator often comes back as a dash. Only fold
+        # separators between letters. Keep numeric signs and amounts exact.
+        return re.sub(r"(?<=[^\W\d_]) [·•–—-] (?=[^\W\d_])", " · ", value)
+
+    original = {key(line): line for line in native.splitlines() if line.strip()}
+    lines = recognized.splitlines()
+    existing = {key(line) for line in lines}
+    extra = [line for line in native.splitlines() if line.strip() and key(line) not in existing]
+    return "\n".join([*extra, *(original.get(key(line), line) for line in lines)])
 
 
 def update_metadata(meta, anchors, remaining):

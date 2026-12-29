@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Check,
   Database,
@@ -17,8 +18,8 @@ import {
   del,
   good,
   invalidate,
+  region,
   t,
-  useData,
 } from "./api";
 import { useHub } from "./state";
 import { Action, Busy, CheckBox, Field, Icon, Issue } from "./ui";
@@ -35,7 +36,22 @@ const access = (v: string) =>
 const cost = (n: number | null) =>
   n == null
     ? t("Preis unbekannt", "Price unknown")
-    : Number(n.toFixed(7)) + " EUR";
+    : n.toLocaleString(region, { maximumFractionDigits: 7 }) + " EUR";
+const modes = () => ({
+  any: t("Beste Treffer", "Best matches"),
+  all: t("Alle Begriffe", "All terms"),
+  phrase: t("Genaue Wortfolge", "Exact phrase"),
+});
+type Mode = keyof ReturnType<typeof modes>;
+const method = (hit: Obj) => {
+  const lexical = hit.lexical > 0;
+  const vector = hit.semantic != null && hit.semantic > 0;
+  if (lexical && vector)
+    return t("Volltext und Bedeutung", "Full text and meaning");
+  if (vector) return t("Bedeutung", "Meaning");
+  if (lexical) return t("Volltext", "Full text");
+  return t("Neusortierung", "Rerank");
+};
 const state = (row: Obj) =>
   (
     ({
@@ -67,12 +83,18 @@ function Review({
       <strong>{t("Übermittlung prüfen", "Review transfer")}</strong>
       {plan.query && (
         <p>
-          {t("Frage", "Question")} · {plan.query}
+          {modes()[plan.match as Mode]} · {plan.query}
         </p>
       )}
       <p>
         {plan.files.map((file: Obj) => file.name + " v" + file.rev).join(", ")}
       </p>
+      {plan.query && plan.match !== "any" && (
+        <p>
+          {t("Nach dem Textfilter", "After filtering")} · {plan.candidates} /{" "}
+          {plan.sections} {t("Abschnitte", "passages")}
+        </p>
+      )}
       {plan.targets.map((service: Obj) => (
         <div className="knowledgeRoute" key={service.kind}>
           <strong>
@@ -85,6 +107,35 @@ function Review({
               : t("Intern", "Internal")}
           </strong>
           <code>{service.endpoint}</code>
+          {!!plan.query && service.calls > 0 && !service.pieces && (
+            <p>
+              {t(
+                "Nur die Frage. Der aktuelle Vektorindex bleibt auf diesem Server.",
+                "Only the question. The current vector index stays on this server.",
+              )}
+            </p>
+          )}
+          {service.sources?.length > 0 && (
+            <details className="expand">
+              <summary>
+                {service.selectionPending
+                  ? t(
+                      "Mögliche Quellen nach dem Vektorvergleich",
+                      "Possible sources after comparing vectors",
+                    )
+                  : t(
+                      "Übermittelte Abschnitte je Quelle",
+                      "Passages to send by source",
+                    )}
+              </summary>
+              {service.sources.map((file: Obj, i: number) => (
+                <p key={i}>
+                  {file.name} · v{file.rev}
+                  {service.selectionPending ? "" : " · " + file.count}
+                </p>
+              ))}
+            </details>
+          )}
           <p>
             {t("Textabschnitte", "Passages")} · {service.pieces} ·{" "}
             {t("Aufrufe", "Requests")} · {service.calls} · {cost(service.cost)}
@@ -130,8 +181,10 @@ function Review({
 
 export default function Knowledge({ o }: { o: Item }) {
   const h = useHub();
-  const status = useData<Obj>("knowledge/collections/" + o.id, 12000);
   const [query, ask] = useState(""),
+    [match, setMatch] = useState<Mode>("any"),
+    [filter, setFilter] = useState(""),
+    [expanded, expand] = useState(false),
     [semantic, sem] = useState(false),
     [rerank, rank] = useState(false);
   const [selected, choose] = useState<string[] | null>(null),
@@ -142,22 +195,61 @@ export default function Knowledge({ o }: { o: Item }) {
     [busy, wait] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  const params = new URLSearchParams();
+  if (o.project) params.set("project", o.project);
+  if (Object.keys(versions).length)
+    params.set(
+      "versions",
+      Object.entries(versions)
+        .map(([id, rev]) => id + ":" + rev)
+        .join(","),
+    );
+  const path =
+    "knowledge/collections/" + o.id + (params.size ? "?" + params : "");
+  const status = useQuery<Obj, Error>({
+    queryKey: [path, h.user.id],
+    queryFn: ({ signal }) => call<Obj>(path, "GET", undefined, signal),
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: 12000,
+  });
   const data = status.data;
   const sources: Obj[] = data?.items || [];
+  const shown = sources.filter((f) =>
+    f.name.toLowerCase().includes(filter.trim().toLowerCase()),
+  );
   const active = sources.filter(
     (f) => selected === null || selected.includes(f.id),
   );
-  const files = active.map((f) => ({ id: f.id, rev: versions[f.id] || f.rev }));
-  const local = !!(h.local || data?.local || active.some((f) => f.local));
+  const files = active.map((f) => ({
+    id: f.id,
+    rev: f.selected,
+    current: f.rev,
+    binding: f.binding,
+  }));
+  const historic = active.filter((f) => f.selected !== f.rev).length;
+  const local = !!(
+    h.local ||
+    h.project?.local ||
+    h.chat?.local ||
+    data?.local ||
+    active.some((f) => f.local)
+  );
+  const currentProject = h.chat?.project || h.project?.id;
+  const sameArea = (currentProject ?? null) === (data?.project ?? null);
   const targets = {
     embedding: h.catalog.services.embedding,
     rerank: h.catalog.services.rerank,
   };
   const key = JSON.stringify([
+    h.user.id,
+    h.cid,
+    currentProject,
+    o.id,
     data?.rev,
     files,
-    active.map((x) => x.rev),
     query,
+    match,
     semantic,
     rerank,
     local,
@@ -184,17 +276,71 @@ export default function Knowledge({ o }: { o: Item }) {
   async function refresh() {
     await invalidate("knowledge", "catalog", "items");
   }
+  async function useHit(hit: Obj, attach: boolean) {
+    if (busy || controller.current) return;
+    const change = attach && (currentProject ?? null) !== (hit.project ?? null);
+    if (
+      change &&
+      !confirm(
+        hit.project
+          ? t(
+              "Einen neuen Chat im Projekt der Quelle öffnen und diese Fundstelle anhängen?",
+              "Start a new chat in the source project and attach this passage?",
+            )
+          : t(
+              "Einen neuen persönlichen Chat öffnen und diese Fundstelle anhängen?",
+              "Start a personal chat and attach this passage?",
+            ),
+      )
+    )
+      return;
+    const signal = new AbortController();
+    controller.current = signal;
+    setError(undefined);
+    wait(true);
+    try {
+      const source = await call<Ref & { project?: string; local: boolean }>(
+        "knowledge/reference",
+        "POST",
+        { proof: hit.proof },
+        signal.signal,
+      );
+      if (signal.signal.aborted) return;
+      const ref = {
+        id: source.id,
+        rev: source.rev,
+        anchor: source.anchor,
+        name: source.name,
+      };
+      if (change && h.fresh(source.project || undefined) === false) return;
+      h.close();
+      if (!attach) h.show({ ...ref, source: true });
+      else {
+        if (local || source.local) h.setLocal(true);
+        h.attach(ref);
+      }
+    } catch (e) {
+      if (signal.signal.aborted) return;
+      setOut(undefined);
+      setError(e);
+      await refresh();
+    } finally {
+      wait(false);
+      controller.current = null;
+    }
+  }
   async function start(operation: "query" | "rebuild", confirmed?: Obj) {
-    if (busy || !data) return;
+    if (busy || controller.current || !data) return;
     const rebuilding = operation === "rebuild";
     const body = {
       collection: o.id,
       collectionRev: data.rev,
       files,
-      chat: h.cid,
-      project: h.project?.id,
+      chat: sameArea ? h.cid : undefined,
+      project: data.project || undefined,
       local,
       query: rebuilding ? "" : query,
+      match: rebuilding ? "any" : match,
       semantic,
       rerank: rebuilding ? false : rerank,
       targets,
@@ -213,7 +359,9 @@ export default function Knowledge({ o }: { o: Item }) {
           body,
           signal.signal,
         );
-        setPlan({ ...result, key });
+        if (signal.signal.aborted) return;
+        if (!rebuilding && !result.candidates) setOut({ key, items: [] });
+        else setPlan({ ...result, key });
         return;
       }
       const result = await call(
@@ -222,6 +370,7 @@ export default function Knowledge({ o }: { o: Item }) {
         { ...body, approval: confirmed?.approval, consent: !!confirmed },
         signal.signal,
       );
+      if (signal.signal.aborted) return;
       if (rebuilding) {
         await refresh();
         good(
@@ -233,7 +382,10 @@ export default function Knowledge({ o }: { o: Item }) {
         );
       } else setOut({ key, items: result });
     } catch (e) {
-      if (!signal.signal.aborted) setError(e);
+      if (!signal.signal.aborted) {
+        setError(e);
+        await refresh();
+      }
     } finally {
       wait(false);
       controller.current = null;
@@ -260,10 +412,21 @@ export default function Knowledge({ o }: { o: Item }) {
         )}
       </small>
       {sources.length === 0 ? (
-        <p>{t("Keine nutzbaren Quellen.", "No available sources.")}</p>
+        <>
+          <p>{t("Keine nutzbaren Quellen.", "No available sources.")}</p>
+          {!!Object.keys(versions).length && (
+            <button onClick={() => setVersion({})}>
+              {t("Alle aktuellen", "All current")}
+            </button>
+          )}
+        </>
       ) : (
         <>
-          <details className="expand">
+          <details
+            className="expand"
+            open={expanded}
+            onToggle={(e) => expand(e.currentTarget.open)}
+          >
             <summary>
               {t("Quellen und Index", "Sources and index")} · {active.length} /{" "}
               {sources.length}
@@ -274,15 +437,62 @@ export default function Knowledge({ o }: { o: Item }) {
                 onClick={() => {
                   choose(null);
                   setVersion({});
+                  setFilter("");
                 }}
               >
                 {t("Alle aktuellen", "All current")}
               </button>
+              {sources.some((f) => f.pinned && f.rev !== f.pinned) && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setVersion(
+                      Object.fromEntries(
+                        sources
+                          .filter((f) => f.pinned && f.pinned !== f.rev)
+                          .map((f) => [f.id, f.pinned]),
+                      ),
+                    );
+                  }}
+                >
+                  {t("Stand bei Aufnahme", "Versions when added")}
+                </button>
+              )}
               <button disabled={busy} onClick={() => choose([])}>
                 {t("Auswahl leeren", "Clear selection")}
               </button>
             </div>
-            {sources.map((f) => (
+            {sources.length > 1 && (
+              <div className="knowledgeFilter">
+                <Field
+                  label={t(
+                    "Quellen nach Dateiname filtern",
+                    "Filter source names",
+                  )}
+                >
+                  <input
+                    type="search"
+                    disabled={busy}
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder={t(
+                      "Dateiname oder Endung",
+                      "File name or extension",
+                    )}
+                  />
+                </Field>
+                {!!filter && (
+                  <button
+                    disabled={busy || !shown.length}
+                    onClick={() => choose(shown.map((f) => f.id))}
+                  >
+                    {t("Nur angezeigte wählen", "Select visible only")} ·{" "}
+                    {shown.length}
+                  </button>
+                )}
+              </div>
+            )}
+            {shown.map((f) => (
               <section className="knowledgeSource" key={f.id}>
                 <CheckBox
                   disabled={busy}
@@ -298,13 +508,14 @@ export default function Knowledge({ o }: { o: Item }) {
                   <select
                     aria-label={t("Version von ", "Version of ") + f.name}
                     disabled={busy}
-                    value={versions[f.id] || f.rev}
-                    onChange={(e) =>
-                      setVersion({
-                        ...versions,
-                        [f.id]: Number(e.target.value),
-                      })
-                    }
+                    value={f.selected}
+                    onChange={(e) => {
+                      const next = { ...versions };
+                      const rev = Number(e.target.value);
+                      if (rev === f.rev) delete next[f.id];
+                      else next[f.id] = rev;
+                      setVersion(next);
+                    }}
                   >
                     {f.history.map((v: Obj) => (
                       <option value={v.rev} key={v.rev}>
@@ -373,18 +584,69 @@ export default function Knowledge({ o }: { o: Item }) {
               </section>
             ))}
           </details>
-          <Field label={t("Suchbegriffe", "Search terms")}>
-            <input
-              disabled={busy}
-              value={query}
-              maxLength={500}
-              onChange={(e) => ask(e.target.value)}
-              placeholder={t(
-                "Wort oder Satz eingeben",
-                "Enter a word or phrase",
-              )}
-            />
-          </Field>
+          {!!historic && (
+            <small role="status">
+              {t(
+                "Historische Fassungen ausgewählt",
+                "Historical versions selected",
+              )}{" "}
+              · {historic} / {files.length}
+            </small>
+          )}
+          <div className="knowledgeSearch">
+            <Field label={t("Suchbegriffe", "Search terms")}>
+              <input
+                disabled={busy}
+                value={query}
+                maxLength={500}
+                onChange={(e) => ask(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.nativeEvent.isComposing &&
+                    !busy &&
+                    !h.temp &&
+                    query.trim() &&
+                    files.length &&
+                    !blocked
+                  ) {
+                    e.preventDefault();
+                    void start("query");
+                  }
+                }}
+                placeholder={t(
+                  "Wort oder Satz eingeben",
+                  "Enter a word or phrase",
+                )}
+              />
+            </Field>
+            <Field label={t("Suchmodus", "Match mode")}>
+              <select
+                disabled={busy}
+                value={match}
+                onChange={(e) => setMatch(e.target.value as Mode)}
+              >
+                {Object.entries(modes()).map(([id, name]) => (
+                  <option value={id} key={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          {match !== "any" && (
+            <small>
+              {match === "all"
+                ? t(
+                    "Alle Wörter müssen in einem Abschnitt vorkommen. Überschriften und Tabellenköpfe zählen mit.",
+                    "All words must occur in a passage, including its headings or table labels.",
+                  )
+                : t(
+                    "Die Wortfolge muss zusammenhängend im Text oder in der Überschrift stehen. Groß- und Kleinschreibung spielt keine Rolle.",
+                    "The full phrase must occur in the passage or its heading. Letter case is ignored.",
+                  )}
+            </small>
+          )}
           {targets.embedding && (
             <CheckBox
               disabled={busy}
@@ -465,37 +727,29 @@ export default function Knowledge({ o }: { o: Item }) {
           {results?.map((hit, i) => (
             <section className="knowledgeHit" key={i}>
               <strong>
-                {hit.name} · v{hit.rev} · {hit.anchor}
+                {hit.name} · v{hit.rev} · {hit.location || hit.anchor}
               </strong>
               <small>
                 {hit.historical
                   ? t("Historisch", "Historical")
                   : t("Aktuell", "Current")}
                 {hit.ocr ? " · OCR" : ""}
+                {" · " + method(hit)}
                 {hit.rank != null
                   ? " · " +
                     t("Neusortierung", "Rerank") +
                     " " +
-                    hit.rank.toFixed(3)
+                    hit.rank.toLocaleString(region, { minimumFractionDigits: 3, maximumFractionDigits: 3 })
                   : ""}
               </small>
               {hit.section && <p>{hit.section}</p>}
               <p>{hit.text}</p>
               <div className="row wrap">
-                <button onClick={() => h.show(hit as Ref)}>
+                <button disabled={busy} onClick={() => void useHit(hit, false)}>
                   <FileText />
                   {t("Fundstelle öffnen", "Open passage")}
                 </button>
-                <button
-                  onClick={() =>
-                    h.attach({
-                      id: hit.id,
-                      name: hit.name,
-                      rev: hit.rev,
-                      anchor: hit.anchor,
-                    })
-                  }
-                >
+                <button disabled={busy} onClick={() => void useHit(hit, true)}>
                   <Paperclip />
                   {t("Im Chat verwenden", "Use in chat")}
                 </button>

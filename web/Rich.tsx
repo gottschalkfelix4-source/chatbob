@@ -1,6 +1,8 @@
 import {
+  createContext,
   isValidElement,
   memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -10,10 +12,18 @@ import {
 import Markdown from "react-markdown";
 import math from "remark-math";
 import gfm from "remark-gfm";
-import { Copy, Download, PanelRightOpen, ListTree } from "lucide-react";
+import {
+  Copy,
+  Download,
+  PanelRightOpen,
+  ListTree,
+  WrapText,
+} from "lucide-react";
 import { type Obj, t, saveText, run } from "./api";
 import { Drop, Icon } from "./ui";
-import { markdownBlocks } from "./markdownBlocks";
+import { previewBlocks } from "./markdownBlocks";
+import { equationSource, linkAllowed, sourceFile } from "./markdownCode";
+import "./markdownCode.css";
 import { useHub } from "./state";
 function extract(n: ReactNode): string {
   if (typeof n === "string" || typeof n === "number") return String(n);
@@ -22,18 +32,43 @@ function extract(n: ReactNode): string {
   return Array.isArray(n) ? n.map(extract).join("") : "";
 }
 import { copy } from "./Answer";
+const FormulaContext = createContext<
+  typeof import("./AdvancedText").Formula | undefined
+>(undefined);
 function Code({ children }: { children?: ReactNode }) {
   const h = useHub();
+  const [wrap, setWrap] = useState(false);
+  const Formula = useContext(FormulaContext);
   const src = extract(children);
   const lang =
     (isValidElement<Obj>(children) &&
-      children.props.className?.match(/language-([\w+#-]+)/)?.[1]) ||
+      (children.props["data-original-language"] ??
+        children.props.className
+          ?.match(/(?:^|\s)language-([\w+#-]{1,34})(?:\s|$)/)?.[1]
+          ?.toLowerCase())) ||
     "txt";
+  const equation = Formula && equationSource(src, lang);
+  const body = (
+    <pre
+      tabIndex={0}
+      role="region"
+      aria-label={t("Quelltext", "Source code") + " · " + lang}
+    >
+      {children}
+    </pre>
+  );
   return (
-    <div className="code">
+    <div className="code" data-wrap={wrap}>
       <div className="spread">
-        <span>{lang}</span>
+        <span title={lang}>{lang}</span>
         <div className="row">
+          <Icon
+            label={t("Codezeilen umbrechen", "Wrap code lines")}
+            aria-pressed={wrap}
+            onClick={() => setWrap(!wrap)}
+          >
+            <WrapText />
+          </Icon>
           <Icon
             label={t("Code öffnen", "Open code")}
             onClick={() => h.open("code", { src, lang })}
@@ -42,7 +77,7 @@ function Code({ children }: { children?: ReactNode }) {
           </Icon>
           <Icon
             label={t("Herunterladen", "Download")}
-            onClick={() => saveText(src, "code." + lang)}
+            onClick={() => saveText(src, sourceFile(lang))}
           >
             <Download />
           </Icon>
@@ -54,7 +89,13 @@ function Code({ children }: { children?: ReactNode }) {
           </Icon>
         </div>
       </div>
-      <pre>{children}</pre>
+      {equation && Formula ? (
+        <Formula key={equation} expression={equation}>
+          {body}
+        </Formula>
+      ) : (
+        body
+      )}
     </div>
   );
 }
@@ -91,7 +132,7 @@ const Block = memo(function Block({ text, cite, extra = none }: Props) {
             >
               {children}
             </button>
-          ) : href && /^https?:\/\//i.test(href) ? (
+          ) : linkAllowed(href) ? (
             <a href={href} target="_blank" rel="noopener noreferrer nofollow">
               {children}
             </a>
@@ -170,9 +211,13 @@ export function Render({ text, cite, streaming, outline }: Props) {
           }))}
         />
       )}
-      {(streaming ? markdownBlocks(text) : [text]).map((part, i) => (
-        <Block key={i} text={part} cite={cite} extra={extra} />
-      ))}
+      <FormulaContext.Provider
+        value={!streaming ? extensions?.Formula : undefined}
+      >
+        {(streaming ? previewBlocks(text) : [text]).map((part, i) => (
+          <Block key={i} text={part} cite={cite} extra={extra} />
+        ))}
+      </FormulaContext.Provider>
     </div>
   );
 }

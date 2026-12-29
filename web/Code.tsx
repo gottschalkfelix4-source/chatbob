@@ -5,6 +5,9 @@ import { type Obj, type List, t, saveText, useData, call } from "./api";
 import { Modal, CheckBox, Field, Issue, Action } from "./ui";
 import { useHub } from "./state";
 import { Rich } from "./Answer";
+import { Calculator, demo } from "./CodeCalculator";
+
+type Selection = { id: string; rev: number; name: string };
 
 export function StaticHtml({ source }: { source: string }) {
   const body = useMemo(
@@ -70,29 +73,39 @@ export function StaticHtml({ source }: { source: string }) {
 
 export default function CodeWorkspace({ d }: { d: Obj }) {
   const h = useHub();
-  const key =
-    (
-      {
-        javascript: "js",
-        python: "py",
-        typescript: "ts",
-        shell: "sh",
-        markdown: "md",
-        html: "html",
-        js: "js",
-        py: "py",
-        md: "md",
-        ts: "ts",
-        json: "json",
-        css: "css",
-        sql: "sql",
-        sh: "sh",
-      } as Obj
-    )[d.lang] || "txt";
+  const scope = JSON.stringify([h.user.id, h.project?.id, h.local, h.temp]);
+  const firstScope = useRef(scope);
+  useEffect(() => {
+    if (scope !== firstScope.current) h.close();
+  }, [scope]);
+  const initial = (
+    {
+      javascript: "js",
+      python: "py",
+      typescript: "ts",
+      shell: "sh",
+      markdown: "md",
+      html: "html",
+      js: "js",
+      py: "py",
+      md: "md",
+      ts: "ts",
+      json: "json",
+      css: "css",
+      sql: "sql",
+      sh: "sh",
+    } as Obj
+  )[d.lang];
+  const key = typeof initial === "string" ? initial : "txt";
   const [source, set] = useState<string>(d.src || ""),
     [lang, language] = useState<string>(key);
-  const [files, attach] = useState<string[]>([]),
+  const [files, attach] = useState<Selection[]>([]),
     [checked, check] = useState(false),
+    [approval, approve] = useState<{
+      token: string;
+      binding: string;
+      bytes: number;
+    }>(),
     [out, result] = useState<Obj>(),
     [preview, display] = useState("editor");
   const [error, warn] = useState(""),
@@ -101,58 +114,115 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
   const can = h.can("code") && ["py", "js"].includes(lang);
   const status = useData<Obj>(can ? "code/status" : "");
   const enabled = can && !!status.data?.available && !!status.data?.enabled;
-  const list = useData<List>(enabled ? "items?kind=file&limit=500" : "");
+  const list = useData<List>(
+    enabled && h.can("export") ? "items?kind=file&limit=500" : "",
+  );
   const selectable =
     list.data?.items.filter(
       (f) =>
-        f.project === (h.project?.id || null) &&
+        h.can("export") &&
+        !f.expires &&
+        (f.project ?? null) === (h.project?.id ?? null) &&
         f.actions.includes("use") &&
-        /^(txt|csv|tsv|json|jsonl|md|log|yaml|xml|html|py|js|sql)$/.test(
-          f.meta.ext,
-        ) &&
+        f.actions.includes("download") &&
+        status.data?.extensions?.includes(f.meta.ext) &&
         f.meta.size <= 262144,
     ) || [];
+  const stale = files.some(
+    (f) =>
+      !selectable.some(
+        (v) => v.id === f.id && v.rev === f.rev && v.name === f.name,
+      ),
+  );
+  const origin: Selection | undefined = d.origin && {
+    id: d.origin.id,
+    name: d.origin.name,
+    rev: d.origin.rev,
+  };
+  const body = { code: source, lang, project: h.project?.id, files, origin };
+  const binding = JSON.stringify([h.user.id, body]);
+  const ready = checked && !stale && approval?.binding === binding;
   useEffect(
     () => () => {
       controller.current?.abort();
     },
-    [],
+    [h.user.id, h.project?.id, enabled, stale],
   );
-  function reset() {
+  useEffect(() => {
     check(false);
+    approve(undefined);
+    result(undefined);
+  }, [h.user.id, h.project?.id, enabled, stale]);
+  useEffect(() => {
+    if (!approval || running) return;
+    const timer = setTimeout(() => {
+      check(false);
+      approve(undefined);
+      warn(
+        t(
+          "Prüfung abgelaufen. Bitte erneut prüfen.",
+          "Review expired. Please review again.",
+        ),
+      );
+    }, 300000);
+    return () => clearTimeout(timer);
+  }, [approval, running]);
+  function reset() {
+    controller.current?.abort();
+    check(false);
+    approve(undefined);
     result(undefined);
     warn("");
   }
+  async function review(value: boolean) {
+    if (running) return;
+    reset();
+    if (!value || !enabled || stale || !source.trim()) return;
+    check(true);
+    const ac = new AbortController();
+    controller.current = ac;
+    try {
+      const response = await call<Obj>("code/plan", "POST", body, ac.signal);
+      if (!ac.signal.aborted)
+        approve({ token: response.approval, binding, bytes: response.bytes });
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        check(false);
+        warn((e as Error).message);
+        if (files.length) void list.refetch();
+      }
+    } finally {
+      if (controller.current === ac) controller.current = null;
+    }
+  }
   async function execute() {
-    if (!enabled || running || !checked) return;
+    if (!enabled || running || !ready || !approval) return;
     const ac = new AbortController();
     busy(true);
     controller.current = ac;
     warn("");
     result(undefined);
     try {
-      const refs = selectable
-        .filter((v) => files.includes(v.id))
-        .map((f) => ({ id: f.id, rev: f.rev }));
       const response = await call<Obj>(
         "code/run",
         "POST",
         {
-          code: source,
-          lang,
+          ...body,
           reviewed: true,
-          project: h.project?.id,
-          files: refs,
+          approval: approval.token,
         },
         ac.signal,
       );
-      result(response);
+      if (!ac.signal.aborted) result(response);
     } catch (e) {
-      if (!ac.signal.aborted) warn((e as Error).message);
-      else warn(t("Lauf abgebrochen.", "Run cancelled."));
+      if (!ac.signal.aborted) {
+        warn((e as Error).message);
+        if (files.length) void list.refetch();
+      } else warn(t("Lauf abgebrochen.", "Run cancelled."));
     } finally {
       busy(false);
       check(false);
+      approve(undefined);
       controller.current = null;
     }
   }
@@ -180,6 +250,7 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
       }}
     />
   );
+  if (scope !== firstScope.current) return null;
   return (
     <Modal title={t("Arbeitsbereich", "Workspace")} close={h.close} size="wide">
       <div className="stack">
@@ -194,22 +265,23 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
                 display("editor");
               }}
             >
-              {Array.from(new Set([key, "py", "js", "html", "md", "txt"])).map(
-                (l) => (
-                  <option key={l} value={l}>
-                    {{
-                      py: "Python",
-                      js: "JavaScript",
-                      html: "HTML",
-                      md: "Markdown",
-                      txt: "Text",
-                    }[l as "py"] || l.toUpperCase()}
-                  </option>
-                ),
-              )}
+              {Array.from(
+                new Set([key, "py", "js", "html", "md", "json", "txt"]),
+              ).map((l) => (
+                <option key={l} value={l}>
+                  {{
+                    py: "Python",
+                    js: "JavaScript",
+                    html: "HTML",
+                    md: "Markdown",
+                    json: "JSON",
+                    txt: "Text",
+                  }[l as "py"] || l.toUpperCase()}
+                </option>
+              ))}
             </select>
           </Field>
-          {["html", "md"].includes(lang) && (
+          {["html", "md", "json"].includes(lang) && (
             <button
               aria-pressed={preview === "preview"}
               onClick={() =>
@@ -220,22 +292,48 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
               {t("Vorschau", "Preview")}
             </button>
           )}
-          <button onClick={() => saveText(source, "Chatbob." + lang)}>
-            <Download />
-            {t("Herunterladen", "Download")}
-          </button>
-          {h.can("office") && (
-            <button
-              disabled={running}
-              onClick={() =>
-                h.open("newFile", { src: source, lang, name: "Chatbob" })
-              }
-            >
-              <FileText />
-              {t("Als Datei öffnen", "Open as file")}
+          {h.can("export") && (
+            <button onClick={() => saveText(source, "Chatbob." + lang)}>
+              <Download />
+              {t("Herunterladen", "Download")}
             </button>
           )}
+          {h.can("office") &&
+            h.can("upload") &&
+            (!d.origin?.local || h.local) && (
+              <button
+                disabled={running}
+                onClick={() =>
+                  h.open("newFile", { src: source, lang, title: "Chatbob" })
+                }
+              >
+                <FileText />
+                {t("Als Datei öffnen", "Open as file")}
+              </button>
+            )}
         </div>
+        {origin && (
+          <small>
+            {t("Ausgangsdatei", "Source file")} · {origin.name} · v{origin.rev}
+          </small>
+        )}
+        {!source.trim() && !running && (
+          <div>
+            <button
+              onClick={() => {
+                reset();
+                language("json");
+                set(demo());
+                display("preview");
+              }}
+            >
+              {t(
+                "Beispiel laden · Interaktiver Kostenrechner",
+                "Load example · Interactive cost calculator",
+              )}
+            </button>
+          </div>
+        )}
         <div
           style={{
             display: "grid",
@@ -250,6 +348,8 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
           {preview === "preview" &&
             (lang === "html" ? (
               <StaticHtml source={source} />
+            ) : lang === "json" ? (
+              <Calculator source={source} />
             ) : (
               <div className="scroll pad" style={{ maxHeight: "46dvh" }}>
                 <Rich text={source} />
@@ -282,26 +382,70 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
               </summary>
               <p className="caption">
                 {t(
-                  "Im Programm verfügbar unter",
-                  "Access from the program with",
+                  "Nur aktuelle Textdateien bis 256 KiB mit Nutzungs-, Download- und Exportrecht. Im Programm verfügbar unter",
+                  "Current text files up to 256 KiB with use, download and export permissions. Access in the program with",
                 )}{" "}
                 <code>files["Daten.csv"]</code>
               </p>
+              {list.error && <Issue error={list.error} />}
+              {!selectable.length && (
+                <small>
+                  {t(
+                    "Keine passenden Dateien in diesem Bereich.",
+                    "No eligible files in this space.",
+                  )}
+                </small>
+              )}
               {selectable.map((f) => (
                 <CheckBox
                   key={f.id}
                   label={f.name + " · v" + f.rev}
-                  value={files.includes(f.id)}
+                  disabled={
+                    running ||
+                    stale ||
+                    (files.length >= 5 && !files.some((x) => x.id === f.id))
+                  }
+                  value={files.some(
+                    (x) =>
+                      x.id === f.id && x.rev === f.rev && x.name === f.name,
+                  )}
                   onChange={(v) => {
                     if (running || (v && files.length >= 5)) return;
                     reset();
                     attach(
-                      v ? [...files, f.id] : files.filter((id) => id !== f.id),
+                      v
+                        ? [...files, { id: f.id, rev: f.rev, name: f.name }]
+                        : files.filter((x) => x.id !== f.id),
                     );
                   }}
                 />
               ))}
             </details>
+            {stale ? (
+              <div className="row wrap">
+                <span role="alert">
+                  {t(
+                    "Die Auswahl ist nicht mehr aktuell.",
+                    "The selection is out of date.",
+                  )}
+                </span>
+                <button
+                  disabled={running}
+                  onClick={() => {
+                    reset();
+                    attach([]);
+                  }}
+                >
+                  {t("Auswahl zurücksetzen", "Clear selection")}
+                </button>
+              </div>
+            ) : (
+              !!files.length && (
+                <small style={{ overflowWrap: "anywhere" }}>
+                  {files.map((f) => f.name + " · v" + f.rev).join(" / ")}
+                </small>
+              )
+            )}
             <div className="formbar">
               <CheckBox
                 label={t(
@@ -309,7 +453,8 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
                   "I reviewed this code and file selection",
                 )}
                 value={checked}
-                onChange={(v) => check(v)}
+                disabled={running || stale || !source.trim()}
+                onChange={(v) => void review(v)}
               />
               {running ? (
                 <button onClick={() => controller.current?.abort()}>
@@ -319,7 +464,7 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
               ) : (
                 <Action
                   className="primary"
-                  disabled={!checked || !source.trim()}
+                  disabled={!ready || !source.trim()}
                   onRun={execute}
                 >
                   <Play />
@@ -327,6 +472,19 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
                 </Action>
               )}
             </div>
+            {checked && !running && (
+              <small role="status">
+                {ready && approval
+                  ? t("Für einen Lauf geprüft", "Reviewed for one run") +
+                    " · " +
+                    approval.bytes +
+                    " Bytes"
+                  : t(
+                      "Dateiauswahl wird geprüft …",
+                      "Checking file selection…",
+                    )}
+              </small>
+            )}
           </>
         )}
         {error && <Issue error={error} />}
@@ -342,7 +500,7 @@ export default function CodeWorkspace({ d }: { d: Obj }) {
               {out.stdout}
               {out.stderr}
             </pre>
-            {out.stdout && (
+            {out.stdout && h.can("export") && (
               <button onClick={() => saveText(out.stdout, "result.txt")}>
                 <Download />
                 {t("Ausgabe speichern", "Save output")}

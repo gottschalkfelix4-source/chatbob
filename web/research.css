@@ -32,6 +32,17 @@
 .researchList .searchText {
   min-height: 56px;
 }
+.connectorExcerpt {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
 .researchStage {
   display: flex;
   align-items: center;
@@ -42,6 +53,59 @@
 .researchStage button {
   min-height: 30px;
   font-size: 14px;
+}
+.researchProgress,
+.researchDecision,
+.researchSelection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.researchProgress {
+  flex: 1 1 100%;
+}
+.researchDecision,
+.researchSelection {
+  flex-direction: column;
+  align-items: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin: 0;
+}
+.researchDecision {
+  width: 100%;
+}
+.researchSelection legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+.researchSelection small {
+  display: block;
+}
+.researchSelection .check,
+.researchDecision .check {
+  min-width: 0;
+  max-width: 100%;
+  align-items: flex-start;
+}
+.researchDecision button {
+  min-height: 38px;
+}
+.researchStats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.researchStats span {
+  white-space: nowrap;
 }
 .prose button.researchRef {
   padding: 0 3px;
@@ -74,6 +138,14 @@
   border-bottom: 1px solid var(--line);
 }
 @media (max-width: 520px) {
+  .researchStage button {
+    min-height: 40px;
+    white-space: normal;
+  }
+  .researchDecision .check,
+  .researchSelection .check {
+    padding-block: 4px;
+  }
   .researchList .formbuttons {
     flex-direction: column-reverse;
     align-items: stretch;

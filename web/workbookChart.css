@@ -1,0 +1,150 @@
+.chartDock {
+  flex: 0 1 246px;
+  min-height: min(112px, 30%);
+  max-height: 41%;
+  background: var(--rail);
+  border-top: 1px solid var(--line);
+  padding: 6px;
+  overflow: auto;
+  display: flex;
+  gap: 8px;
+  scroll-snap-type: x proximity;
+}
+.workChart {
+  min-width: 0;
+  position: relative;
+  margin: 0;
+  color: #273545;
+  background: #fff;
+  border: 1px solid #d5dadf;
+  border-radius: 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.chartDock .workChart {
+  flex: 1 0 min(100%, 410px);
+  scroll-snap-align: start;
+  overflow: auto;
+}
+.workChart.selected {
+  box-shadow: inset 0 0 0 2px #2563a6;
+}
+.workChart.changed .workPlot b {
+  color: #116449;
+}
+.workChart .workPlot {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  padding: 6px;
+  gap: 3px;
+  white-space: normal;
+}
+.workChart .workPlot:has(.chartHeading) {
+  cursor: pointer;
+}
+.workChart button.chartHeading,
+.workChart button.chartHeading:hover {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.workChart button.chartHeading:hover {
+  text-decoration: underline;
+}
+.workChart .workPlot:has(svg) {
+  height: 100%;
+}
+.workChart .workPlot b {
+  display: block;
+  line-height: 22px;
+  min-height: 22px;
+  font-size: 14px;
+  padding-inline: 52px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workChart .workPlot svg {
+  display: block;
+  min-height: 92px;
+  width: 100%;
+  max-height: 200px;
+  flex: 1;
+  fill: currentColor;
+  font-family: inherit;
+  font-size: 12px;
+}
+.workChart text {
+  fill: currentColor;
+}
+.workChart .chartActions {
+  position: absolute;
+  right: 4px;
+  top: 3px;
+  display: flex;
+  color: inherit;
+}
+.workChart .chartActions button {
+  height: 28px;
+  width: 28px;
+  color: inherit;
+}
+.workChart .chartActions button:hover {
+  background: #e2ebf5;
+}
+.workChart button:focus-visible {
+  outline: 2px solid #2563a6;
+  outline-offset: -3px;
+}
+.workChart table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.workChart table :is(th, td) {
+  text-align: left;
+  padding: 4px 12px;
+  border-top: 1px solid #dae1e5;
+  overflow-wrap: anywhere;
+}
+.workChart table :is(th, td):last-child {
+  text-align: right;
+}
+.workChart caption {
+  color: #435563;
+  font-size: 12px;
+  margin-block: 3px 7px;
+  overflow-wrap: anywhere;
+}
+.workChart .chartHint {
+  font-size: 13px;
+  padding: 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workChart svg rect {
+    transition:
+      width 0.22s,
+      height 0.22s,
+      x 0.22s,
+      y 0.22s;
+  }
+  .workChart svg circle {
+    transition:
+      cy 0.22s,
+      stroke-dasharray 0.22s,
+      stroke-dashoffset 0.22s;
+  }
+}

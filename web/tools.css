@@ -48,6 +48,23 @@
 .toolList .entry .sheetActions {
   max-width: 48%;
 }
+.toolAccess,
+.toolDiagnostic {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toolDiagnostic {
+  display: block;
+  margin-top: 6px;
+}
+.toolAccess .route {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.toolList .expand .row.wrap button {
+  white-space: normal;
+  max-width: 100%;
+}
 @media (max-width: 540px) {
   .toolList .entry {
     align-items: flex-start;

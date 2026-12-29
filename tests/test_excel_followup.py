@@ -269,3 +269,138 @@ def test_only_unambiguous_table_is_eligible():
         assert context(a, f)["fill"]["sheet"] == "Liste"
         f = attach(a, CUSTOMERS + "| 0003 | A | | 0 |\n")
         assert context(a, f)["fill"]["start"] == 5
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_generated_metrics_sheet_never_blocks_material_rows(legacy):
+    text = "# Materialbedarf\n| Artikel | Menge |\n|---|---|\n| Papier | 12 |\n| Ordner | 6 |\nHinweis: Mengen als Stückzahl."
+    with start() as api:
+        f = attach(api, text)
+        assert f["outline"]["sheets"] == 2
+        if legacy:
+            # Previously cached null in an otherwise valid workbook with a metrics appendix.
+            with db(True) as c:
+                c.run(
+                    "UPDATE resources SET meta=json_set(json_remove(meta,'$.tableProfile'),'$.entryTable',null) WHERE id=?",
+                    f["id"],
+                )
+        plan = context(
+            api, f, "Füge zwei weitere Zeilen hinzu. Trage Hefte mit Menge 9 und Stifte mit Menge 7 ein."
+        )
+        area = plan["fill"]
+        assert area["requested"] == 2 and area["sheet"] == "Materialbedarf"
+        with pytest.raises(HTTPException, match="Anzahl"):
+            chat_files.fill_operations(area, [["Hefte", 9]])
+        ops = chat_files.fill_operations(area, [["Hefte", 9], ["Stifte", 7]])
+        assert ops[0]["target"] == "Materialbedarf!A4"
+        eid = proposal(api, f, [["Hefte", 9], ["Stifte", 7]], area)
+        ok(submit(api, f, eid, ops))
+        saved = load_workbook(BytesIO(contents(api, f)))
+        assert saved.active["B5"].value == 7
+        assert saved["Kennzahlen"]["A2"].value == "Hinweis"
+        assert saved["Kennzahlen"]["B2"].value == "Mengen als Stückzahl."
+
+
+def test_another_data_sheet_named_metrics_is_not_a_generated_companion():
+    with start() as api:
+        f = attach(
+            api,
+            CUSTOMERS + "\n## Kennzahlen\n| Merkmal | Wert | Jahr |\n|---|---|---|\n| Anzahl | 5 | 2026 |",
+        )
+        with pytest.raises(HTTPException, match="Kein eindeutiger Tabellenbereich"):
+            context(api, f)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_growing_the_whole_data_table_repositions_its_charts(legacy):
+    text = (
+        "# Material\n| Artikel | Menge | Preis |\n|---|---|---|\n| Papier | 12 | 7 |\n| Ordner | 6 | 3 |\n"
+    )
+    with start() as api:
+        f = attach(api, text, "Erstelle eine Excel-Datei mit zwei Diagrammen")
+        first = contents(api, f)
+        before = load_workbook(BytesIO(first)).active
+        assert len(before._charts) == 2
+        if legacy:
+            with db(True) as c:
+                c.run(
+                    "UPDATE resources SET meta=json_set(meta,'$.entryTable.end',3,'$.tableProfile',2) WHERE id=?",
+                    f["id"],
+                )
+        ctx = context(api, f, "Füge zwei weitere Zeilen hinzu.")
+        fill = ctx["fill"]
+        rows = [["Hefte", 9, 2], ["Stifte", 7, 1]]
+        operations = chat_files.fill_operations(fill, rows)
+        eid = proposal(api, f, rows, fill)
+        assert contents(api, f) == first
+        preview = ok(api.post(f"/api/files/{f['id']}/preview", json={"base": 1, "changes": operations}))
+        assert len([c for c in preview["changes"] if not c["direct"]]) == 2
+        for chart in preview["view"]["sheets"][0]["charts"]:
+            assert chart["data"][-1]["name"] == "Stifte"
+            assert chart["categories"].endswith("$A$2:$A$5")
+        ok(submit(api, f, eid, operations))
+        f["rev"] = 2
+        after = load_workbook(BytesIO(contents(api, f))).active
+        assert after.auto_filter.ref == "A1:C5" and after["C4"].value == 2
+        for old, new in zip(before._charts, after._charts, strict=True):
+            assert new.anchor._from.row == old.anchor._from.row + 2
+            assert new.series[0].val.numRef.f.endswith("$5")
+        ref = context(api, f, "Füge eine Spalte Ort hinzu.")["files"][0]
+        changes = [op("Material!D1", None, "Ort"), op("Material!D4", None, "Kiel")]
+        eid = proposal(api, ref, changes)
+        ok(submit(api, f, eid, changes))
+        f["rev"] = 3
+        last = load_workbook(BytesIO(contents(api, f))).active
+        assert last["D4"].value == "Kiel" and last.auto_filter.ref == "A1:D5"
+        assert last._charts[0].anchor._from.row == after._charts[0].anchor._from.row
+        assert context(api, f)["fill"]["columns"] == 4
+
+
+def test_partial_or_overlapping_chart_not_automatically_rebased():
+    from server.sheets import edit_book
+    from server.table_growth import growth_limit
+
+    text = "# Material\n| Artikel | Menge |\n|---|---|\n| Papier | 12 |\n| Ordner | 6 |\n| Stift | 9 |\n"
+    _, raw = build("xlsx", text, "Erstelle eine Excel-Datei mit Diagramm")
+    for mode in ("partial", "overlap", "second"):
+        workbook = load_workbook(BytesIO(raw))
+        sheet = workbook.active
+        graph = sheet._charts[0]
+        if mode == "partial":
+            graph.series[0].val.numRef.f = "'Material'!$B$2:$B$3"
+        elif mode == "overlap":
+            graph.anchor._from.row = 3
+        else:
+            graph.series[0].val.numRef.f = "'Fremd'!$B$2:$B$4"
+        assert growth_limit(sheet) == 0
+        data = BytesIO()
+        workbook.save(data)
+        with pytest.raises(HTTPException):
+            edit_book(data.getvalue(), [op("Material!A5", None, "Heft")], extend=("Material", 5))
+
+
+@pytest.mark.parametrize("intro", ["- ", "1. ", ""])
+def test_explanatory_sentences_are_not_a_second_implicit_csv_table(intro):
+    text = (
+        "# Bedarf\n| Artikel | Menge |\n|---|---|\n| Papier | 12 |\n| Ordner | 6 |\n"
+        "## Hinweise zur Umsetzung\n"
+        f"{intro}Es wurden keine Quelldaten bereitgestellt, die Tabelle verwendet die Angaben aus dem Auftrag.\n"
+        f"{intro}Diese Beschreibung ist ein Hinweis, kein zusätzlicher Datensatz.\n"
+    )
+    with start() as api:
+        f = attach(api, text, "Eine Excel mit Balkendiagramm")
+        fields = context(api, f, "Füge zwei weitere Zeilen hinzu.")["fill"]
+        assert fields["sheet"] == "Bedarf" and fields["start"] == 4
+        book = load_workbook(BytesIO(contents(api, f)))
+        assert book.sheetnames == ["Bedarf", "Notizen"]
+        assert "kein zusätzlicher Datensatz" in book["Notizen"]["B3"].value
+        assert len(book["Bedarf"]._charts) == 1
+
+
+def test_comma_delimited_quoted_names_and_negative_amounts_remain_data():
+    raw = build(
+        "xlsx", '# Saldo\nBetrag,Name\n-12,"Lager, West"\n14,"Lager, Ost"\n- Eine Notiz, kein Wert.'
+    )[1]
+    result = load_workbook(BytesIO(raw))
+    assert tuple(result.active.values) == (("Betrag", "Name"), (-12, "Lager, West"), (14, "Lager, Ost"))
+    assert "kein Wert" in result["Notizen"]["B2"].value

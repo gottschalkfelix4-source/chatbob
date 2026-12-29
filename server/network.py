@@ -14,6 +14,7 @@ from aiohttp.abc import AbstractResolver
 from fastapi import HTTPException
 
 from .db import check
+from .ops_metrics import outbound
 
 # One FIFO per hostname for the whole ASGI event loop, independent of key/profile/port.
 # A single worker is intentional. Check access again after waiting.
@@ -287,12 +288,18 @@ async def outbound_client(cfg, key, url, guard=None, *, basic_auth: tuple[str, s
             "Ungültige Authentifizierung",
         )
         headers["Authorization"] = aiohttp.encode_basic_auth(*basic_auth)
+    sample = outbound.begin()
     try:
         async with asyncio.timeout(cfg.get("queue", 300)):
             await lock.acquire()
     except TimeoutError:
+        outbound.finish_wait(sample, "timeout")
         raise HTTPException(504, "Warteschlange voll · später erneut versuchen") from None
+    except BaseException:
+        outbound.finish_wait(sample, "cancelled")
+        raise
     try:
+        outbound.finish_wait(sample, "acquired")
         async with asyncio.timeout(cfg.get("timeout", 180)):
             ips = await resolve(url, internal)
             if internal:
@@ -338,6 +345,7 @@ async def outbound_client(cfg, key, url, guard=None, *, basic_auth: tuple[str, s
         raise HTTPException(502, "Verbindung fehlgeschlagen · Netzwerk und Zertifikat prüfen") from None
     finally:
         lock.release()
+        outbound.release(sample)
 
 
 @asynccontextmanager

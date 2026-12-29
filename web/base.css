@@ -73,6 +73,19 @@ body,
 #root {
   isolation: isolate;
 }
+@media (display-mode: standalone), (pointer: coarse) {
+  #root {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-inline: env(safe-area-inset-left, 0px)
+      env(safe-area-inset-right, 0px);
+  }
+  #root .shell .sidebar {
+    padding-top: 0;
+  }
+  #root .authFoot {
+    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
+  }
+}
 button,
 input,
 textarea,
@@ -217,6 +230,18 @@ textarea::placeholder {
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+.find:has(input:focus-visible),
+.chat .composer:has(textarea:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :focus-visible,
+  .option[data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 :disabled {
   opacity: 0.55;
@@ -423,11 +448,15 @@ hr {
 .authBar {
   padding: 20px clamp(18px, 4vw, 48px);
 }
+.authBar,
+.authFoot {
+  flex-shrink: 0;
+}
 .authPage {
   display: flex;
   justify-content: center;
   align-items: center;
-  flex: 1;
+  flex: 1 0 auto;
   padding: 24px;
 }
 .login {
@@ -497,28 +526,31 @@ hr {
   width: 15px;
 }
 .menu {
-  border: 1px solid var(--line);
-  box-shadow: 0 2px 8px #0001;
-  background: var(--paper);
-  border-radius: 10px;
-  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  box-shadow: 0 8px 26px #0002;
+  background: var(--popup, var(--paper));
+  border-radius: 16px;
+  padding: 6px;
   min-width: 185px;
   max-width: min(360px, calc(100vw - 20px));
   max-height: var(--radix-dropdown-menu-content-available-height);
   overflow: auto;
   z-index: 110;
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  overscroll-behavior: contain;
 }
 .option {
   padding: 8px 10px;
   min-height: 35px;
-  border-radius: 6px;
+  border-radius: 10px;
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14px;
   cursor: pointer;
   outline: none;
+  transition: background-color 100ms;
 }
 .option[data-highlighted] {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .option > span {
   display: flex;
@@ -534,8 +566,49 @@ hr {
 .shade {
   position: fixed;
   inset: 0;
-  background: rgba(27, 25, 19, 0.32);
+  background: rgb(0 0 0 / 38%);
   z-index: 80;
+}
+.dialogProgress {
+  display: grid;
+  place-items: center;
+  cursor: progress;
+}
+.dialogProgress .busy {
+  background: var(--paper);
+  border-radius: 12px;
+  padding: 14px 20px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dialogProgress {
+    animation: showOverlay 120ms 160ms ease-out both;
+  }
+  .menu[data-state="open"] {
+    animation: riseMenu 155ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .dialog[data-state="open"] {
+    animation: riseModal 185ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .shade[data-state="open"] {
+    animation: showOverlay 155ms ease-out;
+  }
+}
+@keyframes riseMenu {
+  from {
+    opacity: 0.3;
+    transform: scale(0.96);
+  }
+}
+@keyframes riseModal {
+  from {
+    opacity: 0.45;
+    transform: translate(-50%, calc(-50% + 6px)) scale(0.985);
+  }
+}
+@keyframes showOverlay {
+  from {
+    opacity: 0;
+  }
 }
 .dialog {
   position: fixed;
@@ -622,6 +695,17 @@ hr {
 .issue span {
   flex: 1;
 }
+@media (max-width: 480px) {
+  .issue {
+    flex-wrap: wrap;
+  }
+  .issue span {
+    flex-basis: calc(100% - 36px);
+  }
+  .issue button {
+    margin-left: auto;
+  }
+}
 .spin {
   animation: rotate 0.9s linear infinite;
 }
@@ -693,11 +777,6 @@ hr {
 }
 :root {
   --muted: #6b6761;
-}
-@media (min-width: 821px) {
-  .authPage {
-    min-height: 0;
-  }
 }
 @media (max-height: 820px) {
   .auth .authPage {

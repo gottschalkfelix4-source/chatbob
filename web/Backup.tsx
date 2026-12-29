@@ -4,6 +4,8 @@ import { Busy, Issue } from "./ui";
 
 function Cleanup({ status }: { status?: Obj }) {
   const categories: Record<string, string> = {
+    visits: t("Zuletzt geöffnete Dateien", "Recently opened files"),
+    indexes: t("Suchindizes", "Search indexes"),
     sessions: t("Sitzungen und API-Zugänge", "Sessions and API access"),
     tickets: t("Einmalcodes", "One-time codes"),
     grants: t("Freigaben", "Permissions"),
@@ -47,7 +49,9 @@ function Cleanup({ status }: { status?: Obj }) {
               <div className="rights">
                 {Object.keys(status.last.counts).map((kind) => (
                   <div key={kind}>
-                    <span>{categories[kind]}</span>
+                    <span>
+                      {categories[kind] || t("Weitere Einträge", "Other items")}
+                    </span>
                     <span>{status.last.counts[kind]}</span>
                   </div>
                 ))}
@@ -94,8 +98,14 @@ export default function Backup() {
         </button>
       </div>
       <p className="caption">
-        SQLite · {t("Schema", "Schema")} {data.schema} · {size(data.size)} ·{" "}
-        {size(data.free)} {t("frei", "free")}
+        SQLite · {t("Schema", "Schema")} {data.schema} ·{" "}
+        {data.size == null
+          ? t("Datenbankgröße unbekannt", "Database size unavailable")
+          : size(data.size)}{" "}
+        ·{" "}
+        {data.free == null
+          ? t("Freier Speicher unbekannt", "Free space unavailable")
+          : size(data.free) + " " + t("frei", "free")}
       </p>
       <div className="dataList">
         {[

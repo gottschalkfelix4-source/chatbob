@@ -35,8 +35,15 @@ test('Region, bound destination approval, comparison, download and reuse',async(
  await expect(confirm.locator('.mediaDrawing span')).toHaveCount(1)
  await expect(confirm).toContainText('0,02')
  expect(command).toBeUndefined()
+ const submitted=p.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/api/media/jobs')).then(r=>r.json())
+ const ready=p.waitForResponse(async r=>{
+  if(r.request().method()!=='GET'||!r.url().endsWith('/api/media/jobs')||!r.ok())return false
+  const [first]=await r.json()
+  return first?.id===(await submitted).id&&first?.state==='done'
+ })
  await button(p,'Bild erzeugen').click()
- await p.locator('.mediaActivity').getByRole('button',{name:'Öffnen'}).first().click()
+ await ready
+ await p.locator('.mediaActivity .entry').first().getByRole('button',{name:'Öffnen'}).click()
  expect(command.masks).toHaveLength(1)
  expect(command.references[0].rev).toBe(1)
  await expect(confirm).toContainText('Vorher')

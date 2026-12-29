@@ -8,6 +8,7 @@ export default defineConfig({
     "**/ui/privacy.spec.ts",
     "**/memory-browser/flows.spec.ts",
     "**/memory-browser/automatic.spec.ts",
+    "**/memory-browser/preview.spec.ts",
   ],
   grep: /T17/,
   outputDir: root + "/.local/memory-browser/test-results",

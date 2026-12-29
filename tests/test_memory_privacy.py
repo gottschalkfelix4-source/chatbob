@@ -487,3 +487,27 @@ def test_t17_does_not_hide_unrelated_turns_or_send_preferences_into_foreign_chat
     assert "Fremde Testfrage" in str(planned["messages"])
     assert "Nur für mich" not in str(planned["messages"]) and "Euro" not in str(planned["messages"])
     assert not planned["context"]
+
+
+def test_preferred_units_and_response_language_are_private_visible_and_optional():
+    with start() as a:
+        uid, b = account(a)
+        settings(b, units="imperial", answerLanguage="English")
+        planned = context(uid)
+        system = planned["messages"][0]["content"]
+        assert "imperial units" in system and "Reply in English" in system
+        assert {x["name"] for x in planned["context"] if x["kind"] == "preferences"} == {
+            "Maßeinheiten",
+            "Antwortsprache",
+        }
+        for options in ({"noPersonal": True}, {"temporary": True}):
+            anonymous = context(uid, **options)
+            assert not anonymous["context"]
+            assert "imperial units" not in str(anonymous["messages"])
+            assert "Reply in English" not in str(anonymous["messages"])
+        with db(True) as c:
+            chat, _, reply = turn(c, principal(c, uid), "Hallo!", flags={"noPersonal": True})
+        resumed = context(uid, chat=chat, parent=reply)
+        assert not resumed["context"] and "imperial units" not in str(resumed["messages"])
+        opted_in = context(uid, chat=chat, parent=reply, noPersonal=False)
+        assert "imperial units" in str(opted_in["messages"])

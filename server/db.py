@@ -248,22 +248,13 @@ def cleanup(c):
     baseline = c.total_changes
     counts = {}
     from .personal import retire
+    from .retention import sweep
 
     for rec in c.all("SELECT id,source,owner FROM memories WHERE expires<=?", t):
         retire(c, rec)
     for table in ["sessions", "tickets", "grants", "resources", "memories", "approvals", "public_links"]:
         counts[table] = c.run(f"DELETE FROM {table} WHERE expires<=?", t)
-    for table, field, kind, days in [
-        ("drafts", "updated", "drafts", 14),
-        ("edits", "updated", "edits", 14),
-        ("audit", "at", "audit", 90),
-        ("notifications", "created", "notifications", 90),
-        ("resources", "deleted", "trash", 30),
-    ]:
-        counts[kind] = c.run(
-            f"DELETE FROM {table} WHERE {field}<=?",
-            t - c.setting("retention", {}).get(kind, days) * 86400000,
-        )
+    sweep(c, t, counts)
     counts["drafts"] += c.run(
         "DELETE FROM drafts WHERE slot LIKE 'edit:%' AND substr(slot,6) NOT IN (SELECT id FROM resources)"
     )

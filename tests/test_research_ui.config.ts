@@ -5,6 +5,7 @@ export default defineConfig({
   testDir: ".",
   testMatch: [
     "test_research_ui.spec.ts",
+    "test_tools_ui.spec.ts",
     "test_analysis_ui.spec.ts",
     "test_tasks_ui.spec.ts",
     "test_csv_ui.spec.ts",

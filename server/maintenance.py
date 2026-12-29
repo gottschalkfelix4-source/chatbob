@@ -161,6 +161,31 @@ def check_db(c, vault_key: bytes | None = None):
     must(c.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite-Integritätsfehler.")
     must(not c.execute("PRAGMA foreign_key_check").fetchone(), "Fehlerhafte Datenverknüpfungen.")
     require_admin(c)
+    # Foreign keys can detect orphaned secrets, not a missing secret for a
+    # configured service. Never accept a silent change to unauthenticated use.
+    missing = "Zu einem aktiven Dienst fehlt ein Tresoreintrag."
+    must(
+        not c.execute("""SELECT 1 FROM resources r LEFT JOIN vault v ON r.id=v.id
+                         WHERE r.kind='connection' AND r.deleted IS NULL
+                           AND json_extract(r.meta,'$.internal')=0
+                           AND json_extract(r.meta,'$.active')=1 AND v.id IS NULL LIMIT 1""").fetchone(),
+        missing,
+    )
+    for kind, setting_key, flag, reference in (
+        ("oidc", "oidc", "confidential", "ref"),
+        ("task_vapid", "task_delivery", "push", "vapid"),
+    ):
+        cfg = setting(c, setting_key) or {}
+        must(isinstance(cfg, dict), "Ungültige Dienstkonfiguration.")
+        if cfg.get(flag):
+            must(
+                isinstance(cfg.get(reference), str)
+                and c.execute(
+                    "SELECT 1 FROM resources r JOIN vault v ON v.id=r.id WHERE r.id=? AND r.kind=? AND r.deleted IS NULL",
+                    (cfg[reference], kind),
+                ).fetchone(),
+                missing,
+            )
     if vault_key:
         try:
             vault = Fernet(vault_key)
@@ -168,7 +193,7 @@ def check_db(c, vault_key: bytes | None = None):
             for (record,) in c.execute(
                 "SELECT secret FROM vault UNION ALL SELECT totp FROM accounts WHERE totp IS NOT NULL"
             ):
-                vault.decrypt(record)
+                must(vault.decrypt(record), "Leerer Tresoreintrag.")
         except (InvalidToken, ValueError, TypeError):
             raise RecoveryError("Tresor oder zugehöriger Schlüssel ungültig.") from None
 
@@ -213,15 +238,18 @@ def scrub(c):
     stamp = now()
     for table in ("sessions", "tickets", "approvals", "edits", "drafts"):
         c.execute(f"DELETE FROM {table}")
+    # A restore must not reinstate pre-approved reads revoked after the snapshot.
+    c.execute("DELETE FROM resources WHERE kind='toolrule'")
     # A restore never republishes a public capability, including one revoked after capture.
     if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='public_links'").fetchone():
         c.execute("DELETE FROM public_links")
     # A restored version requires fresh review before returning to the directory.
     if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='extension_releases'").fetchone():
         c.execute("DELETE FROM extension_releases")
-    # Derived indexes are rebuilt under the current identity and source permissions.
-    if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_index'").fetchone():
-        c.execute("DELETE FROM knowledge_index")
+    # Derived indexes and personal recent-file lists never travel with a backup.
+    for cache in ("knowledge_index", "library_visits"):
+        if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (cache,)).fetchone():
+            c.execute(f"DELETE FROM {cache}")
     # Generated files are retained as versioned resources. Never replay a media request.
     if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media_jobs'").fetchone():
         c.execute("DELETE FROM media_jobs")
@@ -293,7 +321,8 @@ def snapshot(source: Path, output_db: Path, policy=False) -> int:
             copy.execute("UPDATE notifications SET text=''")
             copy.execute(
                 "UPDATE resources SET name='',meta=json_object('exclude', json_extract(meta,'$.exclude'), "
-                "'noPersonal', json_extract(meta,'$.noPersonal')) "
+                "'noPersonal', json_extract(meta,'$.noPersonal'), "
+                "'archive', CASE WHEN kind='project' THEN json_extract(meta,'$.archive') END) "
                 "WHERE kind NOT IN ('model','connection','tool','oidc','task_vapid')"
             )
             copy.create_function("text_digest", 1, digest)
@@ -389,6 +418,11 @@ def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
         """)
         c.execute("""
             UPDATE resources SET local=1 WHERE id IN (SELECT id FROM fresh.resources WHERE local=1)
+        """)
+        # An archived project blocks personal reminders and their historic file links.
+        c.execute("""
+            UPDATE resources SET meta=json_set(meta,'$.archive',json('true')) WHERE kind='project'
+            AND id IN (SELECT id FROM fresh.resources WHERE kind='project' AND json_extract(meta,'$.archive')=1)
         """)
         c.execute("""
             UPDATE resources SET meta=json_set(meta,'$.exclude',1) WHERE kind='chat'
@@ -520,6 +554,15 @@ def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
         c.execute("""
             UPDATE tasks SET state='failed',next=NULL,detail=NULL
             WHERE source IS NOT NULL AND source NOT IN (SELECT id FROM main.resources)
+        """)
+        c.execute("""
+            UPDATE tasks SET state='failed',next=NULL,detail=NULL
+            WHERE json_extract(schedule,'$.project') IS NOT NULL AND NOT EXISTS (
+              SELECT 1 FROM main.resources p WHERE p.id=json_extract(tasks.schedule,'$.project')
+              AND p.kind='project' AND NOT coalesce(json_extract(p.meta,'$.archive'),0)
+              AND (tasks.source IS NULL OR EXISTS (SELECT 1 FROM main.resources f
+                WHERE f.id=tasks.source AND f.project=p.id AND f.kind='file'))
+            )
         """)
         if offline:
             # Offline checkpoints cannot prove no external deliveries occurred after capture.
@@ -654,6 +697,13 @@ def drill(path: Path, passphrase: bytes, *, policy: Path, vault: Path, vault_pas
         with closing(readonly(destination / DB)) as recovered:
             must(workspace_id == setting(recovered, "vault_check"), "Fremder Arbeitsbereich.")
             check_db(recovered, (destination / VAULT).read_bytes())
+            if recovered.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='library_visits'"
+            ).fetchone():
+                must(
+                    not recovered.execute("SELECT 1 FROM library_visits LIMIT 1").fetchone(),
+                    "Unerwartete Datei-Zugriffshistorie in der Probe.",
+                )
             for table in (
                 "sessions",
                 "tickets",

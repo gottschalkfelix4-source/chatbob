@@ -25,6 +25,8 @@ export async function setup(p:Page,preview=false){
      async getUserMedia(options:MediaStreamConstraints){
        ++d.asked
        d.options=options
+       if(d.failName || d.missing && (options.audio as MediaTrackConstraints).deviceId)
+          throw new DOMException('Synthetic device problem',d.failName||'OverconstrainedError')
        if(d.deny)throw new DOMException('Denied','NotAllowedError')
        const ctx=new AudioContext(),sink=ctx.createMediaStreamDestination(),osc=ctx.createOscillator(),gain=ctx.createGain()
        const track=sink.stream.getAudioTracks()[0]

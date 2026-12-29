@@ -62,6 +62,64 @@
 .opsTable th + th {
   min-width: 78px;
 }
+.retentionReview {
+  container-type: inline-size;
+}
+.retentionLabel {
+  display: none;
+}
+@container (max-width: 620px) {
+  .retentionReview .opsTable table,
+  .retentionReview .opsTable tbody {
+    display: block;
+    min-width: 0;
+  }
+  .retentionReview thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .retentionReview tbody tr {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    padding-block: 0.6rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .retentionReview tbody tr > * {
+    border: 0;
+    background: transparent;
+    padding: 0.2rem 0.3rem;
+    min-width: 0;
+    grid-column: span 2;
+  }
+  .retentionReview tbody th {
+    grid-column: 1 / -1;
+  }
+  .retentionReview tbody td:nth-child(2),
+  .retentionReview tbody td:nth-child(3) {
+    grid-column: span 3;
+  }
+  .retentionReview .retentionLabel {
+    display: block;
+    color: var(--muted);
+    font-size: 0.82rem;
+  }
+}
+.opsParts {
+  display: block;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.opsIncident {
+  padding-inline-start: 14px;
+  border-inline-start: 3px solid var(--line);
+  line-height: 1.5;
+}
+.ops .formbar > label {
+  max-width: 100%;
+}
 @media (max-width: 580px) {
   .opsStats {
     grid-template-columns: repeat(2, minmax(0, 1fr));

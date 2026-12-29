@@ -8,8 +8,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import chat_files, file_sources, team
+from . import chat_files, chat_workspace, file_sources, team
 from .auth import User
+from .chat_markdown import CodeFence
 from .context import parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
 from .live_stream import DraftStream, current_view
@@ -19,6 +20,7 @@ from .providers import external, get_model, secret
 from .quotas import cost, estimate, fit_chat_outputs, record, reserve
 
 router = APIRouter(prefix="/api")
+router.include_router(chat_workspace.router)
 workers: dict[str, asyncio.Task] = {}
 ACTIVE = ("waiting", "running")
 
@@ -41,8 +43,10 @@ class Send(BaseModel):
     continueFiles: bool = True
     vision: bool = False
     assistant: str | None = None
+    assistantRevision: int | None = Field(default=None, ge=1, le=2**53, strict=True)
     assistantRelease: str | None = None
     collection: str | None = None
+    collectionRevision: int | None = Field(default=None, ge=1, le=2**53, strict=True)
     exclude: list[str] = []
     noPersonal: bool = False
     edit: bool = False
@@ -87,7 +91,7 @@ def planning(c, p, body):
         )
         source = accessible(c, p, old)
         check(source["state"] != "restricted", "Quelle fehlt")
-        body.files = source["meta"].get("files", [])
+        body.files = [f for f in source["meta"].get("files", []) if not f.get("projectSearch")]
         body.edit = bool(source["meta"].get("edit"))
         body.continueFiles = False
         check(not body.edit or len(body.models) == 1, "Änderung einzeln ausführen", 422)
@@ -103,6 +107,7 @@ def planning(c, p, body):
     )
     if (
         not body.edit
+        and not ctx["assistantTrial"]
         and p.scope is None
         and len(body.models) == 1
         and team_selection is None
@@ -140,19 +145,29 @@ def planning(c, p, body):
             )
         overhead = (6000 if search else 0) + (2000 * len(ctx["files"]) if body.vision else 0)
         settings, origin, n = parameters(
-            p, m, body, ctx["messages"], extra_input=overhead, connection=co["meta"]
+            p,
+            m,
+            body,
+            ctx["messages"],
+            extra_input=overhead,
+            connection=co["meta"],
+            isolated=ctx["assistantTrial"],
         )
         counts = {"messages": 1, "input": n, "output": settings["max_tokens"]}
         candidates.append((m, co, counts, settings, origin))
     if body.output is None:
         fit_chat_outputs(c, p, ((m, co, counts) for m, co, counts, _, _ in candidates))
+    projection = {}
     for m, co, counts, settings, origin in candidates:
         mid, cfg = m["id"], m["meta"]
         if counts["output"] < settings["max_tokens"]:
             settings["max_tokens"] = counts["output"]
             origin["max_tokens"] = "quota"
         counts["cost"] = cost(cfg, counts)
-        reservation, warnings = reserve(c, p, counts, m, co)
+        reservation, warnings = reserve(c, p, counts, m, co, projection=projection)
+        # Use the approved tariff even when a model is changed or disabled
+        # during delivery. Keep it out of message metadata and usage counters.
+        reservation["_tariff"] = {key: cfg.get(key) for key in ("priceIn", "priceOut")}
         dest = {
             "model": m["name"],
             "id": mid,
@@ -327,14 +342,17 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
         usage = usage or {}
         measured_in = usage.get("prompt_tokens", usage.get("input_tokens"))
         measured_out = usage.get("completion_tokens", usage.get("output_tokens"))
-        measured = type(measured_in) is int and type(measured_out) is int
+        measured = all(type(n) is int and 0 <= n <= 2**53 for n in (measured_in, measured_out))
         counts["input"] = measured_in if measured else counts["input"] if row["state"] == "running" else 0
         counts["output"] = measured_out if measured else estimate(text) if text else 0
         if row["state"] == "waiting" and not measured:
             counts["messages"] = 0
-        orig = c.one("SELECT meta FROM resources WHERE id=?", row["model"])
-        if orig:
-            counts["cost"] = cost(decode(orig["meta"]), counts)
+        tariff = counts.pop("_tariff", None)
+        if tariff is None:  # Existing jobs created before tariff snapshots.
+            orig = c.one("SELECT meta FROM resources WHERE id=?", row["model"])
+            tariff = decode(orig["meta"]) if orig else None
+        if tariff is not None:
+            counts["cost"] = cost(tariff, counts)
         record(c, jid, {**row, "reservation": counts}, measured, elapsed, first)
         metadata.update(
             {
@@ -348,9 +366,13 @@ def finalize(jid, state, text="", failure=None, usage=None, first=None, extra=No
             }
         )
         c.run("UPDATE jobs SET state=?,updated=? WHERE id=?", state, now(), jid)
+        # Settle usage from the actual response above. The validated file or
+        # edit record is authoritative once the stream has ended.
+        from .provenance import display_text
+
         c.run(
             "UPDATE messages SET text=?,state=?,meta=?,seq=seq+1 WHERE id=?",
-            text,
+            display_text("assistant", text, state, metadata),
             state,
             encode(metadata),
             jid,
@@ -374,6 +396,8 @@ def image_inputs(c, p, ctx, messages):
 
     result = []
     for f in ctx["files"]:
+        if f.get("projectSearch"):
+            continue
         obj = require(c, p, f["id"], "file", "use")
         if obj["meta"]["type"] == "image":
             row = c.one("SELECT data FROM versions WHERE object=? AND rev=?", obj["id"], f["rev"])
@@ -407,6 +431,7 @@ async def generate(jid, ctx, body, dest):
     output = None
     draft = None
     phase = "edit" if body.edit else "compose" if ext else "writing"
+    code = CodeFence()
 
     def guard():
         with db() as c:
@@ -467,7 +492,7 @@ async def generate(jid, ctx, body, dest):
                 if draft:
                     draft.offer(text)
                 if now() - last >= 55:
-                    coding = phase == "writing" and text.count("```") % 2
+                    coding = phase == "writing" and code.active(text)
                     write_part(jid, text, phase="code" if coding else phase)
                     last = now()
         if extra.get("finish") in LIMIT_REASONS:
@@ -516,6 +541,13 @@ async def generate(jid, ctx, body, dest):
     except HTTPException as e:
         state = "failed" if not text else "interrupted"
         failure = e.detail if e.status_code != 404 else "Dokument oder Berechtigung nicht mehr verfügbar"
+        if e.status_code >= 500:
+            from .ops_metrics import http_category
+
+            code = ident()[:12]
+            failure = f"{failure} · {code}"
+            with db(True) as c:
+                c.audit(None, "job.error", jid, http_category(e.status_code), code)
     except Exception as e:  # noqa: BLE001 - settle the reservation and expose only a correlation ID
         state = "failed"
         code = ident()[:12]
@@ -527,6 +559,37 @@ async def generate(jid, ctx, body, dest):
         if draft:
             draft.close()
         finalize(jid, state, text, failure, usage, first, extra, output)
+
+
+class Receipt(BaseModel, extra="forbid", strict=True):
+    owner: str = Field(pattern=r"^[a-f0-9]{32}$")
+    request: team.Token
+
+
+@router.post("/chat/receipt")
+def receipt(body: Receipt, p: User):
+    """Reconnect to the original jobs without replaying a model or editing a file."""
+    with db() as c:
+        p = current(c, p.session)
+        p.need("chat")
+        check(p.scope is None and p.id == body.owner)
+        existing = c.all(
+            """SELECT m.id,m.chat,m.parent FROM jobs j JOIN messages m ON m.id=j.id
+               WHERE j.owner=? AND j.session=? AND j.request=? ORDER BY j.rowid""",
+            p.id,
+            p.session,
+            body.request,
+        )
+        if not existing:
+            return {"received": False}
+        room = require(c, p, existing[0]["chat"], "chat", "edit")
+        check(not team.is_room(room), "Für Gruppenbeiträge die Gruppenprüfung verwenden", 409)
+        return {
+            "received": True,
+            "chat": room["id"],
+            "question": existing[0]["parent"],
+            "answers": [item["id"] for item in existing],
+        }
 
 
 @router.post("/send")
@@ -566,7 +629,7 @@ async def send(body: Send, p: User):
                 ctx["local"],
                 ctx["temporary"],
             )["id"]
-            ctx["refs"].append({"id": cid, "kind": "chat", "action": "edit"})
+            ctx["refs"].append({"id": cid, "kind": "chat", "action": "edit", "inProject": ctx["project"]})
         elif ctx["local"]:
             c.run("UPDATE resources SET local=1 WHERE id=?", cid)
         from .personal import notice
@@ -588,6 +651,7 @@ async def send(body: Send, p: User):
         )
         if ctx.get("teamPost"):
             team.record(c, p, body, question)
+        comparison = ident() if len(outputs) > 1 else None
         for m, co, counts, dest in outputs:
             # check again after every insertion in the same transaction, including comparisons
             reserve(c, p, {k: counts[k] for k in ("messages", "input", "output", "cost")}, m, co)
@@ -612,6 +676,7 @@ async def send(body: Send, p: User):
                 m["id"],
                 {
                     "origin": dest,
+                    **({"comparison": comparison} if comparison else {}),
                     "context": ctx["context"],
                     "inherited": ctx["inherited"],
                     "events": [],
@@ -656,7 +721,7 @@ async def send(body: Send, p: User):
 
 def accessible(c, p, msg):
     meta = decode(msg["meta"])
-    from .provenance import readable
+    from .provenance import display_text, readable
 
     if not readable(c, p, msg, meta):
         return {**msg, "text": "", "state": "restricted", "meta": {}}
@@ -691,15 +756,16 @@ def accessible(c, p, msg):
                 meta["liveOffice"] = preview
             if meta.get("generate") and msg["text"]:
                 meta["draftPreview"] = file_sources.preview(msg["text"], meta["generate"])
-    # An incomplete JSON change list isn't a chat answer or a checked preview.
-    if msg["role"] == "assistant" and meta.get("edit") and msg["state"] != "done":
-        msg = {**msg, "text": ""}
     if outputs := meta.get("outputs"):
         meta["outputs"] = [chat_files.visible_file(c, p, item) for item in outputs]
         meta["generated"] = meta["outputs"][0]
     elif ref := meta.get("generated"):
         meta["generated"] = chat_files.visible_file(c, p, ref)
+    # Keep the edit marker even when an older proposal ID is redacted below.
+    if msg["role"] == "assistant" and meta.get("proposal"):
+        meta["edit"] = True
     if msg["owner"] != p.id:
+        meta.pop("comparison", None)
         meta.pop("inherited", None)
         meta.pop("memoryOffer", None)
         meta.pop("memorySaved", None)
@@ -718,7 +784,9 @@ def accessible(c, p, msg):
         )
         if not proposal or proposal["base"] != proposal["rev"]:
             meta["proposalState"] = "obsolete"
-    return {**msg, "meta": meta}
+    # Also covers historical rows and running streams. Only the structured,
+    # permission-checked live preview may expose work in progress.
+    return {**msg, "meta": meta, "text": display_text(msg["role"], msg["text"], msg["state"], meta)}
 
 
 @router.get("/chats/{cid}")

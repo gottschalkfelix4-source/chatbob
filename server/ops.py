@@ -22,6 +22,19 @@ def database_size():
     return total
 
 
+def storage_metrics():
+    """Keep the other measurements available if the filesystem declines one probe."""
+    try:
+        disk = shutil.disk_usage(folder())
+    except OSError:
+        disk = None
+    try:
+        size = database_size()
+    except OSError:
+        size = None
+    return disk, size
+
+
 @router.get("/backups")
 def backup_status(p: User):
     with db() as c:
@@ -29,10 +42,11 @@ def backup_status(p: User):
         cleanup = c.setting("ops.cleanup")
         if cleanup:
             cleanup["recent"] = 0 <= now() - cleanup["at"] <= 180_000
+        disk, size = storage_metrics()
         return {
             "schema": c.one("PRAGMA user_version")["user_version"],
-            "free": shutil.disk_usage(folder()).free,
-            "size": database_size(),
+            "free": disk.free if disk else None,
+            "size": size,
             "cleanup": cleanup,
             "last": {
                 name: c.setting("ops." + name)

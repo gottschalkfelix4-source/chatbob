@@ -33,7 +33,11 @@ test("visible feedback and workbook recalculation latency", async ({
           3000,
         );
         const observer = new MutationObserver(() => {
-          if (document.querySelector("[role=dialog]")) {
+          if (
+            document.querySelector(
+              '.modelPopup[data-state="open"]:not([inert])',
+            )
+          ) {
             observer.disconnect();
             clearTimeout(timer);
             requestAnimationFrame(() =>
@@ -41,7 +45,14 @@ test("visible feedback and workbook recalculation latency", async ({
             );
           }
         });
-        observer.observe(document.body, { childList: true, subtree: true });
+        // A quick reopen reuses the element that is still fading out.
+        // Measure the actual open state, including the attribute-only change.
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-state", "inert"],
+        });
       });
       document.querySelector<HTMLButtonElement>(".modelChoose")!.click();
       return result;

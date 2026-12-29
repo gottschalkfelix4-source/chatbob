@@ -405,8 +405,10 @@ def evidence(c, source, body):
             uid,
         )["n"]
         counts["externalTasks"] = c.one(
-            """SELECT count(*) n FROM tasks WHERE owner<>? AND source IN
-                 (SELECT id FROM resources WHERE owner=?)""",
+            """SELECT count(*) n FROM tasks WHERE owner<>? AND (source IN
+                 (SELECT id FROM resources WHERE owner=?) OR json_extract(schedule,'$.project')
+                 IN (SELECT id FROM resources WHERE kind='project' AND owner=?))""",
+            uid,
             uid,
             uid,
         )["n"]
@@ -460,9 +462,21 @@ def remove_account(c, source):
     # Stop access first. Database changes commit atomically under BEGIN IMMEDIATE.
     c.run("DELETE FROM sessions WHERE owner=?", uid)
     c.run("DELETE FROM tickets WHERE email=?", source["email"])
+    c.run("DELETE FROM tickets WHERE kind IN ('oidc.start','oidc.finish') AND email=?", "oidc:" + uid)
     c.run("DELETE FROM grants WHERE audience='user' AND target=?", uid)
+    # Model grants are authoritative. Clear their stale editor selections too.
+    # Retain an inert connection restriction: removing the final ID would give
+    # every account access to this destination. Owners may replace it explicitly.
+    for row in c.all(
+        """SELECT id,meta FROM resources WHERE kind='model'
+                        AND EXISTS (SELECT 1 FROM json_each(resources.meta,'$.allowedUsers') WHERE value=?)""",
+        uid,
+    ):
+        meta = decode(row["meta"])
+        meta["allowedUsers"] = [user for user in meta["allowedUsers"] if user != uid]
+        c.run("UPDATE resources SET rev=rev+1,updated=?,meta=? WHERE id=?", now(), encode(meta), row["id"])
     c.run("DELETE FROM members WHERE owner=?", uid)
-    for table in ("task_outbox", "task_channels", "task_event_sources"):
+    for table in ("task_outbox", "task_channels", "task_event_sources", "library_visits"):
         if c.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", table):
             c.run(f"DELETE FROM {table} WHERE owner=?", uid)
     for table in (
@@ -478,8 +492,17 @@ def remove_account(c, source):
         c.run(f"DELETE FROM {table} WHERE owner=?", uid)
     c.run("""DELETE FROM notifications WHERE source IN (SELECT id FROM resources WHERE owner=?)""", uid)
     c.run(
+        """DELETE FROM notifications WHERE task IN (
+             SELECT id FROM tasks WHERE json_extract(schedule,'$.project') IN
+             (SELECT id FROM resources WHERE kind='project' AND owner=?))""",
+        uid,
+    )
+    c.run(
         """UPDATE tasks SET state='failed', next=NULL,detail=NULL
-             WHERE source IN (SELECT id FROM resources WHERE owner=?)""",
+             WHERE source IN (SELECT id FROM resources WHERE owner=?)
+             OR json_extract(schedule,'$.project') IN
+                (SELECT id FROM resources WHERE kind='project' AND owner=?)""",
+        uid,
         uid,
     )
     # A connection secret can only be deleted. No assignment to a successor or another administrator.

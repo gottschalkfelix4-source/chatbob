@@ -1,5 +1,5 @@
 {
-  "utc": "2026-12-28T20:24:54Z",
+  "utc": "2026-12-29T15:17:13Z",
   "host": "Windows 11",
   "python": "3.12.14",
   "logicalCpus": 12,
@@ -13,62 +13,67 @@
   "upstreamPeak": 1,
   "errorCount": 0,
   "errors": [],
-  "serverBaselineMiB": 121.6,
-  "serverPeakMiB": 129.5,
+  "serverBaselineMiB": 129.0,
+  "wallSeconds": 10.84,
+  "serverCpuSeconds": 6.45,
+  "serverAverageLogicalCores": 0.595,
+  "dbBaselineMiB": 2.67,
+  "dbPeakMiB": 2.9,
+  "serverPeakMiB": 138.1,
   "latencyMs": {
     "ack": {
       "n": 24,
-      "p50": 223.8,
-      "p95": 277.6,
-      "max": 278.2
+      "p50": 312.1,
+      "p95": 356.5,
+      "max": 357.6
     },
     "queue": {
       "n": 24,
-      "p50": 760.5,
-      "p95": 1556,
-      "max": 1607
+      "p50": 767.0,
+      "p95": 1724,
+      "max": 1764
     },
     "providerFirst": {
       "n": 24,
-      "p50": 36.5,
-      "p95": 90,
-      "max": 93
+      "p50": 33.0,
+      "p95": 175,
+      "max": 239
     },
     "sseFirst": {
       "n": 24,
-      "p50": 1070.7,
-      "p95": 1879.9,
-      "max": 1895.6
+      "p50": 1172.4,
+      "p95": 2091.6,
+      "max": 2124.7
     },
     "complete": {
       "n": 24,
-      "p50": 1233.6,
-      "p95": 2040.5,
-      "max": 2055.5
+      "p50": 1309.8,
+      "p95": 2277.6,
+      "max": 2339.1
     },
     "historyPage": {
       "n": 30,
-      "p50": 105.5,
-      "p95": 299.9,
-      "max": 315.2
+      "p50": 92.2,
+      "p95": 411.0,
+      "max": 547.7
     },
     "officePreview": {
       "n": 24,
-      "p50": 150.4,
-      "p95": 346.0,
-      "max": 363.3
+      "p50": 153.8,
+      "p95": 415.4,
+      "max": 569.0
     },
     "stopAck": {
       "n": 20,
-      "p50": 36.4,
-      "p95": 51.9,
-      "max": 60.1
+      "p50": 39.1,
+      "p95": 62.4,
+      "max": 66.7
     },
     "stopVisible": {
       "n": 20,
-      "p50": 82.9,
-      "p95": 97.3,
-      "max": 117.9
+      "p50": 82.8,
+      "p95": 89.3,
+      "max": 89.8
     }
   }
 }

@@ -198,6 +198,35 @@ async def test_language_routing_and_empty_answer(monkeypatch):
     assert [url for url, _ in calls] == [DDG, WIBY, fr] and calls[0][1]["kl"] == "fr-fr"
 
 
+@pytest.mark.parametrize("fulltext", [True, False])
+async def test_strict_dates_prioritize_real_metadata_without_treating_a_snippet_as_a_date(
+    monkeypatch, fulltext
+):
+    html = (
+        b'<div class="result"><a class="result__a" href="https://stadt.example/bericht">Brandenburger Tor</a>'
+        b'<a class="result__snippet">Ereignis 2026-03-01 in Berlin</a></div>'
+    )
+    news = {
+        "searchResults": [
+            {
+                "title": "Neuer Bericht",
+                "detailsweb": "https://www.tagesschau.de/bericht",
+                "firstSentence": "Berlin",
+                "date": "2026-02-25",
+            }
+        ]
+    }
+    calls = stub(monkeypatch, {DDG: html, NEWS: news})
+    hits = await run(fulltext=fulltext, datedOnly=True, limit=1)
+    assert hits[0]["published"] == "2026-02-25" and hits[0]["title"] == "Neuer Bericht"
+    if not fulltext:
+        assert [c[0] for c in calls] == [DDG, NEWS]
+    stamp = b'<div class="result__extras"><span>2026-02-26</span></div>'
+    calls = stub(monkeypatch, {DDG: html.replace(b"</div>", stamp + b"</div>")})
+    hits = await run(fulltext=fulltext, datedOnly=True, limit=1)
+    assert hits[0]["published"] == "2026-02-26" and len(calls) == 1
+
+
 async def test_every_provider_down_is_clear_without_private_input(monkeypatch):
     calls = stub(
         monkeypatch,

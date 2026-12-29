@@ -19,10 +19,25 @@ vi.mock("./api", () => ({
   t: (de: string) => de,
   url: (s: string) => "/api/" + s,
 }));
-vi.mock("./state", () => ({
-  useHub: () => ({ user: { id: "u" }, can: () => true }),
+vi.mock("./state", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./state")>()),
+  useHub: () => ({
+    user: { id: "u" },
+    can: () => true,
+    catalog: { models: [] },
+    chat: { editable: true },
+  }),
 }));
-vi.mock("./ui", () => ({ KindIcon: () => null, Action: () => null }));
+vi.mock("./ui", () => ({
+  KindIcon: () => null,
+  Action: () => null,
+  Icon: ({ label }: { label: string }) => createElement("button", null, label),
+  Drop: ({ items }: { items: { label?: string }[] }) =>
+    items
+      .filter(Boolean)
+      .map((x) => x.label)
+      .join(" "),
+}));
 const sample = {
   kind: "file",
   id: "abc123",
@@ -123,6 +138,11 @@ it("keeps activity and research sources alongside generated files", () => {
   expect(html).toContain("generatedFiles");
   expect(html).toContain("Quellenverzeichnis");
   expect(html).toContain("answerHistoryToggle");
+  expect(html).toContain("Hilfreich");
+  expect(html).toContain("Verwendeter Kontext");
+  expect(html).not.toMatch(
+    /Vorlesen|Kopieren|Als Markdown speichern|Als Dokument öffnen/,
+  );
   expect(html).not.toContain("RAW MODEL RESPONSE");
 });
 it("renders bounded plain text from the active draft, never the raw answer", () => {

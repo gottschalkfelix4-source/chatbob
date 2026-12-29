@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, FileSpreadsheet } from "lucide-react";
-import { call, t, lang, type Obj } from "./api";
+import { call, t, decimalMark, type Obj } from "./api";
 import { useHub } from "./state";
 import { Action, Busy, CheckBox, Field, Issue, Modal } from "./ui";
 import "./csv-import.css";
@@ -14,7 +14,7 @@ type ImportProps = {
 const defaults = () => ({
   encoding: "auto",
   delimiter: "auto",
-  decimal: lang === "de" ? "," : ".",
+  decimal: decimalMark(),
   headers: true,
   infer: { "*": "auto" },
 });
@@ -35,7 +35,7 @@ const delimiters = (): Obj => ({
 const encodings = (): Obj => ({
   auto: t("Automatisch", "Automatic"),
   "utf-8": "UTF-8",
-  "utf-8-sig": "UTF-8 mit BOM",
+  "utf-8-sig": t("UTF-8 mit BOM", "UTF-8 with BOM"),
   cp1252: "Windows-1252",
   "iso-8859-1": "ISO-8859-1",
 });
@@ -95,28 +95,36 @@ function choices(options: Obj) {
 
 function Review({
   file,
+  initial,
+  keep,
+  back,
   step,
   count,
   accept,
   close,
 }: {
   file: File;
+  initial?: Obj;
+  keep: (options: Obj) => void;
+  back?: () => void;
   step: number;
   count: number;
   accept: (options: Obj) => Promise<void>;
   close: () => void;
 }) {
-  const [opts, set] = useState<Obj>(defaults),
+  const [opts, set] = useState<Obj>(() => initial ?? defaults()),
     [data, setData] = useState<Obj>(),
     [pending, waiting] = useState(true),
     [error, issue] = useState<unknown>();
   const types = names(),
     hints = opts.infer;
   const activeOptions = useRef(opts);
+  const viewport = useRef<HTMLDivElement>(null);
   function update(change: Obj) {
     waiting(true);
     issue(undefined);
     activeOptions.current = { ...opts, ...change };
+    keep(activeOptions.current);
     set(activeOptions.current);
   }
   useEffect(() => {
@@ -146,6 +154,7 @@ function Review({
     };
   }, [opts, file]);
   const first = data?.sample[0] || [];
+  const notes = data ? warnings(data) : [];
   const start = opts.headers ? 1 : 0;
   return (
     <div className="csvImport stack">
@@ -212,31 +221,86 @@ function Review({
           <Busy />
         ) : (
           <>
-            <p className="csvStats">
-              {data.rows} {t("Zeilen", "rows")} · {data.width}{" "}
-              {t("Spalten", "columns")} · {encodings()[data.options.encoding]} ·{" "}
-              {delimiters()[data.options.delimiter]}
-            </p>
-            {warnings(data).map((msg) => (
-              <p className="csvWarning" key={String(msg)}>
-                {msg}
+            <div className="csvPreviewNav">
+              <p className="csvStats">
+                {data.rows} {t("Zeilen", "rows")} · {data.width}{" "}
+                {t("Spalten", "columns")} · {encodings()[data.options.encoding]}{" "}
+                · {delimiters()[data.options.delimiter]}
               </p>
-            ))}
+              {data.width > 2 && (
+                <select
+                  aria-label={t("Zur Spalte", "Go to column")}
+                  defaultValue=""
+                  onChange={(event) => {
+                    const idx = Number(event.target.value);
+                    const element = viewport.current;
+                    if (!element || !idx) return;
+                    const target = element.querySelectorAll("thead th")[idx];
+                    if (target) {
+                      const box = element.getBoundingClientRect();
+                      const cell = target.getBoundingClientRect();
+                      if (cell.left < box.left + 34 || cell.right > box.right)
+                        element.scrollLeft += cell.left - box.left - 36;
+                      element.scrollTop = 0;
+                      target.scrollIntoView({
+                        block: "nearest",
+                        inline: "nearest",
+                      });
+                      target
+                        .querySelector("select")
+                        ?.focus({ preventScroll: true });
+                    }
+                    event.target.value = "";
+                  }}
+                >
+                  <option value="">{t("Zur Spalte …", "Go to column…")}</option>
+                  {data.columns.map((col: Obj, idx: number) => (
+                    <option key={col.id} value={idx + 1}>
+                      {col.id}
+                      {opts.headers && first[idx]?.raw
+                        ? " · " + first[idx].raw.slice(0, 60)
+                        : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {notes.length > 0 && (
+              <details className="csvHints">
+                <summary>
+                  {notes.length === 1
+                    ? t("Ein Hinweis", "One note")
+                    : notes.length + " " + t("Hinweise", "notes")}
+                  {!!data.expressions &&
+                    " · " + t("Formeltext", "Formula text")}
+                  {!!data.mismatches && " · " + t("Typ prüfen", "Check type")}
+                  {!!data.irregular &&
+                    " · " + t("Spalten prüfen", "Check columns")}
+                </summary>
+                {notes.map((msg) => (
+                  <p className="csvWarning" key={String(msg)}>
+                    {msg}
+                  </p>
+                ))}
+              </details>
+            )}
+            <p className="csvPreviewNote">
+              {t("Vorschau", "Preview")} · {data.sample.length} {t("von", "of")}{" "}
+              {data.rows} {t("Zeilen", "rows")}
+            </p>
             <div
               className="csvViewport"
+              ref={viewport}
               tabIndex={0}
               role="region"
               aria-label={t("Importvorschau", "Import preview")}
             >
-              <table>
-                <caption>
-                  {t("Vorschau der ersten", "Preview of the first")}{" "}
-                  {data.sample.length}{" "}
-                  {t(
-                    "Zeilen. Wähle den Datentyp über jeder Spalte.",
-                    "rows. Select a data type above each column.",
-                  )}
-                </caption>
+              <table
+                aria-label={t(
+                  "Datentypen und erste Zeilen",
+                  "Column types and first rows",
+                )}
+              >
                 <thead>
                   <tr>
                     <th scope="col">#</th>
@@ -244,7 +308,10 @@ function Review({
                       const label = (opts.headers && first[j]?.raw) || col.id;
                       return (
                         <th scope="col" key={col.id}>
-                          <span title={label}>{label}</span>
+                          <span title={label}>
+                            {label !== col.id ? col.id + " · " : ""}
+                            {label}
+                          </span>
                           <select
                             aria-label={
                               t("Datentyp für Spalte ", "Type of column ") +
@@ -264,6 +331,12 @@ function Review({
                               .map(([kind, n]) => n + " " + types[kind])
                               .join(" · ") || "–"}
                           </small>
+                          {col.firstMismatch && (
+                            <small className="csvMismatch">
+                              {t("Typ prüfen", "Check type")} · {col.id}
+                              {col.firstMismatch}
+                            </small>
+                          )}
                         </th>
                       );
                     })}
@@ -307,7 +380,11 @@ function Review({
         )}
       </small>
       <div className="formbuttons">
-        <button onClick={close}>{t("Abbrechen", "Cancel")}</button>
+        {back ? (
+          <button onClick={back}>{t("Zurück", "Back")}</button>
+        ) : (
+          <button onClick={close}>{t("Abbrechen", "Cancel")}</button>
+        )}
         <Action
           disabled={!data || pending}
           className="primary"
@@ -331,6 +408,7 @@ export function CsvDialog({ files, accept, close }: ImportProps) {
     [files],
   );
   const [chosen, select] = useState<Obj[]>([]);
+  const history = useRef<Obj[]>([]);
   const step = chosen.length;
   return (
     <Modal
@@ -342,6 +420,11 @@ export function CsvDialog({ files, accept, close }: ImportProps) {
         <Review
           key={step}
           file={tables[step]}
+          initial={history.current[step]}
+          keep={(options) => {
+            history.current[step] = options;
+          }}
+          back={step > 0 ? () => select(chosen.slice(0, -1)) : undefined}
           step={step}
           count={tables.length}
           close={close}

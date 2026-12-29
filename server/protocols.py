@@ -1,6 +1,7 @@
 """Provider-specific wire formats. Only user-visible text reaches the UI."""
 
 import json
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -142,47 +143,61 @@ def response_finish(response, incomplete):
 async def stream_response(cfg, key, mid, messages, settings, guard=None, stream=True):
     """Keep a possible credential prefix out of all partial messages, even across SSE frames."""
     hold = ""
-    async for part in _wire(cfg, key, mid, messages, settings, guard, stream):
-        check(
-            isinstance(part.text, str)
-            and (part.usage is None or isinstance(part.usage, dict))
-            and (part.finish is None or isinstance(part.finish, str) and len(part.finish) < 120),
-            "Unerwartetes Antwortformat",
-            502,
-        )
-        if key:
-            check(not contains_secret(part.finish, key), "Ungültige Anbieterantwort", 502)
-        if part.usage:
-            part.usage = {
-                k: v
-                for k, v in part.usage.items()
-                if k in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens")
-                and type(v) is int
-                and 0 <= v <= 10**10
-            }
-        if part.text and key:
-            value = hold + part.text
-            check(key not in value, "Anbieterantwort enthielt Zugangsdaten und wurde blockiert", 502)
-            hold = ""
-            begin = value.find(key[0], max(0, len(value) - len(key) + 1))
-            while begin != -1:
-                if key.startswith(value[begin:]):
-                    hold = value[begin:]
-                    value = value[:begin]
-                    break
-                begin = value.find(key[0], begin + 1)
-            part.text = value
-        if part.text or part.finish or part.usage:
-            yield part
+    async with aclosing(_wire(cfg, key, mid, messages, settings, guard, stream)) as response:
+        async for part in response:
+            check(
+                isinstance(part.text, str)
+                and (part.usage is None or isinstance(part.usage, dict))
+                and (part.finish is None or isinstance(part.finish, str) and len(part.finish) < 120),
+                "Unerwartetes Antwortformat",
+                502,
+            )
+            if key:
+                check(not contains_secret(part.finish, key), "Ungültige Anbieterantwort", 502)
+            if part.usage:
+                part.usage = {
+                    k: v
+                    for k, v in part.usage.items()
+                    if k in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens")
+                    and type(v) is int
+                    and 0 <= v <= 10**10
+                }
+            if part.text and key:
+                value = hold + part.text
+                check(key not in value, "Anbieterantwort enthielt Zugangsdaten und wurde blockiert", 502)
+                hold = ""
+                begin = value.find(key[0], max(0, len(value) - len(key) + 1))
+                while begin != -1:
+                    if key.startswith(value[begin:]):
+                        hold = value[begin:]
+                        value = value[:begin]
+                        break
+                    begin = value.find(key[0], begin + 1)
+                part.text = value
+            if part.text or part.finish or part.usage:
+                yield part
     if hold:
         yield Chunk(hold)
 
 
+def chat_endpoint(cfg, mid, stream=True):
+    """Resolve the same destination for the probe preview and the actual transport."""
+    routes = cfg.get("routes", {})
+    if not stream and routes.get("chatOnce"):
+        return route(cfg, "chatOnce", mid)
+    target = route(cfg, "chat", mid)
+    if cfg["protocol"] == "google":
+        if stream:
+            return target + "?alt=sse"
+        # A custom gateway path always wins. Only adapt the built-in Google method.
+        if not routes.get("chat"):
+            return target.removesuffix(":streamGenerateContent") + ":generateContent"
+    return target
+
+
 async def _wire(cfg, key, mid, messages, settings, guard=None, stream=True):
     protocol = cfg["protocol"]
-    url = route(cfg, "chat", mid)
-    if protocol == "google":
-        url += "?alt=sse"
+    url = chat_endpoint(cfg, mid, stream)
     body = payload(protocol, mid, messages, settings, stream)
     complete = False
     size = 0

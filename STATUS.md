@@ -1,5 +1,20 @@
 # Chatbob · Arbeitsstand
 
+## 0.7.0
+
+Der [Abnahmebericht](docs/ABNAHME.md) und die [Arbeitsliste zum Masterprompt](docs/PLAN.md) zeigen die geprüften Abläufe und die verbleibenden Praxistests.
+
+- Hochgeladene Anhänge bleiben im Chat. Erst ein Klick öffnet die Datei. Die Live-Ansicht für KI-Entwürfe lässt sich separat steuern. Die Eingabe, der Regler für den Denkaufwand und die Werkzeugmenüs reagieren auf Maus, Tastatur und Touch.
+- Während des Antwortens bleibt die Statuszeile beim Wechsel zwischen Denken, Suche, Schreiben und Dateivorschau stabil. Die Vorschau formatiert auch schrittweise eintreffende Wörter und Tabellen. Bei Abbruch und Kopieren bleibt der tatsächliche Text erhalten.
+- Chatbob bindet Rückfragen an die zuletzt verwendete Datei. Markierte Texte und Zellen, auch leere Bereiche, lassen sich gezielt ändern. Bei konkurrierenden Entwürfen ist ein Abgleich pro Konflikt möglich.
+- In PowerPoint sind einzelne Tabellenzellen, Layouts, die Folienreihenfolge und einfache Diagrammwerte bearbeitbar. Geprüft wurden Änderungen über das echte Modell, erneut gelesene Präsentationen sowie die eingebetteten Excel-Werte. Die mobilen und breiten Browserfälle decken auch die Präsentationssteuerung ab.
+- Bibliothek und Projekte zeigen Ordner, Tags, Favoriten, Abhängigkeiten und Suchtreffer im erlaubten Bereich. Beim Verschieben sind Anweisungen und die Anzahl berechtigter Konten sichtbar. Eigene Fragen können einzeln in eine bereinigte Kopie übernommen werden. Die Vorschau für Empfänger und Rechte gilt genau für die geprüfte Freigabe.
+- Excel-Folgeaufträge können zusätzliche Zeilen mit passender Diagrammerweiterung anlegen. Eindeutige Fragen nach einer Summe prüft der Server für die ganze Spalte oder den markierten Bereich. Die Antwort verlinkt auf die betreffende Dateiversion.
+- Der Sprachchat unterstützt Gerätewechsel während der Nutzung. Für eigene Erinnerungen gibt es eine Vorschau. Projektaufgaben berücksichtigen nachträglich entzogene Freigaben.
+- Modellprüfung und Freigabe berücksichtigen den Stand der Verbindung. Bei fehlenden Preisen oder erschöpftem Budget bleibt die Nachricht für einen anderen zulässigen Weg erhalten.
+- Recherche lässt sich mit einem überprüfbaren Plan fortsetzen. Assistenten, Konnektoren, Datenanalysen und Medienansichten haben eigene Prüfanleitungen.
+- Chat, Sprache, semantische Suche sowie Excel-, Word- und PowerPoint-Änderungen wurden mit synthetischen Beispielen und einem echten OpenAI-kompatiblen Anbieter geprüft. Ein zweiter unabhängiger Anbieter und echte Mobilgeräte bleiben gesonderte Praxistests.
+
 ## 0.6.1
 
 - Der klassische Sprachchat öffnet die Fokusansicht direkt. Die Kugel reagiert auf die Aufnahme und die Wiedergabe. Bei Dateioperationen bleiben die Arbeitsfläche und die Freigabe sichtbar.

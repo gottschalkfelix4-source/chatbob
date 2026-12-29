@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Msg } from "./api";
-import { editTarget, wantsEdit } from "./fileFollowUp";
+import { editTarget, readTarget, wantsEdit } from "./fileFollowUp";
 
 describe("Work on the generated Excel file", () => {
   it.each([
@@ -40,6 +40,11 @@ describe("Work on the generated Excel file", () => {
     "Wird die Tabelle geändert?",
     "Bitte nichts ändern",
     "Bitte die Tabelle nicht ändern",
+    "Bitte ändere die Tabelle nicht.",
+    "Passe den Preis bitte nicht an.",
+    "Erhöhe B2 jetzt nicht um 5 %",
+    "Füge die Zeilen nicht hinzu.",
+    "Korrigiere das nicht mehr.",
     "Lass die Excel unverändert",
     "Danke, was ist noch offen?",
     "Ändere mein Passwort",
@@ -131,4 +136,90 @@ it("resolves an accepted proposal and never crosses into a rejected one", () => 
   expect(
     target([answer, { ...answer, meta: {} }], { ...file, rev: 3 }),
   ).toMatchObject({ id: "sheet", rev: 3 });
+});
+
+it.each([
+  ["docx", "Kürze die Einleitung bitte auf zwei Sätze"],
+  ["docx", "Mach den Text etwas prägnanter."],
+  ["docx", "Formuliere den zweiten Absatz um."],
+  ["docx", "Kannst du die Überschrift noch ändern?"],
+  ["pptx", "Ersetze auf Folie 3 den Titel"],
+  ["pptx", "Mach die Stichpunkte kürzer"],
+  ["pptx", "Make the first slide shorter"],
+])("resumes a single generated %s when asked to %s", (ext, text) => {
+  const out = { ...file, id: "result", name: "Vortrag." + ext, ext };
+  const base = { ...answer, meta: { outputs: [out] } };
+  const question = {
+    ...answer,
+    meta: { context: [{ kind: "file", id: "result", rev: 3 }] },
+  };
+  expect(target([base], undefined, text)).toMatchObject({
+    id: "result",
+    rev: 3,
+  });
+  expect(target([base, question], undefined, text)).toMatchObject({
+    id: "result",
+    rev: 3,
+  });
+  expect(
+    target([base, { ...answer, meta: {} }], undefined, text),
+  ).toBeUndefined();
+  expect(
+    target(
+      [base, { ...question, meta: { ...question.meta, edit: true } }],
+      undefined,
+      text,
+    ),
+  ).toBeUndefined();
+});
+it.each([
+  ["docx", "Kannst du das bitte nicht umformulieren?"],
+  ["docx", "Wie kann ich meine Überschrift ändern?"],
+  ["pptx", "Ändere die Excel-Tabelle"],
+  ["docx", "Korrigiere A2"],
+  ["pptx", "Bitte meine Antwort kürzen"],
+  ["docx", "Erkläre die ersten beiden Absätze."],
+  ["pptx", "Create a new presentation"],
+  ["docx", "Kannst du die Präsentation kürzen?"],
+  ["docx", "Erstelle eine neue Word Datei"],
+  ["docx", "Übersetze „Guten Morgen“ ins Englische."],
+  ["docx", "Formuliere mir ein Gedicht."],
+  ["pptx", "Ändere meine Spracheinstellungen."],
+  ["pptx", "Please translate the following."],
+])("leaves %s untouched for %s", (ext, text) =>
+  expect(wantsEdit(text, ext)).toBe(false),
+);
+
+it("keeps context only for a clear question about the current file", () => {
+  const read = (text: string, opened?: typeof file) =>
+    readTarget(text, [answer], "me", opened, (m) => m.meta.outputs);
+  expect(read("Was steht in B2?")).toMatchObject({ id: "sheet", rev: 3 });
+  expect(read("Summiere B2:B1201")).toMatchObject({ id: "sheet", rev: 3 });
+  expect(read("Calculate the average of column B")).toMatchObject({
+    id: "sheet",
+    rev: 3,
+  });
+  expect(read("Addiere drei plus vier.")).toBeUndefined();
+  expect(read("Wie hoch ist der Preis für Papier?", file)).toBeUndefined();
+  expect(
+    read("Wie hoch ist der Preis für Papier?", { ...file, rev: 3 }),
+  ).toMatchObject({ id: "sheet" });
+  for (const text of [
+    "Was kostet eine neue Waschmaschine?",
+    "Was ist dein Name?",
+    "Wie wird das Wetter?",
+    "Was steht auf Folie 3?",
+    "Suche nach Preisen im Web",
+  ]) {
+    expect(read(text)).toBeUndefined();
+  }
+});
+it("distinguishes different files in a single answer by explicit format", () => {
+  const doc = { ...file, id: "doc", ext: "docx", name: "Bericht.docx" };
+  const both = { ...answer, meta: { outputs: [file, doc] } };
+  expect(target([both], undefined, "Kürze das Word-Dokument")).toMatchObject({
+    id: "doc",
+  });
+  expect(target([both], undefined, "Ändere den Titel")).toBeUndefined();
+  expect(target([both], undefined, "Ändere Word und Excel")).toBeUndefined();
 });

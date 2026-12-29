@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { ArrowUpRight } from "lucide-react";
-import { type Obj, type Ref, t } from "./api";
+import { ArrowUpRight, Calculator } from "lucide-react";
+import { type Obj, type Ref, t, region as locale } from "./api";
 import { useHub } from "./state";
 import { KindIcon } from "./ui";
 import { pageNumber, sourceLocations } from "./sourceLocations";
@@ -27,12 +27,36 @@ export default function DocumentSources({
     rev: file.rev,
     source: true,
   } as Ref;
+  const calc = file.calculation as Obj | undefined;
+  function amount(calc: Obj) {
+    const title: Record<string, string> = {
+      sum: t("Summe", "Sum"),
+      avg: t("Durchschnitt", "Average"),
+      min: "Minimum",
+      max: "Maximum",
+      median: "Median",
+    };
+    const number = new Intl.NumberFormat(locale, {
+      maximumFractionDigits: 20,
+      minimumFractionDigits: calc.unit && calc.unit !== "%" ? 2 : 0,
+      style: calc.unit === "%" ? "percent" : "decimal",
+    });
+    // Keep the exact decimal string from the calculation for large amounts.
+    const value = (number.format as (v: string | number) => string)(calc.value);
+    return (
+      title[calc.stat] +
+      " " +
+      (calc.rounded ? "≈ " : "") +
+      value +
+      (calc.unit && calc.unit !== "%" ? " " + calc.unit : "")
+    );
+  }
   function location(anchor?: string) {
     if (!anchor) return "";
     const page = pageNumber(anchor);
     return (
       (page ? t("Seite ", "Page ") + page : anchor) +
-      (ocr.has(anchor) ? " · OCR" : "")
+      (ocr.has(anchor) && !anchor.endsWith(" · OCR") ? " · OCR" : "")
     );
   }
   function button(anchor?: string, compact = false) {
@@ -54,8 +78,32 @@ export default function DocumentSources({
   }
   return (
     <div className="documentSources">
-      {first.length ? first.map((a) => button(a)) : button()}
-      {!!other.length && (
+      {calc && (
+        <button
+          type="button"
+          className="sourceCalculation"
+          onClick={() => h.show({ ...ref, anchor: calc.range })}
+        >
+          <Calculator />
+          <span>
+            <strong>{amount(calc)}</strong>
+            <small>
+              {t("Lokal berechnet", "Calculated locally")} ·{" "}
+              {calc.count.toLocaleString(locale)}{" "}
+              {calc.count === 1 ? t("Wert", "value") : t("Werte", "values")}
+              {calc.empty
+                ? " · " + calc.empty.toLocaleString(locale) + " " + t("leer", "empty")
+                : ""}{" "}
+            </small>
+            <small>
+              {file.name} · v{file.rev} · {calc.range}
+            </small>
+          </span>
+          <ArrowUpRight />
+        </button>
+      )}
+      {!calc && (first.length ? first.map((a) => button(a)) : button())}
+      {!calc && !!other.length && (
         <details onToggle={(e) => setExpanded(e.currentTarget.open)}>
           <summary>
             {t("Weitere Fundstellen", "More locations")} ({other.length})

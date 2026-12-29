@@ -15,12 +15,13 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
-from . import provenance
+from . import assistants, provenance
 from .auth import User
 from .chat import accessible
 from .context import path
 from .db import check, db, decode, digest, encode, now
 from .policy import allowed, current, listing, policy_local, require
+from .research import Search, public_url
 
 router = APIRouter(prefix="/api")
 MIME = {
@@ -34,6 +35,27 @@ MIME = {
 
 def clean(text):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", text)
+
+
+def _citation(source):
+    """Keep the citation number, never historical resolver state or private links."""
+    out = {}
+    if not isinstance(source, dict):
+        return out
+    for key in ("title", "date", "anchor", "index"):
+        value = source.get(key)
+        if type(value) is int or (
+            isinstance(value, str)
+            and not assistants.CREDENTIAL.search(value)
+            and not re.search(r"(?i)(?:[a-z][a-z0-9+.-]*://|javascript:|data:)", value)
+        ):
+            out[key] = value
+    if link := source.get("url"):
+        try:
+            out["url"] = public_url(link, Search())[0]
+        except (HTTPException, ValueError, UnicodeError):
+            pass
+    return out
 
 
 def portable(c, p, row, gates=None):
@@ -67,14 +89,15 @@ def portable(c, p, row, gates=None):
             "version": meta.get("acceptedRev"),
         }
     if origin:
-        out["origin"] = {k: origin[k] for k in ("model", "exact", "provider") if k in origin}
+        out["origin"] = {
+            k: origin[k]
+            for k in ("model", "exact", "provider")
+            if isinstance(origin.get(k), str) and not assistants.CREDENTIAL.search(origin[k])
+        }
     if files:
         out["files"] = files
     if meta.get("sources"):
-        out["sources"] = [
-            {k: s[k] for k in ("title", "url", "date", "anchor", "index") if k in s}
-            for s in meta["sources"]
-        ]
+        out["sources"] = [_citation(s) for s in meta["sources"]]
     return out
 
 
@@ -120,6 +143,22 @@ def render(payload, ext):
     return buf.getvalue()
 
 
+def _portable_chat(c, obj, messages, leaf, gates, *, keep_ids=False):
+    # Browser exports use graph-local labels. Keep the platform API's existing
+    # message IDs for clients that use them when continuing a conversation.
+    if not keep_ids:
+        labels = {m["id"]: f"m{i}" for i, m in enumerate(messages, 1)}
+        messages = [{**m, "id": labels[m["id"]], "parent": labels.get(m["parent"])} for m in messages]
+        leaf = labels.get(leaf)
+    return {
+        "format": "chatbob/1",
+        "name": obj["name"],
+        "local": policy_local(c, obj) or any(local for _, local in gates.values()),
+        "leaf": leaf,
+        "messages": messages,
+    }
+
+
 def _branch(c, p, cid, leaf):
     p.need("export")
     obj = require(c, p, cid, action="download")
@@ -131,13 +170,9 @@ def _branch(c, p, cid, leaf):
     leaf = leaf or obj["meta"].get("leaf")
     branch = path(c, cid, leaf)
     check(sum(len(m["text"]) for m in branch) <= 5000000, "Zweig für Export zu lang", 413)
-    return {
-        "format": "chatbob/1",
-        "name": obj["name"],
-        "local": policy_local(c, obj),
-        "leaf": leaf,
-        "messages": [portable(c, p, {**m, "meta": encode(m["meta"])}) for m in branch],
-    }
+    gates = {}
+    messages = [portable(c, p, {**m, "meta": encode(m["meta"])}, gates) for m in branch]
+    return _portable_chat(c, obj, messages, leaf, gates, keep_ids=p.scope is not None)
 
 
 @router.get("/chats/{cid}/export")
@@ -161,6 +196,76 @@ def _safe_archive_name(name):
     return "Datei_" + safe.strip(".")[-150:]
 
 
+def _portable_template(c, p, obj, gates=None):
+    """Portable data only. References are hints for explicit local hash matching."""
+    check(obj["owner"] == p.id and not obj["expires"], "Vorlage nicht verfügbar", 404)
+    meta = obj["meta"]
+    result = {
+        "format": "chatbob-template/1",
+        "name": obj["name"],
+        "local": policy_local(c, obj),
+        "text": meta["text"],
+        "files": [],
+        "omitted": 0,
+    }
+    for source, target in (("description", "description"), ("format", "output")):
+        if isinstance(meta.get(source), str) and meta[source]:
+            result[target] = meta[source]
+    fields = meta.get("fields")
+    if isinstance(fields, dict):
+        result["fields"] = {
+            k: fields[k]
+            for k in ("mode", "tone", "audience", "length", "correction")
+            if isinstance(fields.get(k), str) and fields[k]
+        }
+    for ref in meta.get("files", []):
+        gate = provenance.source("file", ref["id"], copied=True)
+        try:
+            file = provenance.verify(c, p, gate, exporting=True)
+            check(not file["expires"], "Datei nicht verfügbar", 404)
+            rev = ref.get("rev") or file["rev"]
+            version = c.one("SELECT hash FROM versions WHERE object=? AND rev=?", file["id"], rev)
+            check(version and re.fullmatch("[a-f0-9]{64}", version["hash"]), "Version fehlt", 404)
+        except HTTPException:
+            # Do not expose a revoked reference, even by its name or hash.
+            result["omitted"] += 1
+            result["local"] = True
+            continue
+        local = policy_local(c, file)
+        result["local"] = result["local"] or local
+        result["files"].append({"name": file["name"], "rev": rev, "hash": version["hash"]})
+        if gates is not None:
+            gates[provenance.key(gate)] = (gate, local)
+    assistants._private_content(obj["name"], result)
+    return result
+
+
+def _template_snapshot(c, session, oid, rev):
+    person = current(c, session)
+    person.need("chat")
+    person.need("export")
+    check(person.scope is None, "Anmeldung im Browser erforderlich")
+    obj = require(c, person, oid, "template", "download")
+    check(obj["owner"] == person.id, "Vorlage nicht verfügbar", 404)
+    check(obj["rev"] == rev, "Vorlage geändert · bitte neu öffnen", 409)
+    return _portable_template(c, person, obj)
+
+
+@router.get("/templates/{oid}/export")
+def export_template(oid: str, rev: int, p: User):
+    with db() as c:
+        result = _template_snapshot(c, p.session, oid, rev)
+    data = encode(result).encode()
+    with db() as c:
+        fresh = _template_snapshot(c, p.session, oid, rev)
+        check(fresh == result, "Vorlage oder Berechtigungen verändert · neu anfordern", 409)
+    return Response(
+        data,
+        media_type=MIME["json"],
+        headers={"Content-Disposition": "attachment; filename=Chatbob-Template.json"},
+    )
+
+
 def _personal_stamp(c, p, rights):
     facts = [p.id, p.account["name"], p.account["email"], p.prefs]
     if "memory" in rights:
@@ -173,8 +278,16 @@ def _personal_stamp(c, p, rights):
             )
         )
     if "tasks" in rights:
+        from .tasks import task_visible
+
         p.need("tasks")
-        facts.append(c.all("SELECT id,rev FROM tasks WHERE owner=? ORDER BY id", p.id))
+        facts.append(
+            [
+                (row["id"], row["rev"])
+                for row in c.all("SELECT id,rev,schedule,source FROM tasks WHERE owner=? ORDER BY id", p.id)
+                if task_visible(c, p, row)
+            ]
+        )
     return digest(encode(facts))
 
 
@@ -214,11 +327,16 @@ def _bundle(c, p, out):
                 ),
             )
         if "tasks" in p.rights:
+            from .tasks import task_visible
+
             add(
                 "aufgaben.json",
                 [
-                    {**r, "schedule": decode(r["schedule"])}
-                    for r in c.all("SELECT title,schedule,state,next,last FROM tasks WHERE owner=?", p.id)
+                    {**{k: v for k, v in r.items() if k != "source"}, "schedule": decode(r["schedule"])}
+                    for r in c.all(
+                        "SELECT title,schedule,state,next,last,source FROM tasks WHERE owner=?", p.id
+                    )
+                    if task_visible(c, p, r)
                 ],
             )
         for kind in ("file", "project", "chat", "snapshot", "assistant", "collection", "template"):
@@ -244,25 +362,33 @@ def _bundle(c, p, out):
                         skipped += 1
                         continue
                     gates.update(pending)
-                    add(
-                        key + ".json",
-                        {
-                            "format": "chatbob/1",
-                            "name": o["name"],
-                            "messages": msgs,
-                            "leaf": o["meta"].get("leaf"),
-                            "local": entry["local"],
-                        },
-                    )
+                    payload = _portable_chat(c, o, msgs, o["meta"].get("leaf"), pending)
+                    entry["local"] = payload["local"]
+                    add(key + ".json", payload)
                 elif kind == "file":
                     for v in c.execute(
                         "SELECT rev,data FROM versions WHERE object=? ORDER BY rev", (o["id"],)
                     ):
                         add(f"{key}/v{v['rev']}/" + _safe_archive_name(o["name"]), v["data"])
+                elif kind == "template":
+                    pending = {}
+                    try:
+                        template = _portable_template(c, p, o, pending)
+                    except HTTPException:
+                        skipped += 1
+                        continue
+                    gates.update(pending)
+                    entry["local"] = template["local"]
+                    add(key + ".json", template)
                 else:
+                    # Restrict the remaining definitions to their public authoring
+                    # fields. Internal revision proofs and integration IDs stay here.
+                    from .workspace import GENERAL, META
+
+                    fields = (META[kind] | GENERAL) - {"tools", "model", "files"}
                     add(
                         key + ".json",
-                        {k: v for k, v in o["meta"].items() if k not in ("files", "tools", "model")},
+                        {k: v for k, v in o["meta"].items() if k in fields},
                     )
                 zip_index.append(entry)
                 owned[o["id"]] = _object_stamp(c, o)
@@ -321,8 +447,18 @@ def profile_export(p: User):
     )
 
 
+@router.post("/profile/activity")
+def activity_export(body: dict, p: User):
+    from .activity_records import download
+
+    return download(body, p)
+
+
 @router.delete("/profile/drafts")
 def clear_drafts(p: User):
     with db(True) as c:
-        count = c.run("DELETE FROM drafts WHERE owner=?", p.id)
+        from .auth import live_browser
+
+        actor = live_browser(c, p)
+        count = c.run("DELETE FROM drafts WHERE owner=?", actor.id)
         return {"deleted": count}

@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import closing
-from urllib.parse import urljoin, urlsplit
+from io import StringIO
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from fastapi import HTTPException
@@ -15,6 +16,29 @@ from .network import bounded, outbound_client
 
 AGENT = "Chatbob"
 MAX_BYTES = 1024 * 1024
+
+
+def blocks_for(text):
+    """Keep long paragraphs searchable, including terms near their end."""
+    from .research import clean_text
+
+    blocks = []
+    for raw in StringIO(text, newline=None):
+        line = clean_text(raw, len(raw))
+        start = 0
+        while start < len(line):
+            # A matching block must fit even when all three ranked hits
+            # share the 1,200-character passage budget.
+            stop = min(start + 380, len(line))
+            if stop < len(line):
+                boundary = line.rfind(" ", start + 230, stop + 1)
+                if boundary > start:
+                    stop = boundary
+            blocks.append(line[start:stop].strip())
+            if len(blocks) == 4096:
+                return blocks
+            start = stop
+    return blocks
 
 
 def passages(blocks, words):
@@ -37,17 +61,64 @@ def passages(blocks, words):
         return None
     if not rows:
         return None
-    seen = set()
     selected = []
+    starts = {row - 1 for (row,) in rows}
+    budget = (1200 - 3 * (len(rows) - 1)) // len(rows)
     for (row,) in rows:
-        items = []
-        for i in (row - 1, row, row + 1):
-            if i < len(blocks) and i not in seen:
-                seen.add(i)
-                items.append(blocks[i])
-        if items:
-            selected.append(" ".join(items)[: max(400, 1200 // len(rows))])
+        items = [blocks[row - 1]]
+        for i in range(row, min(len(blocks), row + 5)):
+            if i in starts:
+                break
+            items.append(blocks[i])
+        selected.append(" ".join(items)[:budget])
     return " … ".join(selected)
+
+
+def _extra_disallows(lines):
+    """Keep robots disallows that Python's literal-prefix parser can miss."""
+    groups = {"*": [], AGENT.lower(): []}
+    agents = set()
+    have_rules = False
+    for line in lines:
+        key, _, content = line.partition("#")[0].partition(":")
+        key, value = key.strip().lower(), content.strip()
+        if key == "user-agent":
+            if have_rules:
+                agents.clear()
+                have_rules = False
+            if value.lower() in groups:
+                agents.add(value.lower())
+        elif key in ("allow", "disallow", "crawl-delay", "request-rate"):
+            have_rules = True
+            if key == "disallow" and value and ("*" in value or "$" in value):
+                for agent in agents:
+                    groups[agent].append(value)
+    return groups[AGENT.lower()] + groups["*"]
+
+
+def _matches(pattern, path):
+    # Match '*' and terminal '$' without compiling a site's rules as regex.
+    exact = pattern.endswith("$")
+    first, *pieces = pattern.removesuffix("$").split("*")
+    if not path.startswith(first):
+        return False
+    pos = len(first)
+    if exact:
+        if not pieces:
+            return pos == len(path)
+        end = pieces.pop()
+        if not path.endswith(end):
+            return False
+        stop = len(path) - len(end)
+    else:
+        stop = len(path)
+    for piece in pieces:
+        if piece:
+            found = path.find(piece, pos, stop)
+            if found < 0:
+                return False
+            pos = found + len(piece)
+    return pos <= stop
 
 
 async def robots(client, root, opts, guard):
@@ -55,17 +126,23 @@ async def robots(client, root, opts, guard):
         guard()
         async with client.request("GET", root + "/robots.txt", allow_redirects=False) as response:
             if response.status in (404, 410):
-                opts._robots[root] = None
+                opts._robots[root] = (None, ())
             else:
                 check(
-                    response.status == 200 and response.content_type == "text/plain",
+                    response.status == 200
+                    and response.content_type == "text/plain"
+                    and response.headers.get("Content-Encoding", "identity") == "identity",
                     "Crawler-Regeln nicht verfügbar",
                     502,
                 )
                 raw = await bounded(response, 512 * 1024)
                 rules = RobotFileParser()
-                rules.parse(raw.decode("utf-8-sig", "replace").splitlines())
-                opts._robots[root] = rules
+                lines = raw.decode("utf-8-sig", "replace").splitlines()
+                try:
+                    rules.parse(lines)
+                except (ValueError, TypeError, OverflowError):
+                    raise HTTPException(502, "Crawler-Regeln nicht lesbar") from None
+                opts._robots[root] = rules, _extra_disallows(lines)
     return opts._robots[root]
 
 
@@ -80,11 +157,18 @@ async def crawl(url, opts, queries, guard):
         "headers": {"Accept-Language": opts.language + "-" + opts.region},
     }
     async with outbound_client(config, "", clean, guard) as client:
-        rules = await robots(client, root, opts, guard)
+        rules, disallow = await robots(client, root, opts, guard)
         for _ in range(3):
             guard()
+            path = clean.removeprefix(root)
+            decoded = unquote(path)
             check(
-                not rules or rules.can_fetch(AGENT, clean), "Seite erlaubt keinen automatischen Abruf", 502
+                (not rules or rules.can_fetch(AGENT, clean))
+                and not any(
+                    _matches(pattern, path) or _matches(unquote(pattern), decoded) for pattern in disallow
+                ),
+                "Seite erlaubt keinen automatischen Abruf",
+                502,
             )
             if rules:
                 delay = rules.crawl_delay(AGENT)
