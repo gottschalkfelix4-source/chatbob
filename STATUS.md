@@ -1,6 +1,8 @@
 # Chatbob · Arbeitsstand
 
-## 0.2.2
+## 0.2.3
+
+Der Prüflauf von 0.2.2 stoppte vor dem Image-Build. 0.2.3 enthält die nachstehenden Änderungen und prüft die vergrößerte Vorschau der gespeicherten Dateiversion.
 
 - [Dateien im Chat](docs/DOCUMENT-CHECKS.md#dateien-im-chat) mit Vorschau der ersten Seite, Editor und Download. Die Datei wird zusammen mit der abgeschlossenen Antwort gespeichert.
 - Animierte Statusanzeigen für Text und Code, Dokumentinhalt, Dateiaufbau, Änderungen, Speichern und Vorschau.

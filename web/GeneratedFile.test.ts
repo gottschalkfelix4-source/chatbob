@@ -30,7 +30,7 @@ const card = (extra: object = {}) =>
   );
 it("shows only explicitly allowed actions and pins the preview revision", () => {
   const html = card();
-  expect(html).toContain("preview?rev=2&amp;scale=0.55");
+  expect(html).toContain("preview?rev=2&amp;scale=1.3&amp;compact=true");
   expect(html).toContain('loading="lazy"');
   expect(html).toContain("Öffnen");
   expect(html).toContain("Herunterladen");
