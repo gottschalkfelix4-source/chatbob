@@ -1244,13 +1244,17 @@ for (const fmt of ["docx", "pptx"] as const) {
       const original = await area.inputValue();
       const first = "Zuerst den Tisch decken.";
       await area.fill(first);
+      // Ctrl+Right lands before the space on Linux and after it on Windows.
+      // Place the caret at the same text boundary before checking autosave.
+      const position = first.indexOf("den Tisch");
+      const caret = () =>
+        area.evaluate((e: HTMLTextAreaElement) => e.selectionStart);
       await area.press("Home");
-      await area.press("Control+ArrowRight");
+      for (let i = 0; i < position; i++) await area.press("ArrowRight");
+      expect(await caret()).toBe(position);
       await expect(finalHead(page)).toContainText("Entwurf gesichert");
       await expect(area).toBeFocused();
-      expect(
-        await area.evaluate((e: HTMLTextAreaElement) => e.selectionStart),
-      ).toBe(7);
+      expect(await caret()).toBe(position);
       await area.pressSequentially("schon ");
       await expect(finalHead(page)).toContainText("Entwurf gesichert");
       const saved = await draftFor(page, file);

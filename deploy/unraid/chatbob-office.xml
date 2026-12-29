@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Container version="2">
   <Name>chatbob-office</Name>
-  <Repository>ghcr.io/gottschalkfelix4-source/chatbob-office:0.7.0</Repository>
+  <Repository>ghcr.io/gottschalkfelix4-source/chatbob-office:0.7.1</Repository>
   <Registry>https://github.com/gottschalkfelix4-source/chatbob/pkgs/container/chatbob-office</Registry>
   <Network>none</Network>
   <MyIP/>
@@ -12,10 +12,10 @@
   <Overview>Isolierte Dateivorschau, OCR und Medienanalyse für Chatbob. Kein Netzwerk und kein Zugriff auf Konten oder Datenbank. Benötigt das gemeinsame Docker-Volume chatbob-office-socket.</Overview>
   <Category>AI: Productivity: Status:Beta</Category>
   <WebUI></WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.0/deploy/unraid/chatbob-office.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.0/public/bob.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.1/deploy/unraid/chatbob-office.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.7.1/public/bob.png</Icon>
   <ExtraParams>--init --user=10001:10001 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=192 --log-driver=local --log-opt=max-size=10m --log-opt=max-file=3 --restart=unless-stopped --stop-timeout=50 --memory=1536m --cpus=2 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777 --volume=chatbob-office-socket:/bridge:rw</ExtraParams>
   <PostArgs/>
-  <ReadMe>https://github.com/gottschalkfelix4-source/chatbob/blob/v0.7.0/docs/UNRAID.md</ReadMe>
+  <ReadMe>https://github.com/gottschalkfelix4-source/chatbob/blob/v0.7.1/docs/UNRAID.md</ReadMe>
   <Requires>Unraid mit Docker auf x86-64</Requires>
 </Container>

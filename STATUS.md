@@ -1,5 +1,9 @@
 # Chatbob · Arbeitsstand
 
+## 0.7.1
+
+Erstes Paket der 0.7-Reihe. Der frühere Tag v0.7.0 bleibt als Ausgangsstand erhalten. Zwei im Linux-Browser abweichende Wortgrenzen im Test verhinderten dort die Paketveröffentlichung. Der [angepasste Bürotest](tests/liveoffice/flows.spec.ts) prüft in Word und PowerPoint vor und nach dem automatischen Speichern dieselbe Cursorposition. Alle unten beschriebenen Neuerungen sind in 0.7.1 enthalten.
+
 ## 0.7.0
 
 Der [Abnahmebericht](docs/ABNAHME.md) und die [Arbeitsliste zum Masterprompt](docs/PLAN.md) zeigen die geprüften Abläufe und die verbleibenden Praxistests.

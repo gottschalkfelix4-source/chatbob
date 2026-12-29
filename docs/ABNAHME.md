@@ -1,5 +1,9 @@
 # Chatbob · Abnahmebericht
 
+## 0.7.1 · Prüfung auf Windows und Linux
+
+Beim ersten GitHub-Durchlauf zu 0.7.0 hielten die beiden Tests zur Schreibpause an. Die Tastenkombination für den Sprung zum nächsten Wort landete in Chromium unter Linux bei Zeichen 6 und unter Windows bei Zeichen 7. Der Prüfschritt setzt die Einfügemarke nun mit einzelnen Pfeiltasten an die gleiche Textstelle und kontrolliert sie vor und nach dem automatischen Speichern. Die Prüfung umfasst weiterhin den genauen Inhalt, die Anzahl der Dateiversionen, den Fokus und das Zurücknehmen der Eingabe. In der Anwendung änderte sich seit dem Prüfkandidaten 0.7.0 nur die Versionsangabe. Die folgenden Funktions- und Leistungsmessungen betreffen dieselbe Oberfläche.
+
 ## 0.7.0 · Ergebnis vom 29. Dezember 2026
 
 **Vorschau für den eigenen Server.** Die wiederholbaren Prüfungen verwenden temporäre Instanzen, synthetische Dokumente und getrennte Konten. Dazu gehören ein Administrator, ein ausstehendes Konto, mehrere Mitglieder, getrennte Gruppen, zwei Modellziele und eingeschränkte Modelle. Die einzelnen Fälle unten dokumentieren Ausgangsdaten, Schritte und Erwartungen. Diese Tabelle ergänzt sie um den Stand für 0.7.0.

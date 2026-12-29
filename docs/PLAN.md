@@ -1,4 +1,4 @@
-# Masterprompt · Stand 0.7.0
+# Masterprompt · Stand 0.7.1
 
 Ausgangspunkt ist der Tag v0.6.1. Das Projekt verwendet FastAPI, SQLite, React und einen separaten Office-Dienst. Diese Aufteilung bleibt erhalten. Der Datenbestand bestehender Installationen und die Zugriffsgrenzen haben Vorrang. Die [früheren Nachweise](ABNAHME.md) und die [Versionsübersicht](../STATUS.md) beschreiben den Ausgangsstand. Jeder Eintrag wird mit den tatsächlich ausgeführten Prüfungen aktualisiert.
 
