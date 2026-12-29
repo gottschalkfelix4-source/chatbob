@@ -9,9 +9,25 @@
 
 [Desktop mit Arbeitsmappe](screens/desktop/voice.png) · [360 px breiter Bildschirm](screens/mobile/voice.png)
 
+### Fokusansicht im klassischen Sprachchat
+
+Über das Symbol zum Vergrößern bleiben Mikrofon, Lautsprecher, Unterbrechen und Auflegen erreichbar. Die **Untertitel** zeigen den erkannten Satz oder den aktuellen Antwortabschnitt. Bei aktivierten Teilaufnahmen tragen Zwischenstände den Hinweis „vorläufig“. Erst das endgültige Ergebnis gelangt als Frage in den Chat.
+
+**Verlauf** zeigt bis zu 30 eigene Frage-Antwort-Paare des aktuellen Sprachgesprächs im aktiven Chat-Zweig. Tippe auf einen Beitrag, um zur entsprechenden Nachricht im Chat zu springen. Beim Zurückscrollen hält die Liste deine Leseposition. „Zum neuesten Beitrag“ setzt das Mitlesen fort. Bei unterbrochenen Antworten lässt sich die ungefähre Wiedergabegrenze aufklappen. Nach dem Auflegen beginnt die nächste Sprachsitzung mit leerer Liste. Die regulären Nachrichten unterliegen weiterhin den Aufbewahrungsregeln des Chats. Die Fokusansicht legt keine zusätzliche Transkriptdatei an.
+
+**Kontext** zeigt die gewählten Sprachdienste, das Chatmodell, den Aufnahmemodus und gegebenenfalls das geöffnete Dokument mit seiner aktuellen Auswahl. Ändert sich die Markierung während einer gesprochenen Frage, verwirft Chatbob das Erkennungsergebnis. Die Zelladresse wird für diesen Vergleich im Browser gehalten. Nach einem Änderungsvorschlag bleibt das Mikrofon aus, bis du „Weiter zuhören“ wählst.
+
 Im klassischen Sprachchat öffnet „Öffne die Datei Kosten“ eine eindeutig passende angehängte oder bereits geöffnete Datei. „Öffne einen Entwurf namens Prüfliste“ öffnet ein vorausgefülltes Formular für ein neues Dokument. Beide Befehle beenden die Aufnahme, bevor der Kontext wechselt. Sie übermitteln keine Chatfrage und speichern nichts. Bei einem Diktat bleiben diese Sätze normaler Eingabetext. Nur die endgültige Transkription kann einen solchen Befehl auslösen.
 
 Unter einer unterbrochenen Antwort lässt sich aufklappen, was ungefähr abgespielt wurde und was nur als Text vorlag. Die Grenze ist eine Schätzung aus Laufzeit und Textlänge. Die [integrierte Messreihe](VOICE-CHECKS.md) trennt die lokale Pause der Ausgabe von der endgültigen Unterbrechung und dem Start der Erkennung.
+
+### Eine Zelle per Sprache ändern
+
+Öffne die Arbeitsmappe im privaten Chat mit einem Modell und markiere eine Zelle. Starte den klassischen Sprachchat und sage beispielsweise „Erhöhe die markierte Zelle um zehn Prozent“. Du kannst auch eine einzelne Adresse wie „Setze Zelle C drei auf 165“ nennen. Bei einer eindeutigen Adresse verwendet Chatbob das sichtbare Blatt. Für einzelne Buchstaben versteht es zusätzlich zu Ziffern deutsche und englische Zahlwörter von eins bis zwanzig.
+
+Bei einer geänderten Auswahl während der Erkennung wiederhole den Auftrag. Vor dem Übernehmen prüfst du die vorgeschlagenen Werte. **Annehmen** und **Version speichern** sichern die Änderung. Ein gesprochenes „Ja“ genügt dafür nicht. In einem Test mit der Beispielmappe Kosten.xlsx stieg der Wert in C3 von 150 auf 165 und die Gesamtsumme von 3.300 auf 3.360. Die Tests verwenden eine simulierte Aufnahme und feste Erkennungstexte. Sie prüfen den Weg vom Transkript bis zur gespeicherten Datei. Die Erkennungsqualität deines Mikrofons und Sprachdienstes kann abweichen.
+
+Auf dem lokalen Netzwerk benötigt der Browser für die Mikrofonfreigabe normalerweise eine vertrauenswürdige HTTPS-Adresse. Die direkte HTTP-Adresse des Unraid-Servers eignet sich für die Texteingabe.
 
 ## Eigener CPU-Sprachdienst
 
@@ -55,6 +71,8 @@ Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien un
 * Minutenkontingente berücksichtigen die tatsächliche Mikrofonlaufzeit pro Aufruf und Schätzungen für Sprachausgabe. Ist ein Minutenlimit aktiv, müssen auch hochgeladene Audiodateien als prüfbares PCM-WAV vorliegen. Ein hartes Kostenlimit blockiert Anfragen mit unbekanntem Preis.
 
 ## Prüfprotokoll
+
+Für 0.6.0 liefen alle 18 Prüfungen der klassischen Sprachsteuerung in Chromium mit simuliertem Mikrofon. Der Test für die geänderte Auswahl blockierte den Modellaufruf. Die Prüfungen für Aufgabe und Gedächtnis öffneten den passenden Dialog und pausierten die Aufnahme. Im Fokusmodus blieben die Aktionen auf 340 × 670 und 667 × 375 Pixeln erreichbar. Der Verlauf der ersten Sitzung fehlte wie vorgesehen nach erneutem Start. Reproduzierbar mit `npx playwright test --config tests/voice/playwright.config.ts` bei installiertem Chromium und ohne `CHATBOB_LOCAL_VOICE_TEST`.
 
 Die folgenden Befehle arbeiten mit eigenen temporären Konten. Der Browser verwendet ausschließlich künstliche MediaStreams und stumme Wiedergabe. Die Standardläufe brauchen keinen externen Anbieter.
 

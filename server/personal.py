@@ -44,6 +44,33 @@ def rebuild(p: User):
         return mem.rebuild(c, personal(c, p))
 
 
+def memory_source(c, p, src):
+    chat = require(c, p, valid(src), "chat")
+    check(
+        chat["owner"] == p.id
+        and not chat["project"]
+        and not chat["expires"]
+        and not chat["meta"].get("assistantTest")
+        and not chat["meta"].get("sourceRestricted")
+    )
+    return chat
+
+
+@router.post("/memory/intent")
+def intent(body: dict, p: User):
+    """Resolve a typed command for review only. Never write the command to the transcript."""
+    with db() as c:
+        p = personal(c, p)
+        if body.get("source"):
+            memory_source(c, p, body["source"])
+        text = valid(body.get("text"), 1000)
+        check(not SECRET.search(text), "Geheimnisse und Kontaktdaten werden nicht gespeichert", 422)
+        result = mem.interpret(c, p.id, text)
+        if result["action"] in ("remember", "change"):
+            check(p.prefs.get("memoryMode", "off") != "off", "Gedächtnis ist ausgeschaltet", 409)
+        return result
+
+
 @router.post("/memory/check")
 def review(body: dict, p: User):
     text = checked_text(body)
@@ -253,14 +280,7 @@ def remember(oid: str, body: dict, p: User):
         src = body.get("source") or None
         local = body.get("local", False)
         if src:
-            chat = require(c, p, valid(src), "chat")
-            check(
-                chat["owner"] == p.id
-                and not chat["project"]
-                and not chat["expires"]
-                and not chat["meta"].get("assistantTest")
-                and not chat["meta"].get("sourceRestricted")
-            )
+            chat = memory_source(c, p, src)
             local = local or policy_local(c, chat)
         old = None
         create = oid == "new"

@@ -24,6 +24,8 @@ import { voiceCommand, visibleFile } from "./voiceCommands";
 import { type Hub, useHub } from "./state";
 import { Icon, Issue, Modal } from "./ui";
 import { microphoneConstraints } from "./microphone";
+import { officeSelection } from "./officeSelection";
+import VoiceFocus, { type VoiceTurn } from "./VoiceFocus";
 import "./voice.css";
 
 export function wav(chunks: Float32Array[], rate: number) {
@@ -92,6 +94,7 @@ type Session = {
   stt?: AbortController;
   processing: boolean;
   scope?: Obj;
+  selection?: string;
   pendingRefs?: Source[];
   turn?: Turn;
   playing?: {
@@ -180,12 +183,18 @@ export default function Voice(props: Props) {
     [error, err] = useState("");
   const [caption, sub] = useState(""),
     [speaking, reply] = useState(false);
+  const [history, record] = useState<VoiceTurn[]>([]);
+  const [input, hearing] = useState<
+    "idle" | "recording" | "partial" | "recognizing"
+  >("idle");
+  const [cut, interrupted] = useState(false);
   const [muted, mute] = useState(false),
     [speaker, sound] = useState(true),
     [paused, pause] = useState(false),
     [full, focus] = useState(false);
   const [language, choose] = useState(prefs.speechLang || "auto");
   const meter = useRef<HTMLMeterElement>(null);
+  const jumping = useRef(false);
   const current = useRef<Session | null>(null);
   const latest = useRef({ props, h, language });
   latest.current = { props, h, language };
@@ -209,6 +218,8 @@ export default function Voice(props: Props) {
       pause(true);
     }
     s.held = false;
+    hearing("idle");
+    s.selection = undefined;
     s.scope = undefined;
     s.vad?.reset();
     s.stt?.abort();
@@ -226,6 +237,14 @@ export default function Voice(props: Props) {
         ? player.offset + Math.floor(player.chars * Math.min(ratio, 1))
         : part.heard;
     part.marked = true;
+    if (current.current === s) {
+      interrupted(true);
+      record((items) =>
+        items.map((item) =>
+          item.id === part.id ? { ...item, heard: chars } : item,
+        ),
+      );
+    }
     queueMicrotask(() => {
       void call("messages/" + part.id + "/heard", "POST", {
         characters: chars,
@@ -267,6 +286,9 @@ export default function Voice(props: Props) {
     }
     status("");
     sub("");
+    record([]);
+    interrupted(false);
+    hearing("idle");
     err("");
     mute(false);
     focus(false);
@@ -339,8 +361,15 @@ export default function Voice(props: Props) {
     }
     function sent(e: Event) {
       const s = current.current;
-      if (s?.mode !== "talk" || !valid(s)) return;
-      s.turn = turn((e as CustomEvent<string>).detail, s.pendingRefs);
+      if (s?.mode !== "talk" || !valid(s) || s.review) return;
+      const id = (e as CustomEvent<string>).detail;
+      if (!id || s.turn?.id === id) return;
+      s.turn = turn(id, s.pendingRefs);
+      record((items) =>
+        [...items.filter((item) => item.id !== id), { id }].slice(-30),
+      );
+      interrupted(false);
+      hearing("idle");
       s.scope = undefined;
       s.pendingRefs = undefined;
       status("process");
@@ -535,7 +564,13 @@ export default function Voice(props: Props) {
     }
     if (!s.playing) {
       reply(true);
-      sub((clean || text).slice(-280));
+      sub(
+        clean
+          ? clean.slice(-1600)
+          : done && text
+            ? t("Vollständige Antwort im Chat.", "Full reply in chat.")
+            : "",
+      );
     }
     if (!part.queued) idle(s);
   }
@@ -546,6 +581,11 @@ export default function Voice(props: Props) {
       return;
     if (["failed", "stopped", "interrupted", "restricted"].includes(m.state)) {
       interrupt(s, false);
+      if (m.state === "restricted") {
+        sub("");
+        interrupted(false);
+        record((items) => items.filter((item) => item.id !== m.id));
+      }
       if (m.meta.error) err(m.meta.error);
       return;
     }
@@ -563,6 +603,25 @@ export default function Voice(props: Props) {
             "Review changes on screen.",
           ),
         );
+      }
+      return;
+    }
+    // Office generation uses structured model text intended for the converter.
+    // Never queue that text for synthesis or use it as a subtitle.
+    if (m.meta.generate || m.meta.generated || m.meta.outputs?.length) {
+      reply(true);
+      if (m.state === "done") {
+        s.turn = undefined;
+        sub(
+          t(
+            "Dateiauftrag abgeschlossen. Details stehen im Chat.",
+            "File request complete. See chat for details.",
+          ),
+        );
+        status("listen");
+      } else {
+        sub(t("Datei wird erstellt …", "Creating file…"));
+        status("process");
       }
       return;
     }
@@ -594,6 +653,7 @@ export default function Voice(props: Props) {
     data.append("file", wav(frames, s.context.sampleRate), "voice.wav");
     if (!partial) {
       s.processing = true;
+      hearing("recognizing");
       status("process");
       updateMeter(0);
     }
@@ -608,8 +668,9 @@ export default function Voice(props: Props) {
       const { props, h } = latest.current;
       if (!s.scope || s.muted || props.pending || s.review) return;
       if (
+        (s.mode === "talk" && s.selection !== officeSelection(h.doc)?.anchor) ||
         JSON.stringify(s.scope) !==
-        JSON.stringify(scope(h, props, h.catalog.services.stt))
+          JSON.stringify(scope(h, props, h.catalog.services.stt))
       ) {
         resetInput(s);
         sub("");
@@ -623,6 +684,7 @@ export default function Voice(props: Props) {
         return;
       }
       const text = r.text.trim();
+      if (!partial) hearing("idle");
       if (!text) {
         if (!partial) {
           sub("");
@@ -631,8 +693,11 @@ export default function Voice(props: Props) {
         return;
       }
       reply(false);
-      sub(text.slice(-280));
-      if (partial) return;
+      sub(text.slice(-4000));
+      if (partial) {
+        hearing("partial");
+        return;
+      }
       if (s.mode === "dictate" || tooLong) {
         props.change([props.text, text].filter(Boolean).join(" "));
         end();
@@ -716,6 +781,8 @@ export default function Voice(props: Props) {
     if (event.onset) {
       interrupt(s);
       s.scope = scope(h, props, h.catalog.services.stt);
+      s.selection = officeSelection(h.doc)?.anchor;
+      hearing("recording");
       reply(false);
       sub("");
       err("");
@@ -903,7 +970,10 @@ export default function Voice(props: Props) {
     sub("");
   }
   function changeLanguage(value: string) {
-    if (current.current) resetInput(current.current);
+    if (current.current) {
+      resetInput(current.current);
+      if (!speaking) sub("");
+    }
     choose(value);
   }
   const languageOptions = (
@@ -945,6 +1015,7 @@ export default function Voice(props: Props) {
     <div
       className={"voiceBox stack tight " + (full ? "focusVoice" : "")}
       data-voice-state={muted ? "mute" : paused ? "pause" : state}
+      data-input={input}
     >
       <div className="row wrap">
         <div className="voiceState row">
@@ -1028,7 +1099,11 @@ export default function Voice(props: Props) {
                 : t("Fokusansicht", "Focus view")
             }
             disabled={approval}
-            onClick={() => focus(!full)}
+            onClick={() => {
+              if (s.held) resetInput(s);
+              jumping.current = false;
+              focus(!full);
+            }}
           >
             {full ? <Minimize2 /> : <Maximize2 />}
           </Icon>
@@ -1041,7 +1116,36 @@ export default function Voice(props: Props) {
           </Icon>
         </div>
       </div>
-      {mic && (s.manual || s.review || caption) && (
+      {full && (
+        <VoiceFocus
+          mode={s.mode}
+          state={state}
+          active={s.turn?.id}
+          history={history}
+          manual={s.manual}
+          muted={muted}
+          speaker={speaker}
+          paused={paused}
+          preview={s.preview}
+          interrupted={cut}
+          attachments={props.attachments || []}
+          caption={caption}
+          speaking={speaking}
+          input={input}
+          jump={(id) => {
+            jumping.current = true;
+            if (s.held) resetInput(s);
+            focus(false);
+            requestAnimationFrame(() => {
+              if (!valid(s)) return;
+              const el = document.getElementById("msg-" + id);
+              el?.scrollIntoView({ block: "center", inline: "nearest" });
+              el?.focus({ preventScroll: true });
+            });
+          }}
+        />
+      )}
+      {mic && (s.manual || s.review || (!full && caption)) && (
         <div className="row wrap voiceEntry">
           {s.manual && !s.review && (
             <button
@@ -1089,19 +1193,19 @@ export default function Voice(props: Props) {
               {t("Weiter zuhören", "Resume listening")}
             </button>
           )}
-          {caption && (
+          {!full && caption && (
             <p
               className="voiceCaption grow"
               aria-live="polite"
               aria-atomic="true"
             >
               <small>{speaking ? t("Antwort", "Reply") : t("Du", "You")}</small>{" "}
-              {caption}
+              {caption.slice(-280)}
             </p>
           )}
         </div>
       )}
-      {!mic && caption && <p className="voiceCaption">{caption}</p>}
+      {!full && !mic && caption && <p className="voiceCaption">{caption}</p>}
       {mic && s.mode === "talk" && !allowedTts && (
         <small>
           {t(
@@ -1116,8 +1220,12 @@ export default function Voice(props: Props) {
   return full ? (
     <Modal
       title={t("Fokusansicht", "Focus view")}
-      size="wide"
-      close={() => focus(false)}
+      size="wide voiceDialog"
+      restoreFocus={() => !jumping.current}
+      close={() => {
+        if (s.held) resetInput(s);
+        focus(false);
+      }}
     >
       {bar}
     </Modal>

@@ -37,6 +37,7 @@ def seed(chat, voice):
                 "/api/profile",
                 json={
                     "name": "Ada Beispiel",
+                    "memoryMode": "explicit",
                     "theme": "dark",
                     "model": mid,
                     "silence": 750 if os.getenv("CHATBOB_LOCAL_VOICE_TEST") == "1" else 300,

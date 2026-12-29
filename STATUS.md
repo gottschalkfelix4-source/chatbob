@@ -1,5 +1,11 @@
 # Chatbob · Arbeitsstand
 
+## 0.6.0
+
+- **Sprache und Dokumente (§ 09).** Im klassischen Sprachchat zeigt die Fokusansicht Untertitel, Sitzungsverlauf und Kontext. Eine Frage oder Antwort führt zum passenden Beitrag im Chat. „Erhöhe die markierte Zelle um zehn Prozent“ erzeugt einen prüfbaren Vorschlag. Bei einem Wechsel der Markierung während der Erkennung wird die Eingabe verworfen. [Sprachchat](docs/VOICE.md)
+- **Gedächtnis (§ 10).** Chatbob ordnet direkte Wünsche zum Merken, Ändern und Vergessen lokal zu. Bei mehreren Treffern wählst du den Eintrag aus. Erst die Bestätigung ändert den gespeicherten Stand. [Ablauf und Grenzen](docs/MEMORY-CHECKS.md)
+- **Aufgaben (§ 11).** Zeitangaben wie „übermorgen um halb neun“, Wochentagsbereiche, Monatsende, feste Monatstage und Ausnahmen lassen sich vor der Bestätigung prüfen. Die nächsten Termine enthalten den lokalen Zeitversatz. [Beispiele](docs/TASKS.md)
+
 ## 0.5.1
 
 - **Excel im Chat weiterbearbeiten.** Änderungswünsche verwenden die gespeicherte Arbeitsmappe. Chatbob zeigt das Ziel vor dem Senden an. Bei einer eindeutigen Tabelle können weitere Datensätze, fehlende Werte und eine neue Spalte rechts ergänzt werden. [Bedienung und Grenzen](docs/DOCUMENT-CHECKS.md#in-derselben-excel-datei-weiterarbeiten)

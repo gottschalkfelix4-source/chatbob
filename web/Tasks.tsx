@@ -158,7 +158,19 @@ function status(s: string) {
   );
 }
 function scheduleText(s: Obj, startOfWeek?: string) {
-  const interval = s.interval > 1 ? " × " + s.interval : "";
+  const units: Obj = {
+    minutes: t("Minuten", "minutes"),
+    hourly: t("Stunden", "hours"),
+    daily: t("Tage", "days"),
+    weekly: t("Wochen", "weeks"),
+    monthly: t("Monate", "months"),
+  };
+  const interval =
+    s.interval > 1 && units[s.repeat]
+      ? t("Alle ", "Every ") + s.interval + " " + units[s.repeat]
+      : s.repeat === "minutes"
+        ? t("Jede Minute", "Every minute")
+        : frequencies()[s.repeat];
   const names = days();
   const on =
     s.repeat === "weekly" && s.weekdays?.length
@@ -167,7 +179,29 @@ function scheduleText(s: Obj, startOfWeek?: string) {
           .map((i) => names[i])
           .join(", ")
       : "";
-  return frequencies()[s.repeat] + interval + on + " · " + s.zone;
+  const month =
+    s.repeat !== "monthly"
+      ? ""
+      : s.monthDay === -1
+        ? t(" · letzter Kalendertag", " · last calendar day")
+        : t(" · Tag ", " · day ") +
+          (s.monthDay || Number(s.start.slice(8, 10)));
+  return interval + on + month + " · " + s.zone;
+}
+
+function occurrenceLabel(instant: number, tz: string) {
+  const parts = new Intl.DateTimeFormat(t("de-DE", "en-GB"), {
+    weekday: "short",
+    timeZone: tz,
+    timeZoneName: "shortOffset",
+  }).formatToParts(instant);
+  return [
+    parts.find((x) => x.type === "weekday")?.value,
+    date(instant, tz),
+    parts.find((x) => x.type === "timeZoneName")?.value,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 export function TaskModal({ d }: { d: Obj }) {
   const h = useHub(),
@@ -279,8 +313,8 @@ export function TaskModal({ d }: { d: Obj }) {
           {parsed.invalid && !s.start && (
             <p role="alert">
               {t(
-                "Die Zeitangabe ist nicht eindeutig. Bitte wähle den Beginn.",
-                "The date or time is unclear. Choose a start time.",
+                "Wann genau? Wähle den Beginn und prüfe Wiederholung und Ausnahmen. Feiertage bitte einzeln eintragen.",
+                "When exactly? Set a start and check the repeat rule and exceptions. Add holidays individually.",
               )}
             </p>
           )}
@@ -314,6 +348,7 @@ export function TaskModal({ d }: { d: Obj }) {
                   schedule({
                     repeat,
                     weekdays: repeat === "weekly" ? s.weekdays : [],
+                    monthDay: repeat === "monthly" ? s.monthDay : null,
                     interval:
                       repeat === "once" || repeat === "event" ? 1 : s.interval,
                     changesOnly:
@@ -341,6 +376,36 @@ export function TaskModal({ d }: { d: Obj }) {
                     schedule({ interval: Number(e.target.value) })
                   }
                 />
+              </Field>
+            )}
+            {s.repeat === "monthly" && (
+              <Field
+                label={t("Monatstag", "Day of month")}
+                hint={t(
+                  "Fehlt der gewählte Tag, entfällt dieser Monat.",
+                  "Months without this day are skipped.",
+                )}
+              >
+                <select
+                  value={s.monthDay ?? ""}
+                  onChange={(e) =>
+                    schedule({
+                      monthDay: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                >
+                  <option value="">
+                    {t("Wie am Startdatum", "Same as start date")}
+                  </option>
+                  <option value="-1">
+                    {t("Letzter Kalendertag", "Last calendar day")}
+                  </option>
+                  {Array.from({ length: 31 }, (_, i) => (
+                    <option key={i} value={i + 1}>
+                      {i + 1}
+                    </option>
+                  ))}
+                </select>
               </Field>
             )}
           </div>
@@ -501,7 +566,10 @@ export function TaskModal({ d }: { d: Obj }) {
                 ))}
             </select>
           </Field>
-          <details className="expand">
+          <details
+            className="expand"
+            open={!!(s.until || s.exceptDates.length || error)}
+          >
             <summary>
               {t(
                 "Ende, Ausnahmen und Zeitumstellung",
@@ -572,6 +640,26 @@ export function TaskModal({ d }: { d: Obj }) {
             <strong>{plan.title}</strong>
             <p>{scheduleText(plan.schedule, h.user.prefs.startOfWeek)}</p>
             <p>
+              {t("Ab ", "From ")}
+              {plan.schedule.start.replace("T", " ")}
+              {plan.schedule.until &&
+                t(" bis ", " through ") + plan.schedule.until.replace("T", " ")}
+            </p>
+            {plan.schedule.exceptDates.length > 0 && (
+              <p>
+                {t("Ausnahmen", "Exceptions")} ·{" "}
+                {plan.schedule.exceptDates.join(", ")}
+              </p>
+            )}
+            {plan.schedule.changesOnly && (
+              <p>
+                {t(
+                  "Nur bei Dateiänderungen. Der erste Lauf merkt den Stand.",
+                  "Changes only. The first run records the baseline.",
+                )}
+              </p>
+            )}
+            <p>
               {plan.owner} · {channelName(plan.schedule.channel)}
               {plan.schedule.channel !== "internal" &&
                 " · " +
@@ -599,7 +687,7 @@ export function TaskModal({ d }: { d: Obj }) {
             ) : (
               <ol>
                 {plan.next.map((x: number) => (
-                  <li key={x}>{date(x, s.zone)}</li>
+                  <li key={x}>{occurrenceLabel(x, s.zone)}</li>
                 ))}
               </ol>
             )}
@@ -764,7 +852,11 @@ export function Tasks() {
   const [channels, manage] = useState(false);
   const focusKey = ["task-focus", h.user.id],
     savedKey = ["task-saved", h.user.id];
-  const { data: focus } = useQuery<Obj>({ queryKey: focusKey, queryFn: skipToken, enabled: false });
+  const { data: focus } = useQuery<Obj>({
+    queryKey: focusKey,
+    queryFn: skipToken,
+    enabled: false,
+  });
   const { data: saved } = useQuery<string>({
     queryKey: savedKey,
     queryFn: skipToken,

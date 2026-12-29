@@ -104,8 +104,200 @@ def preference_key(text):
     return ("style", "short")
 
 
+# Explicit commands are parsed for review only. Never extend PREFERENCE here:
+# its allowlist is used by automatic capture, which has a different trust boundary.
+_SUBJECTS = {
+    "currency": r"währung|currency",
+    "language": r"(?:antwort)?sprache|language",
+    "style": r"(?:antwort)?stil|antwortlänge|style",
+    "format": r"(?:datums|zahlen|ausgabe)format|date format",
+}
+_VALUES = {
+    "currency": {
+        "eur": (r"euro[s]?|eur|€", "Beträge in Euro"),
+        "usd": (r"(?:us[ -]?)?dollar[s]?|usd", "Beträge in US-Dollar"),
+        "chf": (r"schweizer franken|chf", "Beträge in Schweizer Franken"),
+    },
+    "language": {
+        "de": (r"deutsch|german", "Bitte antworte auf Deutsch."),
+        "en": (r"englisch|english", "Bitte antworte auf Englisch."),
+    },
+    "style": {
+        "short": (r"kurz(?:e|en)?|knapp(?:e|en)?|short|concise", "Ich bevorzuge kurze Antworten."),
+        "long": (
+            r"ausführlich(?:e|en)?|detailliert(?:e|en)?|detailed",
+            "Ich bevorzuge ausführliche Antworten.",
+        ),
+        "structured": (r"strukturiert(?:e|en)?|structured", "Ich bevorzuge strukturierte Antworten."),
+    },
+}
+
+
+def _subject(text):
+    stripped = re.sub(
+        r"^(?:(?:mein(?:e[nrms]?)?|die|den|das|my|the|bevorzugt\w*|gespeichert\w*|preferred) )+",
+        "",
+        normalized(text),
+    )
+    return next((k for k, pattern in _SUBJECTS.items() if re.fullmatch(pattern, stripped)), None)
+
+
+def _literal(category, value):
+    raw = normalized(value)
+    if category == "style":
+        raw = re.sub(r" (?:antworten|stil|answers|replies)$", "", raw)
+    for code, (pattern, label) in _VALUES.get(category, {}).items():
+        if re.fullmatch(pattern, raw):
+            return (category, code), label
+    return None
+
+
+def _statement(text):
+    value = normalized(text)
+    for category, pattern in (
+        (
+            "currency",
+            r"(?:ich (?:möchte |will )?)?(?:beträge|preise|kosten) (?:immer |künftig )?in (.+?)(?: sehen)?(?: möchte| will| bevorzuge)?",
+        ),
+        (
+            "language",
+            r"(?:bitte )?(?:antworte (?:mir |immer |künftig )?auf |ich (?:antworten )?auf )(.+?)(?: antworten| antworten möchte| bevorzuge)?",
+        ),
+        ("style", r"ich (?:bevorzuge |möchte )?(.+? antworten)(?: bevorzuge| möchte)?"),
+    ):
+        if match := re.fullmatch(pattern, value):
+            result = _literal(category, match[1])
+            if result:
+                return result
+    if match := re.fullmatch(r"(.{1,60}?)(?: ist (?:jetzt |ab jetzt )?|:\s*)(.+)", value):
+        return _literal(_subject(match[1]), match[2])
+    return None
+
+
+def _key(text):
+    direct = preference_key(text)
+    if direct:
+        return direct
+    statement = _statement(text)
+    return statement[0] if statement else None
+
+
+def _new_value(subject, value):
+    if not value:
+        return ""
+    if known := _literal(_subject(subject), value) or _statement(value):
+        return known[1]
+    if _subject(subject):
+        return f"{subject[:1].upper() + subject[1:]}: {value}"
+    return value
+
+
+def _parse_request(text):
+    q = re.sub(r"^(?:bitte|please) ", "", " ".join(text.split()), flags=re.IGNORECASE).strip()
+    if re.match(
+        r"(?i)^(?:was wei(?:ß|ss)t du (?:noch )?über mich|was hast du (?:dir )?(?:über mich )?(?:gemerkt|gespeichert)|zeig(?:e)? mir meine erinnerungen|what do you (?:remember|know about me))\b",
+        q,
+    ):
+        return "overview", "", "", ""
+    if m := re.match(
+        r"(?i)^(?:merk(?:e)? dir|(?:kannst|könntest) du dir (?:bitte )?merken|speichere? (?:dir |das )?(?:als erinnerung|in (?:deinem|dein) gedächtnis)|remember)\b",
+        q,
+    ):
+        raw = re.sub(r"(?i)^(?:bitte\b)?[,: ]*(?:dass |that )?", "", q[m.end() :].strip()).strip()
+        if re.match(r"(?i)^(?:kannst|könntest)", q):
+            raw = raw.removesuffix("?").strip()
+        converted = _statement(raw)
+        return "remember", "", converted[1] if converted else raw, ""
+    if m := re.match(
+        r"(?i)^(?:vergiss|vergesse|forget|(?:lösche?|entferne) (?:bitte )?(?:die |meine )?erinnerung(?:en)?)\b",
+        q,
+    ):
+        subject = re.sub(r"(?i)^(?:bitte\b)?[,: ]*(?:dass |that |an )?", "", q[m.end() :].strip()).strip(
+            " .?!"
+        )
+        check(not re.match(r"(?i)^(?:nicht|not|es nicht)\b", subject), "Kein eindeutiger Löschwunsch", 422)
+        return "forget", subject, "", ""
+    if m := re.match(r"(?i)^(?:ändere?|korrigiere?|aktualisiere?|change|correct|update) (?:bitte )?", q):
+        rest = q[m.end() :].strip(" .?!")
+        parts = re.split(r"(?i)\s+(?:auf|zu|in|to)\s+|\s*:\s*", rest, maxsplit=1)
+        subject, *previous = re.split(r"(?i)\s+(?:von|from)\s+", parts[0], maxsplit=1)
+        new = _new_value(subject, parts[1]) if len(parts) == 2 else ""
+        return "change", subject, new, previous[0] if previous else ""
+    return None
+
+
+def interpret(c, owner, text):
+    """No mutation or inference. Every selected target needs a subsequent confirmed request."""
+    parsed = _parse_request(text)
+    check(parsed, "Kein eindeutiger Gedächtnisauftrag", 422)
+    action, subject, value, previous = parsed
+    check(len(value) <= 800, "Erinnerung auf 800 Zeichen kürzen", 422)
+    result = {"action": action, "text": value, "subject": subject, "matches": [], "choose": False}
+    if action == "overview":
+        return result
+    if action == "remember":
+        matches = conflicts(c, owner, value) if value else []
+    else:
+        generic = normalized(subject) in (
+            "",
+            "das",
+            "that",
+            "alles",
+            "alle erinnerungen",
+            "alles über mich",
+            "everything",
+        )
+        category = _subject(subject)
+        exact = _key(subject)
+        prior = _literal(category, previous) if previous else None
+        terms = keywords(subject) - {
+            "meinen",
+            "meinem",
+            "meiner",
+            "meines",
+            "bitte",
+            "bevorzugten",
+            "bevorzugte",
+            "erinnerung",
+            "über",
+        }
+        matches = []
+        for row in entries(c, owner):
+            existing = row["text"]
+            if previous:
+                match = bool(
+                    category
+                    and topic(existing) == category
+                    and (
+                        prior
+                        and _key(existing) == prior[0]
+                        or not prior
+                        and normalized(previous) in normalized(existing)
+                    )
+                )
+            elif category:
+                match = topic(existing) == category
+            elif exact:
+                match = equivalent(subject, existing)
+            else:
+                match = (
+                    generic or equivalent(subject, existing) or bool(terms and terms <= keywords(existing))
+                )
+            if match:
+                matches.append(row)
+        result["choose"] = (
+            generic
+            or len(matches) != 1
+            or not (category or exact or equivalent(subject, matches[0]["text"]))
+        )
+    result["matches"] = [
+        {**public_entry(m), "duplicate": bool(value and equivalent(m["text"], value))} for m in matches
+    ]
+    return result
+
+
 def topic(text):
-    known = preference_key(text)
+    known = _key(text)
     if known:
         return known[0]
     value = normalized(text)
@@ -138,8 +330,8 @@ def topic(text):
 def equivalent(first, second):
     if normalized(first) == normalized(second):
         return True
-    key = preference_key(first)
-    return bool(key and key == preference_key(second))
+    key = _key(first)
+    return bool(key and key == _key(second))
 
 
 ENTRY_SQL = """

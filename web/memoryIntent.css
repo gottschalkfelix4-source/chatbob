@@ -1,0 +1,11 @@
+.memoryCandidate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  height: auto;
+  gap: 0.3rem;
+  padding: 0.8rem 1rem;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}

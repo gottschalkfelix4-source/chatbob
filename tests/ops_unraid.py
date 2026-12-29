@@ -25,14 +25,14 @@ elif program=="curl":
     asset=dest.name
     assert "--proto" in args and args[args.index("--proto")+1]=="=https"
     if asset.endswith(".xml"):
-        assert args[-1]=="https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.5.1/deploy/unraid/"+asset
+        assert args[-1]=="https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.6.0/deploy/unraid/"+asset
         data=Path("/fixture", asset).read_bytes()
         dest.write_bytes(data)
         if asset=="chatbob-office.xml":
             if case=="badxml": dest.write_bytes(data[:80])
             if case=="transfer": raise SystemExit(18)
     else:
-        assert args[-1]=="https://github.com/gottschalkfelix4-source/chatbob/releases/download/v0.5.1/"+asset
+        assert args[-1]=="https://github.com/gottschalkfelix4-source/chatbob/releases/download/v0.6.0/"+asset
         names=["chatbob-amd64.tar.gz", "chatbob-office-amd64.tar.gz"]
         if asset=="SHA256SUMS":
             data="".join(hashlib.sha256(n.encode()).hexdigest()+"  "+n+"\n" for n in names)
@@ -67,7 +67,7 @@ elif program=="docker":
     elif cmd=="image": print("linux/amd64")
     elif cmd=="create":
         name=args[args.index("--name")+1]
-        assert args[-1]=="ghcr.io/gottschalkfelix4-source/"+name+":0.5.1"
+        assert args[-1]=="ghcr.io/gottschalkfelix4-source/"+name+":0.6.0"
         assert "--pull=never" in args
         print(("1" if name=="chatbob" else "2")*64)
     elif cmd=="start":

@@ -37,29 +37,156 @@ import {
   Modal,
   Field,
 } from "./ui";
+import "./memoryIntent.css";
 import { Helper } from "./Helper";
 import { zone, wallTime } from "./Tasks";
 export { parseTask, TaskModal, Tasks } from "./Tasks";
 
 export function MemoryModal({ d }: { d: Obj }) {
+  if (d.command) return <MemoryCommand key={d.text} d={d} />;
+  return <MemoryEditor d={d} />;
+}
+
+function MemoryCommand({ d }: { d: Obj }) {
+  const h = useHub();
+  const [result, setResult] = useState<Obj>();
+  const [error, setError] = useState<Error>();
+  const [selected, select] = useState<Obj>();
+  const [all, overview] = useState(false);
+  const off = !h.user.prefs.memoryMode || h.user.prefs.memoryMode === "off";
+  useEffect(() => {
+    if (off || h.temp || h.project) return;
+    const controller = new AbortController();
+    void call<Obj>(
+      "memory/intent",
+      "POST",
+      { text: d.text, source: d.source || null },
+      controller.signal,
+    )
+      .then((data) => {
+        if (!controller.signal.aborted) setResult(data);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e);
+      });
+    return () => controller.abort();
+  }, [d.text, d.source, h.temp, h.project, off]);
+  const title = t("Persönliches Gedächtnis", "Personal memory");
+  if (h.temp || h.project)
+    return (
+      <Modal title={title} close={h.close}>
+        <p>
+          {t(
+            "Dafür ist ein privater Chat erforderlich.",
+            "This requires a private chat.",
+          )}
+        </p>
+      </Modal>
+    );
+  if (off || all || result?.action === "overview")
+    return (
+      <Modal title={t("Gedächtnis", "Memory")} close={h.close} size="medium">
+        <Memory />
+      </Modal>
+    );
+  if (error || !result)
+    return (
+      <Modal title={title} close={h.close}>
+        {error ? <Issue error={error} /> : <Busy />}
+      </Modal>
+    );
+  const matches: Obj[] = result.matches;
+  if (result.action === "remember") {
+    return (
+      <MemoryEditor
+        d={{
+          ...d,
+          text: result.text,
+          initial: matches.some((m) => m.duplicate) ? [] : matches,
+        }}
+      />
+    );
+  }
+  const picked =
+    selected ||
+    (!result.choose && matches.length === 1 ? matches[0] : undefined);
+  if (picked && result.action === "forget")
+    return (
+      <ForgetDialog
+        entry={picked}
+        close={h.close}
+        onDeleted={() => {
+          h.close();
+          d.onSaved?.();
+        }}
+      />
+    );
+  if (picked)
+    return (
+      <MemoryEditor d={{ ...d, o: picked, text: result.text || picked.text }} />
+    );
+  return (
+    <Modal title={title} close={h.close}>
+      <div className="stack">
+        <strong>
+          {matches.length
+            ? result.action === "forget"
+              ? t(
+                  "Welche Erinnerung möchtest du vergessen?",
+                  "Which memory do you want to forget?",
+                )
+              : t(
+                  "Welche Erinnerung möchtest du ändern?",
+                  "Which memory do you want to change?",
+                )
+            : t(
+                "Keine passende Erinnerung gefunden.",
+                "No matching memory found.",
+              )}
+        </strong>
+        {!matches.length && result.subject && <small>{result.subject}</small>}
+        {result.text && (
+          <p>
+            {t("Neuer Inhalt", "New content")} · {result.text}
+          </p>
+        )}
+        {matches.map((m) => (
+          <button
+            type="button"
+            className="memoryCandidate"
+            key={m.id}
+            onClick={() => select(m)}
+          >
+            <span>{m.text}</span>
+            <small>
+              {date(m.updated)}
+              {m.local && " · " + t("Nur lokal", "Local only")}
+              {m.paused && " · " + t("Pausiert", "Paused")}
+            </small>
+          </button>
+        ))}
+        <small>
+          {t("Bisher wurde nichts geändert.", "No changes have been made.")}
+        </small>
+        <button onClick={() => overview(true)}>
+          {t("Alle Erinnerungen ansehen", "View all memories")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function MemoryEditor({ d }: { d: Obj }) {
   const h = useHub();
   const [o, select] = useState<Obj | undefined>(d.o);
-  const [matches, review] = useState<Obj[]>([]);
-  const [value, set] = useState(
-    d.text?.replace(/^(merk[e]? dir,?( dass)? |remember (that )?)/i, "") ||
-      o?.text ||
-      "",
-  );
+  const [matches, review] = useState<Obj[]>(d.initial || []);
+  const [value, set] = useState(d.text ?? o?.text ?? "");
   const [until, expires] = useState(
     o?.expires ? wallTime(new Date(o.expires), zone()) : "",
   );
   const [suggest, assist] = useState(false);
-  const forgetting = /^(vergiss|forget)/i.test(d.text || ""),
-    overview = /^was wei|^what do you|^ändere das|^change that/i.test(
-      d.text || "",
-    );
   const off = !h.user.prefs.memoryMode || h.user.prefs.memoryMode === "off";
-  if (forgetting || overview || off || d.focus)
+  if (off || d.focus)
     return (
       <Modal title={t("Gedächtnis", "Memory")} close={h.close} size="medium">
         <Memory request={d.text} focus={d.focus} />
@@ -90,6 +217,7 @@ export function MemoryModal({ d }: { d: Obj }) {
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
+          if (matches.length) return;
           run(async () => {
             if (!o) {
               const { matches } = await post<{ matches: Obj[] }>(
@@ -148,6 +276,14 @@ export function MemoryModal({ d }: { d: Obj }) {
             {t("Ersetzt", "Replaces")} · {o.text}
           </small>
         )}
+        {d.command && (
+          <small>
+            {t(
+              "Erst beim Speichern wird das persönliche Gedächtnis geändert.",
+              "Your personal memory changes only when you save.",
+            )}
+          </small>
+        )}
         <Field label={t("Inhalt", "Content")}>
           <textarea
             autoFocus
@@ -174,6 +310,7 @@ export function MemoryModal({ d }: { d: Obj }) {
             {matches.map((m) => (
               <button
                 type="button"
+                className="memoryCandidate"
                 key={m.id}
                 onClick={() => {
                   select(m);
@@ -237,16 +374,11 @@ export function Memory({
             : "",
     ),
     [index, measured] = useState<Obj>(),
-    [deleting, remove] = useState<Obj>(),
-    [source, both] = useState(false);
+    [deleting, remove] = useState<Obj>();
   useEffect(() => {
     void invalidate("memory");
   }, [focus]);
-  const preview = (entry: Obj) =>
-    run(async () => {
-      both(false);
-      remove({ ...entry, ...(await call("memory/" + entry.id + "/impact")) });
-    });
+  const preview = (entry: Obj) => remove(entry);
   const settings = (body: Obj) =>
     run(async () => {
       await patch("profile", body);
@@ -494,93 +626,141 @@ export function Memory({
         />
       )}
       {deleting && (
-        <Modal
-          title={t("Erinnerungen löschen?", "Delete memories?")}
-          close={() => {
-            remove(undefined);
-            both(false);
-          }}
-        >
-          <div className="stack">
-            <p>
-              {deleting.text ||
-                t(
-                  "Alle persönlichen Erinnerungen werden entfernt.",
-                  "All your memories will be removed.",
-                )}
-            </p>
-            <small>
-              {deleting.count}{" "}
-              {t("Erinnerungen ausgewählt", "memories selected")}
-            </small>
-            <p>
-              {t(
-                "Betroffene Nachrichten und abgeleitete Antworten bleiben lesbar und werden künftig vom Modellkontext ausgeschlossen.",
-                "Affected messages and derived answers stay readable and are excluded from future model context.",
-              )}
-            </p>
-            {!!deleting.sources.length && (
-              <>
-                <p>
-                  {t(
-                    "Die folgenden Chats bleiben von der persönlichen Verlaufssuche ausgeschlossen. Im Papierkorb verlieren sie außerdem ihre Freigaben.",
-                    "The following chats are excluded from history search. Moving them to trash also removes their shares.",
-                  )}
-                </p>
-                <ul>
-                  {deleting.sources.map((row: Obj) => (
-                    <li key={row.id}>
-                      {row.name} · {row.messages} {t("Nachrichten", "messages")}{" "}
-                      · {row.grants} {t("Freigaben", "shares")}{" "}
-                      {row.remaining > 0 && (
-                        <>
-                          {" "}
-                          · {row.remaining}{" "}
-                          {t(
-                            "weitere Erinnerungen bleiben gespeichert",
-                            "other memories stay saved",
-                          )}
-                        </>
-                      )}{" "}
-                      {row.busy && (
-                        <> · {t("Antwort läuft", "Reply in progress")}</>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                <CheckBox
-                  label={t(
-                    "Zugehörige Ursprungschats ebenfalls in den Papierkorb legen",
-                    "Also trash the source chats",
-                  )}
-                  value={source}
-                  disabled={!deleting.canTrash}
-                  onChange={both}
-                />
-              </>
-            )}
-            <Action
-              className="danger"
-              onRun={async () => {
-                await del(
-                  "memory/" +
-                    deleting.id +
-                    "?source=" +
-                    source +
-                    "&impact=" +
-                    deleting.version +
-                    (deleting.updated ? "&base=" + deleting.updated : ""),
-                );
-                remove(undefined);
-                both(false);
-                await invalidate("memory", "items", "chats");
-              }}
-            >
-              {t("Jetzt vergessen", "Forget now")}
-            </Action>
-          </div>
-        </Modal>
+        <ForgetDialog
+          entry={deleting}
+          close={() => remove(undefined)}
+          onDeleted={() => remove(undefined)}
+        />
       )}
     </div>
+  );
+}
+
+function ForgetDialog({
+  entry,
+  close,
+  onDeleted,
+}: {
+  entry: Obj;
+  close: () => void;
+  onDeleted: () => void;
+}) {
+  const [source, both] = useState(false);
+  const [deleting, ready] = useState<Obj>();
+  const [error, setError] = useState<Error>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void call<Obj>(
+      "memory/" + entry.id + "/impact",
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then((data) => {
+        if (!data.count)
+          throw new Error(
+            t(
+              "Diese Erinnerung ist nicht mehr verfügbar.",
+              "This memory is no longer available.",
+            ),
+          );
+        if (!controller.signal.aborted) ready({ ...entry, ...data });
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e);
+      });
+    return () => controller.abort();
+  }, [entry]);
+  if (!deleting)
+    return (
+      <Modal title={t("Löschung prüfen", "Review deletion")} close={close}>
+        {error ? <Issue error={error} /> : <Busy />}
+      </Modal>
+    );
+  return (
+    <Modal title={t("Erinnerungen löschen?", "Delete memories?")} close={close}>
+      <div className="stack">
+        <p>
+          {deleting.text ||
+            t(
+              "Alle persönlichen Erinnerungen werden entfernt.",
+              "All your memories will be removed.",
+            )}
+        </p>
+        <small>
+          {deleting.count} {t("Erinnerungen ausgewählt", "memories selected")}
+        </small>
+        <p>
+          {t(
+            "Betroffene Nachrichten und abgeleitete Antworten bleiben lesbar und werden künftig vom Modellkontext ausgeschlossen.",
+            "Affected messages and derived answers stay readable and are excluded from future model context.",
+          )}
+        </p>
+        {!!deleting.sources.length && (
+          <>
+            <p>
+              {t(
+                "Die folgenden Chats bleiben von der persönlichen Verlaufssuche ausgeschlossen. Im Papierkorb verlieren sie außerdem ihre Freigaben.",
+                "The following chats are excluded from history search. Moving them to trash also removes their shares.",
+              )}
+            </p>
+            <ul>
+              {deleting.sources.map((row: Obj) => (
+                <li key={row.id}>
+                  {row.name} · {row.messages} {t("Nachrichten", "messages")} ·{" "}
+                  {row.grants} {t("Freigaben", "shares")}{" "}
+                  {row.remaining > 0 && (
+                    <>
+                      {" "}
+                      · {row.remaining}{" "}
+                      {t(
+                        "weitere Erinnerungen bleiben gespeichert",
+                        "other memories stay saved",
+                      )}
+                    </>
+                  )}{" "}
+                  {row.busy && (
+                    <> · {t("Antwort läuft", "Reply in progress")}</>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <CheckBox
+              label={t(
+                "Zugehörige Ursprungschats ebenfalls in den Papierkorb legen",
+                "Also trash the source chats",
+              )}
+              value={source}
+              disabled={!deleting.canTrash}
+              onChange={both}
+            />
+          </>
+        )}
+        <Action
+          className="danger"
+          onRun={async () => {
+            await del(
+              "memory/" +
+                deleting.id +
+                "?source=" +
+                source +
+                "&impact=" +
+                deleting.version +
+                (deleting.updated ? "&base=" + deleting.updated : ""),
+            );
+            onDeleted();
+            good(
+              t(
+                "Aus dem persönlichen Gedächtnis entfernt",
+                "Removed from personal memory",
+              ),
+            );
+            await invalidate("memory", "items", "chats");
+          }}
+        >
+          {t("Jetzt vergessen", "Forget now")}
+        </Action>
+      </div>
+    </Modal>
   );
 }

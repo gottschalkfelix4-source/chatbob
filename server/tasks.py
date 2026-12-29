@@ -25,6 +25,8 @@ class Rule(BaseModel):
     repeat: Literal["once", "daily", "weekly", "monthly", "hourly", "minutes", "event"] = "once"
     interval: int = Field(default=1, ge=1, le=5000)
     weekdays: list[int] = Field(default=[], max_length=7)
+    # None preserves the start day for previously stored monthly rules.
+    monthDay: int | None = Field(default=None, ge=-1, le=31, strict=True)
     until: str | None = Field(default=None, max_length=45)
     exceptDates: list[str] = Field(default=[], max_length=150)
     fold: Literal["first", "second", "ask"] = "ask"
@@ -96,6 +98,11 @@ def next_dates(rule, after, count=5):
         "Wochentage oder Ausnahmen prüfen",
         422,
     )
+    check(
+        rule.monthDay is None or rule.repeat == "monthly" and rule.monthDay != 0,
+        "Monatstag zwischen 1 und 31 oder Monatsende wählen",
+        422,
+    )
     if rule.repeat == "event":
         check(localized(start, zone, rule.fold, rule.gap) is not None, "Gültigen Beginn wählen", 422)
         if end:
@@ -131,6 +138,8 @@ def next_dates(rule, after, count=5):
                 interval=rule.interval,
                 dtstart=start,
                 byweekday=rule.weekdays or None if rule.repeat == "weekly" else None,
+                bymonthday=rule.monthDay,
+                wkst=rrule.MO,
                 until=end or datetime(2200, 12, 31, 23, 59, 59),
             )
     result = []
@@ -141,6 +150,10 @@ def next_dates(rule, after, count=5):
             continue
         aware = localized(dt, zone, rule.fold, rule.gap)
         if aware is not None:
+            # A gap can move the actual execution beyond the end or even
+            # into an excluded day when a zone skips an entire local date.
+            if (end and aware.replace(tzinfo=None) > end) or aware.date().isoformat() in exceptions:
+                continue
             value = int(aware.timestamp() * 1000)
             if value > after and (not result or result[-1] < value):
                 result.append(value)

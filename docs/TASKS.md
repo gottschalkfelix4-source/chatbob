@@ -4,7 +4,21 @@
 
 „Erinnere mich Montag um 8 Uhr an den Bericht“ öffnet eine einmalige Aufgabe. „Prüfe jeden Freitag, ob sich die Quelle geändert hat, und melde dich nur bei Änderungen“ öffnet eine periodische Prüfung. Die Quelle ist eine gespeicherte, dauerhaft verfügbare Chatbob-Datei. „Merk dir, dass ich montags frei habe“ führt zum persönlichen Gedächtnis. Ein transkribierter Text durchläuft bei der Übernahme in die Nachricht denselben Weg. Der Zeitplaner selbst arbeitet ohne Modell oder externe Suche. Für die Spracherkennung gelten die separat eingerichteten Sprachdienste.
 
-Der lokale Zeitparser schlägt aus üblichen deutschen und englischen Formulierungen eine Uhrzeit vor. Er unterstützt Wochentage, relative Zeiten, Datumsangaben und numerische Intervalle. Prüfe den Vorschlag. Bei „werktags“ muss die Woche mit oder ohne Samstag gewählt werden. Ausnahmen werden als kommaseparierte Kalendertage eingetragen. Nicht jede freie Formulierung ist eindeutig erkennbar. Über **Aufgaben** und **Neue Aufgabe** stehen alle Optionen direkt zur Verfügung.
+Die Terminerkennung läuft lokal und schlägt einen bearbeitbaren Plan vor. **Aufgaben → Neue Aufgabe** öffnet denselben Dialog für die manuelle Eingabe.
+
+| Formulierung | Bedeutung |
+|---|---|
+| Erinnere mich übermorgen um halb neun an den Termin | Einmalig um 08:30 Uhr in der gewählten Zeitzone |
+| Erinnere mich in einer halben Stunde an den Tee | 30 Minuten ab jetzt, auch beim Wechsel zur Sommerzeit |
+| Erinnere mich jeden zweiten Dienstag um 9 Uhr an die Abrechnung | Alle zwei Wochen, beginnend am nächsten passenden Dienstag |
+| Erinnere mich Montag bis Freitag ab 01.04.2027 bis einschließlich 30.06.2027 außer am 02.04.2027 und 06.04.2027 um 8 Uhr an den Bericht | Montag bis Freitag im genannten Zeitraum mit zwei ausgelassenen Tagen |
+| Erinnere mich täglich außer samstags und sonntags um 9 Uhr an den Rundgang | Wöchentlich von Montag bis Freitag |
+| Erinnere mich am Monatsende um 16 Uhr an die Abrechnung | Letzter Kalendertag, auch am 28. oder 29. Februar |
+| Erinnere mich monatlich am 31. um 16 Uhr an die Abrechnung | Nur Monate mit einem 31. |
+
+Prüfe den Vorschlag vor dem Speichern. Bei „werktags“ wählst du Montag bis Freitag oder Montag bis Samstag. Bei widersprüchlichen Angaben oder einer fehlenden Uhrzeit fragt der Dialog nach dem Beginn. Regionale Feiertage kennt der Zeitplaner nicht. Trage einzelne Ausnahmen unter **Ende, Ausnahmen und Zeitumstellung** als Kalendertage ein, beispielsweise `2027-05-01,2027-12-25`. Dort lässt sich auch festlegen, wie doppelte oder fehlende Ortszeiten behandelt werden. Ein verschobener Termin darf das gewählte Ende nicht überschreiten.
+
+Der Beginn ist die Untergrenze des Zeitplans. Die Vorschau zeigt die tatsächlichen nächsten Läufe mit Wochentag und Zeitversatz zur Weltzeit. Bei **Monatstag → Wie am Startdatum** gilt der Kalendertag des Beginns. Das bleibt für bereits gespeicherte Pläne unverändert. Ein Datum ohne Jahreszahl bedeutet das nächste passende Datum, ein Enddatum ohne Uhrzeit schließt den ganzen Tag bis 23:59 Uhr ein. Komplexere Formulierungen wie der dritte Werktag jedes Monats erfordern eine manuelle Auswahl einzelner Termine.
 
 Die Vorschau nennt das Konto, die Quelle mit Version, die Zeitzone, den Rhythmus, bis zu fünf Termine, den Kanal und die konfigurierten Kosten je Zustellung. Ein verschlüsselter Nachweis bindet die Vorschau fünf Minuten an Sitzung, Auftrag, Fassung, Quelle und Zustellziel. Die Bestätigungskarte erscheint nach dem Datenbankeintrag. Änderungen erzeugen eine neue Fassung. Der Verlauf zeigt die jüngsten 25 Fassungen und 50 Ausführungen. Ein Klick im Benachrichtigungszentrum markiert die Nachricht als gelesen und zeigt den zugehörigen Lauf. Ist die Dateiberechtigung entfallen, verschwinden Dateiverweis und bisheriger Meldungstext.
 

@@ -462,6 +462,27 @@ function Editor({
     obj.actions.includes("edit") &&
     !v?.readonly
   );
+  useEffect(() => {
+    function selection(event: Event) {
+      const { detail } = event as CustomEvent;
+      if (
+        detail?.id !== file.id ||
+        detail.rev !== file.rev ||
+        file.source ||
+        file.proposal ||
+        !obj ||
+        !orig ||
+        loading ||
+        q.error ||
+        !obj.actions.includes("use") ||
+        tab !== "edit"
+      )
+        return;
+      detail.selection = { anchor, editable };
+    }
+    window.addEventListener("bob:office-selection", selection);
+    return () => window.removeEventListener("bob:office-selection", selection);
+  }, [file, obj, orig, loading, q.error, tab, anchor, editable]);
   function apply(op: Obj) {
     if (!editable || proposal) return;
     dirty.current = true;

@@ -71,6 +71,9 @@ import {
 import { FileTag, Answer } from "./Answer";
 import { outputFiles } from "./GeneratedFile";
 import { editTarget } from "./fileFollowUp";
+import { officeSelection, spokenTarget } from "./officeSelection";
+import { isMemoryRequest } from "./memoryIntent";
+import { isTaskRequest } from "./taskSchedule";
 import { AnswerActivity } from "./AnswerActivity";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
@@ -295,11 +298,20 @@ export function ChatView() {
           leaf || "base",
         ].join(":");
   const [continueFiles, inherit] = useState(true);
-  function followUpFor(value: string) {
+  function followUpFor(value: string, spoken = false) {
+    // A freshly created workbook is both open and attached. It is still
+    // a single target. An explicit attachment selection takes precedence.
+    const sameAttachment =
+      spoken &&
+      attachments.length === 1 &&
+      attachments[0].id === h.doc?.id &&
+      attachments[0].rev === h.doc.rev &&
+      !attachments[0].anchor &&
+      !attachments[0].source;
     if (
       h.project ||
       h.chat?.project ||
-      attachments.length ||
+      (attachments.length && !sameAttachment) ||
       h.collection ||
       h.assistant ||
       h.models.length !== 1 ||
@@ -310,9 +322,17 @@ export function ChatView() {
       mode === "research"
     )
       return;
+    if (spoken && h.doc) {
+      const selected = officeSelection(h.doc);
+      if (selected) return spokenTarget(value, h.doc, selected);
+    }
     return editTarget(value, path, h.user.id, h.doc, outputFiles);
   }
-  const followUp = followUpFor(text);
+  const inferred = followUpFor(text);
+  const followUp =
+    inferred && !isTaskRequest(text) && !isMemoryRequest(text, true)
+      ? inferred
+      : undefined;
   const previousFiles = (path
     .slice()
     .reverse()
@@ -587,7 +607,8 @@ export function ChatView() {
     }
     if (byVoice) voiceTrust.current = trusted(plan);
     latestDraft.current = null;
-    if (slot && !data.regenerate && !keepDraft) void updateDraft(slot, {});
+    if (slot && !data.regenerate && (!keepDraft || byVoice))
+      void updateDraft(slot, {});
     if (
       slot &&
       (keepDraft || data.regenerate || submitted !== draftRevision.current)
@@ -601,7 +622,8 @@ export function ChatView() {
           ].join(":"),
         {
           text: input.current?.value || "",
-          files: attachments.filter((x) => x.rev > 0),
+          files:
+            byVoice && data.edit ? [] : attachments.filter((x) => x.rev > 0),
           edit,
         },
       );
@@ -621,14 +643,22 @@ export function ChatView() {
     const generation = voiceEpoch.current;
     const value = (opts.text ?? text).trim();
     if (!value) return;
-    const inline =
+    const candidate =
       !opts.files &&
       !opts.skip &&
       !opts.continuation &&
       !opts.regenerate &&
       (opts.voice ? h.doc : opts.text === undefined)
-        ? followUpFor(value)
+        ? followUpFor(value, opts.voice)
         : undefined;
+    const command =
+      !opts.skip && !opts.regenerate && !opts.continuation && !edit;
+    const task = command && isTaskRequest(value);
+    const memory =
+      command &&
+      !task &&
+      isMemoryRequest(value, !!(candidate || h.doc || attachments.length));
+    const inline = task || memory ? undefined : candidate;
     if (
       inline &&
       (inline.proposal ||
@@ -650,7 +680,7 @@ export function ChatView() {
     const fs =
       opts.files ??
       (inline
-        ? [{ ...inline, anchor: undefined }]
+        ? [{ ...inline, anchor: opts.voice ? inline.anchor : undefined }]
         : opts.voice && h.doc && !attachments.length
           ? [h.doc]
           : attachments);
@@ -675,14 +705,13 @@ export function ChatView() {
         );
       return;
     }
-    if (
-      !opts.skip &&
-      !inline &&
-      /^(merk dir|merke dir|vergiss |was wei[ßs]t du über mich|remember |forget |what do you remember|erinner[e]? mich |remind me |prüfe (?:jede|regelmäßig)|check every |ändere das|change that)/i.test(
-        value,
-      )
-    ) {
-      if (h.temp || h.project) {
+    if (task || memory) {
+      if (
+        h.temp ||
+        h.project ||
+        h.chat?.project ||
+        (h.chat && h.chat.owner !== h.user.id)
+      ) {
         setError(
           t(
             "Für persönliche Erinnerungen einen normalen privaten Chat öffnen.",
@@ -691,10 +720,10 @@ export function ChatView() {
         );
         return;
       }
-      const task = /^(erinner|remind|prüfe|check every)/i.test(value);
       h.open(task ? "task" : "memory", {
         text: value,
-        onSaved: reset,
+        command: memory,
+        onSaved: opts.voice ? undefined : reset,
         source: h.cid,
         relatedFile: fs[0]?.id,
         local: h.local,
@@ -835,14 +864,20 @@ export function ChatView() {
           plan,
           voice: opts.voice,
           generation,
-          keepDraft: opts.continuation,
+          keepDraft: opts.continuation || (opts.voice && !!text),
         });
         return;
       }
-      await submit(body, plan, !!opts.voice, generation, opts.continuation);
+      await submit(
+        body,
+        plan,
+        !!opts.voice,
+        generation,
+        opts.continuation || (opts.voice && !!text),
+      );
     } catch (e) {
       setError((e as Error).message);
-      if (opts.voice) change(value);
+      if (opts.voice && !text) change(value);
     } finally {
       sending(false);
       sendGuard.current = false;
