@@ -257,7 +257,7 @@ def _sheet(out, view, focus, filled):
     # Keep the latest edited cell visible, including in wide/long documents.
     left = max(1, min(x - _COLS // 2, sheet["cols"] - _COLS + 1))
     top = header + 1
-    last = header + filled if filled else max(y, sheet["rows"])
+    last = filled if filled else max(y, sheet["rows"])
     start = max(top, min(y - _ROWS // 2, last - _ROWS + 1))
     columns = [get_column_letter(j) for j in range(left, min(left + _COLS, sheet["cols"] + 1))]
 
@@ -318,7 +318,7 @@ def _edit(p, ref, text, fill, final):
     items = _entries(text, fill, final)
     if not items:
         return None
-    ops = fill_operations(fill, items) if fill else items
+    ops = fill_operations(fill, items, partial=not final) if fill else items
     if not ops or len(ops) > 250:
         return None
     for op in ops:
@@ -336,7 +336,14 @@ def _edit(p, ref, text, fill, final):
         return None
     active, f = access
     _, view, changes = documents.prepare(
-        active, ref["id"], ref["rev"], ops, ref.get("anchor", ""), True, fill=fill
+        active,
+        ref["id"],
+        ref["rev"],
+        ops,
+        ref.get("anchor", ""),
+        True,
+        fill=fill,
+        column=ref.get("addColumn"),
     )
     if not changes:
         return None
@@ -367,7 +374,7 @@ def _edit(p, ref, text, fill, final):
             }
         )
     if view["type"] == "sheet":
-        _sheet(out, view, focus, len(items) if fill else 0)
+        _sheet(out, view, focus, fill["start"] + len(items) - 1 if fill else 0)
     elif view["type"] in ("document", "text"):
         _document(out, view, focus)
     elif view["type"] == "slides":

@@ -58,7 +58,7 @@ def run(root):
 
     async def stream(cfg, key, mid, messages, settings, guard, stream):
         guard()
-        if "Populate the blank spreadsheet" in messages[0]["content"]:
+        if '{"rows":' in messages[0]["content"]:
             rows = [
                 [
                     f"K{i:03}",

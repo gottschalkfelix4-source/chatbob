@@ -477,3 +477,257 @@ test("Mobil bleibt der Stream beim Wechsel zwischen Chat und Datei erhalten", as
   await expect(page.locator(".workGrid")).toContainText("Stifte");
   await expect(live(page)).toHaveCount(0);
 });
+
+type Shopping = { turn: Turn; file: FileRef; quantity: number };
+const changeFirst = "Mach mal aus der Menge für Papier 15";
+const changeSecond = "Bei Papier bitte die Menge auf 18 setzen";
+const changeClosed =
+  "Kannst du in der Excel die Menge für Papier auf 15 ändern?";
+const editChip = (page: Page) =>
+  page.locator(".chiprow").filter({ hasText: /Bearbeiten/i });
+
+async function checkShopping(page: Page, file: FileRef, quantity: number) {
+  const response = await page.request.get(
+    "./api/files/" + file.id + "/view?rev=" + file.rev,
+    { headers },
+  );
+  expect(response.ok()).toBe(true);
+  const data = await response.json();
+  expect(data.file.id).toBe(file.id);
+  expect(data.rev).toBe(file.rev);
+  expect(data.view.sheets).toHaveLength(1);
+  expect(data.view.sheets[0]).toMatchObject({
+    name: "Material",
+    cells: {
+      A1: { value: "Artikel" },
+      B1: { value: "Menge" },
+      A2: { value: "Papier" },
+      B2: { raw: quantity, value: quantity, type: "n" },
+      A3: { value: "Ordner" },
+      B3: { value: 7 },
+      A4: { value: "Stifte" },
+      B4: { value: 3 },
+    },
+  });
+}
+
+async function shopping(page: Page): Promise<Shopping> {
+  const turn = await ask(page, prompt("xlsx"));
+  await held(page, turn, "xlsx", "first");
+  await control(page, "release");
+  const file = await finished(page, turn);
+  await expect(finalHead(page)).toContainText(file.name);
+  await expect(page.locator('.workGrid [data-cell="B2"]')).toHaveText("12");
+  await checkShopping(page, file, 12);
+  return { turn, file, quantity: 12 };
+}
+
+// Inspect planning and dispatch separately. Choosing an unrelated new file, a stale
+// version or the original answer as parent would otherwise go unnoticed in chat.
+async function followUp(
+  page: Page,
+  { turn, file }: Shopping,
+  text: string,
+  mode: "edit" | "remove" | "question",
+): Promise<Turn> {
+  await control(page, "reset");
+  const input = page.getByLabel("Nachricht", { exact: true });
+  await input.fill(text);
+  const chip = editChip(page);
+  if (mode !== "question") {
+    await expect(chip).toContainText(file.name);
+    if (mode === "remove") {
+      await chip.getByRole("button").click();
+      await expect(input).toHaveValue(text);
+    }
+  }
+  if (mode !== "edit") await expect(chip).toHaveCount(0);
+  const wait = (path: string) =>
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === "/api/" + path &&
+        r.request().method() === "POST",
+      { timeout: 12000 },
+    );
+  const [preview, sent] = await Promise.all([
+    wait("plan"),
+    wait("send"),
+    input.press("Enter"),
+  ]);
+  for (const response of [preview, sent]) {
+    expect(response.status()).toBe(200);
+    const body = response.request().postDataJSON();
+    expect(body).toMatchObject({
+      text,
+      chat: turn.chat,
+      parent: turn.answer,
+      edit: mode === "edit",
+    });
+    if (mode === "edit") {
+      expect(body.files).toMatchObject([{ id: file.id, rev: file.rev }]);
+      expect(body.files[0].anchor).toBeFalsy();
+    } else if (mode === "remove") {
+      expect(body.files).toEqual([]);
+    }
+  }
+  const plan = await preview.json();
+  expect(plan.generate).toBeFalsy();
+  const files = plan.context.filter(
+    (item: { kind: string }) => item.kind === "file",
+  );
+  if (mode === "edit")
+    expect(files).toMatchObject([
+      { id: file.id, rev: file.rev, historical: false },
+    ]);
+  if (mode === "remove") expect(files).toHaveLength(0);
+  const next = await sent.json();
+  expect(next.chat).toBe(turn.chat);
+  expect(next.answers).toHaveLength(1);
+  return { chat: next.chat, answer: next.answers[0] };
+}
+
+async function acceptQuantity(
+  page: Page,
+  previous: Shopping,
+  prompt: string,
+  quantity: number,
+): Promise<Shopping> {
+  const { file, quantity: before } = previous;
+  const priorVersions = await revisions(page, file);
+  const unchanged = await native(page, file, "xlsx");
+  const turn = await followUp(page, previous, prompt, "edit");
+  const target = "Material!B2";
+  const changes = [{ target, before, value: quantity }];
+  await expect
+    .poll(() => control(page))
+    .toEqual(["edit-v" + file.rev, "first"]);
+  await expect
+    .poll(async () => (await answer(page, turn)).meta.liveOffice?.changeCount)
+    .toBe(1);
+  await expect(
+    live(page).locator('[data-cell="B2"][data-changed="true"]'),
+  ).toHaveText(String(quantity));
+  const pending = await answer(page, turn);
+  expect(pending.state).toBe("running");
+  expect(pending.meta.liveTarget).toMatchObject({ id: file.id, rev: file.rev });
+  expect(pending.meta.proposal).toBeFalsy();
+  expect(pending.text).toBe("");
+  expect(await control(page)).toEqual(["edit-v" + file.rev, "first"]);
+  await control(page, "first");
+
+  const accept = button(page, "Annehmen");
+  await expect(accept).toBeEnabled();
+  await expect(
+    page.locator('.workGrid:visible [data-cell="B2"].changed'),
+  ).toHaveText(String(quantity));
+  const final = await answer(page, turn);
+  expect(final.state).toBe("done");
+  expect(final.meta.generated).toBeFalsy();
+  const proposal = final.meta.proposal;
+  expect(proposal).toBeTruthy();
+  const review = await page.request.get("./api/edits/" + proposal, { headers });
+  expect(review.ok()).toBe(true);
+  expect(await review.json()).toMatchObject({
+    object: file.id,
+    base: file.rev,
+    state: "pending",
+    changes,
+  });
+  await accept.click();
+  const confirm = button(page, "Version speichern");
+  await expect(confirm).toBeEnabled();
+  expect(await revisions(page, file)).toEqual(priorVersions);
+  expect((await native(page, file, "xlsx")).equals(unchanged)).toBe(true);
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/files/" + file.id + "/commit",
+    ),
+    confirm.click(),
+  ]);
+  expect(saved.ok()).toBe(true);
+  expect(saved.request().postDataJSON()).toMatchObject({
+    base: file.rev,
+    proposal,
+    decision: true,
+    changes,
+  });
+  const updated = { ...file, rev: file.rev + 1 };
+  expect(await saved.json()).toMatchObject({
+    file: { id: file.id },
+    rev: updated.rev,
+  });
+  await expect(finalHead(page).locator("small")).toContainText(
+    "v" + updated.rev,
+  );
+  await expect(page.locator('.workGrid:visible [data-cell="B2"]')).toHaveText(
+    String(quantity),
+  );
+  expect((await answer(page, turn)).meta).toMatchObject({
+    proposalState: "accepted",
+    acceptedRev: updated.rev,
+    proposedTargets: 1,
+    acceptedTargets: 1,
+  });
+  expect(await revisions(page, file)).toEqual([updated.rev, ...priorVersions]);
+  expect((await native(page, file, "xlsx")).equals(unchanged)).toBe(true);
+  await checkShopping(page, updated, quantity);
+  return { turn, file: updated, quantity };
+}
+
+test("Excel-Folgeaufträge ändern dieselbe Papiermenge von 12 auf 15 und dann 18", async ({
+  page,
+}) => {
+  const v1 = await shopping(page);
+  const v2 = await acceptQuantity(page, v1, changeFirst, 15);
+  const v3 = await acceptQuantity(page, v2, changeSecond, 18);
+  expect(await revisions(page, v3.file)).toEqual([3, 2, 1]);
+  await checkShopping(page, v1.file, 12);
+  await checkShopping(page, v2.file, 15);
+  await expect(generated(page)).toHaveCount(1);
+});
+
+test("Eine ausdrücklich genannte, gerade geschlossene Excel-Datei bleibt das Ziel", async ({
+  page,
+}) => {
+  const v1 = await shopping(page);
+  await button(page, "Datei schließen").click();
+  await expect(page.locator(".docPane:visible")).toHaveCount(0);
+  await expect(generated(page)).toBeVisible();
+  const v2 = await acceptQuantity(page, v1, changeClosed, 15);
+  await button(page, "Datei schließen").click();
+  await expect(page.locator(".docPane:visible")).toHaveCount(0);
+  await acceptQuantity(page, v2, changeSecond, 18);
+  await expect(generated(page)).toHaveCount(1);
+});
+
+for (const [mode, description, text] of [
+  [
+    "remove",
+    "Entfernter Bearbeiten-Chip lässt den Auftrag als normale Nachricht senden",
+    changeFirst,
+  ],
+  [
+    "question",
+    "Eine Verständnisfrage löst keine Tabellenänderung aus",
+    "Wie kann ich die Menge für Papier ändern?",
+  ],
+] as const) {
+  test(description, async ({ page }) => {
+    const v1 = await shopping(page);
+    const turn = await followUp(page, v1, text, mode);
+    await expect(page.locator(".reply").last()).toContainText(
+      "Die Tabelle bleibt unverändert.",
+    );
+    const result = await answer(page, turn);
+    expect(result.state).toBe("done");
+    expect(result.meta.edit).toBe(false);
+    expect(result.meta.proposal).toBeFalsy();
+    expect(result.meta.generated).toBeFalsy();
+    expect(await control(page)).toEqual(["read", "done"]);
+    await expect(button(page, "Annehmen")).toHaveCount(0);
+    await expect(live(page)).toHaveCount(0);
+    await expect(generated(page)).toHaveCount(1);
+    expect(await revisions(page, v1.file)).toEqual([1]);
+    await checkShopping(page, v1.file, 12);
+  });
+}

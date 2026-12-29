@@ -1,5 +1,10 @@
 # Chatbob · Arbeitsstand
 
+## 0.5.1
+
+- **Excel im Chat weiterbearbeiten.** Änderungswünsche verwenden die gespeicherte Arbeitsmappe. Chatbob zeigt das Ziel vor dem Senden an. Bei einer eindeutigen Tabelle können weitere Datensätze, fehlende Werte und eine neue Spalte rechts ergänzt werden. [Bedienung und Grenzen](docs/DOCUMENT-CHECKS.md#in-derselben-excel-datei-weiterarbeiten)
+- **Geprüft mit AI Router.** Eine neu erstellte Materialliste erhielt in Version 2 eine geänderte Papiermenge und in Version 3 zwei weitere Artikel. Alle drei XLSX-Versionen ließen sich erneut öffnen. Die erste Version blieb bytegleich.
+
 ## 0.5.0
 
 - **Entwürfe prüfen (§ 08.2).** Einzelne KI-Vorschläge auswählen, korrigieren, zurücknehmen und wiederholen. Die Vorschau trennt direkte Änderungen von neu berechneten Werten. Beim Füllen einer Excel-Vorlage bleibt jede Zeile zusammen. Bei einer geänderten Formel prüft der Server zusätzlich die vorgeschlagenen Änderungen an ihren Eingaben.

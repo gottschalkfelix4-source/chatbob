@@ -70,6 +70,7 @@ import {
 } from "./api";
 import { FileTag, Answer } from "./Answer";
 import { outputFiles } from "./GeneratedFile";
+import { editTarget } from "./fileFollowUp";
 import { AnswerActivity } from "./AnswerActivity";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
@@ -294,38 +295,24 @@ export function ChatView() {
           leaf || "base",
         ].join(":");
   const [continueFiles, inherit] = useState(true);
-  // Only an explicit editing request on a file generated on this branch
-  // opts into document context. Opening an unrelated library file never does.
-  const opened = h.doc;
-  const followUp =
-    opened &&
-    !h.project &&
-    !opened.source &&
-    !opened.proposal &&
-    !attachments.length &&
-    !h.collection &&
-    !h.assistant &&
-    h.models.length === 1 &&
-    h.can("office") &&
-    editing === undefined &&
-    continueFiles &&
-    !edit &&
-    /^(?:(?:bitte|kannst du|könntest du|please|can you|und|jetzt)\s+)*(?:füll(?:e|en)?|fuell(?:e|en)?|befüll(?:e|en)?|trag(?:e)?|ändere|änder|korrigiere|ergänze|ersetze|füge|fill|populate|replace|edit|update)\b/iu.test(
-      text.trim(),
-    ) &&
-    path.some((m) => {
-      const file = outputFiles(m).find((f) => f.id === opened.id);
-      return (
-        file &&
-        m.owner === h.user.id &&
-        file.rev <= opened.rev &&
-        file.actions.includes("edit") &&
-        file.actions.includes("use") &&
-        ["xlsx", "docx", "pptx"].includes(file.ext)
-      );
-    })
-      ? opened
-      : undefined;
+  function followUpFor(value: string) {
+    if (
+      h.project ||
+      h.chat?.project ||
+      attachments.length ||
+      h.collection ||
+      h.assistant ||
+      h.models.length !== 1 ||
+      !h.can("office") ||
+      editing !== undefined ||
+      !continueFiles ||
+      edit ||
+      mode === "research"
+    )
+      return;
+    return editTarget(value, path, h.user.id, h.doc, outputFiles);
+  }
+  const followUp = followUpFor(text);
   const previousFiles = (path
     .slice()
     .reverse()
@@ -635,17 +622,22 @@ export function ChatView() {
     const value = (opts.text ?? text).trim();
     if (!value) return;
     const inline =
-      !opts.voice && !opts.files && opts.text === undefined && !opts.skip
-        ? followUp
+      !opts.files &&
+      !opts.skip &&
+      !opts.continuation &&
+      !opts.regenerate &&
+      (opts.voice ? h.doc : opts.text === undefined)
+        ? followUpFor(value)
         : undefined;
     if (
       inline &&
-      !window.dispatchEvent(
-        new CustomEvent("bob:document-ready", {
-          cancelable: true,
-          detail: inline.id,
-        }),
-      )
+      (inline.proposal ||
+        !window.dispatchEvent(
+          new CustomEvent("bob:document-ready", {
+            cancelable: true,
+            detail: inline.id,
+          }),
+        ))
     ) {
       setError(
         t(
@@ -816,7 +808,7 @@ export function ChatView() {
         samePath &&
         !(
           inline &&
-          inline.rev > 1 &&
+          (inline.rev > 1 || !h.doc) &&
           target.external &&
           !previousAnswer?.meta.context?.some(
             (item: Obj) =>
@@ -887,6 +879,7 @@ export function ChatView() {
   function editQuestion(m: Msg) {
     change(m.text);
     files(m.meta.files || []);
+    setEdit(!!m.meta.edit);
     editParent(m.parent || null);
     input.current?.focus();
   }

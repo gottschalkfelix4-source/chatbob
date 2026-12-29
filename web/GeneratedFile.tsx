@@ -7,7 +7,7 @@ import { AnswerActivity } from "./AnswerActivity";
 import "./generatedFile.css";
 
 const formats = ["docx", "xlsx", "pptx", "pdf"];
-type OutputFile = Ref & { ext: string; actions: string[] };
+type OutputFile = Ref & { ext: string; actions: string[]; currentRev?: number };
 type OutputMessage = Pick<Msg, "role" | "state" | "meta">;
 function checkedFile(f: Obj): OutputFile | undefined {
   if (
@@ -25,7 +25,16 @@ function checkedFile(f: Obj): OutputFile | undefined {
     return;
   const ext = f.name.split(".").at(-1)?.toLowerCase();
   if (!ext || !formats.includes(ext)) return;
-  return { id: f.id, rev: f.rev, name: f.name, ext, actions: f.actions };
+  return {
+    id: f.id,
+    rev: f.rev,
+    name: f.name,
+    ext,
+    actions: f.actions,
+    ...(Number.isSafeInteger(f.currentRev) && f.currentRev >= f.rev
+      ? { currentRev: f.currentRev }
+      : {}),
+  };
 }
 
 // An explicit list is authoritative, even if a stale legacy reference

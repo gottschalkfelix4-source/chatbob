@@ -1,5 +1,6 @@
 """User-requested files. Output formats are selected before contacting the model."""
 
+import math
 import re
 
 from fastapi import HTTPException
@@ -195,30 +196,181 @@ def blank_table(parsed):
     return {"sheet": sheet["name"], "start": top + 1, "end": bottom, "columns": right}
 
 
-def fill_plan(f, body):
-    table = f["meta"].get("blankTable")
-    if (
-        f["meta"].get("origin") != "chat"
-        or not table
-        or f["rev"] != 1
-        or not re.search(
-            r"\b(?:ausfüll\w*|befüll\w*|füll\w*|fuell\w*|trag\w*|beispiel\w*|populate|fill|sample)\b",
-            body.text,
-            re.IGNORECASE,
+def entry_table(parsed):
+    """Bounds of one unambiguous chat table, derived solely from the current revision."""
+    from openpyxl.utils import get_column_letter, range_boundaries
+
+    if parsed.get("type") != "sheet" or parsed.get("readonly"):
+        return None
+    sheet, *extra = parsed["sheets"]
+    for other in extra:
+        # The generator can append notes and search results after the data sheet.
+        system = {"Notizen": ["Abschnitt", "Inhalt"], "Quellen": ["Nr.", "Quelle", "Adresse"]}.get(
+            other["name"]
         )
+        if (
+            not system
+            or [
+                other["cells"].get(get_column_letter(j) + "1", {}).get("raw")
+                for j in range(1, len(system) + 1)
+            ]
+            != system
+        ):
+            return None
+    if not sheet.get("filter"):
+        return None
+    left, header, width, bottom = range_boundaries(sheet["filter"])
+    if not (left == 1 and header and bottom and header < bottom <= 50000 and width and width <= 64):
+        return None
+    if any(range_boundaries(area)[3] >= header for area in sheet.get("merged", ())):
+        return None
+    cells = sheet["cells"]
+    for i in range(1, width + 1):
+        label = cells.get(f"{get_column_letter(i)}{header}", {}).get("raw")
+        if not isinstance(label, str) or not label.strip():
+            return None
+    last = header
+    for coord, cell in cells.items():
+        if cell.get("raw") is not None:
+            x, y, _, _ = range_boundaries(coord)
+            if y > bottom or (y >= header and x > width):
+                return None
+            last = max(last, y)
+    # Never close holes in existing records or write under a chart.
+    spare = max(0, 80000 - sum(len(s["cells"]) for s in parsed["sheets"]))
+    end = min(50000, last + 250 // width, bottom + (0 if sheet.get("charts") else spare // width))
+    return {"sheet": sheet["name"], "header": header, "start": last + 1, "end": end, "columns": width}
+
+
+def table_position(table, target):
+    """Recognize only canonical editor anchors, never expressions, ranges or aliases."""
+    from openpyxl.utils import range_boundaries
+
+    name, _, coord = target.rpartition("!")
+    if name == table["sheet"] and re.fullmatch(r"[A-Z]{1,2}[1-9]\d{0,4}", coord):
+        col, row, _, _ = range_boundaries(coord)
+        if col <= table["columns"]:
+            return row
+    return None
+
+
+def current_table(c, f):
+    meta = f["meta"]
+    if meta.get("origin") != "chat" or meta.get("ext") != "xlsx":
+        return None
+    if "entryTable" in meta or c is None:
+        return meta.get("entryTable")
+    # Older files do not yet have a stored table description.
+    from .documents import view
+
+    row = c.one("SELECT data FROM versions WHERE object=? AND rev=?", f["id"], f["rev"])
+    check(row, "Dateiversion fehlt", 404)
+    return entry_table(view(row["data"], f))
+
+
+def new_column(table, text):
+    """Only explicit additions permit writing outside the existing columns."""
+    from openpyxl.utils import get_column_letter
+
+    q = " ".join(text.casefold().split())
+    if not table or not re.search(r"\b(?:spalte|column)\b", q):
+        return None
+    if not re.search(
+        r"\b(?:einfügen|hinzufüg\w*|hinzufueg\w*|füge?|fuege?|ergänz\w*|ergaenz\w*|erweiter\w*|zusätzliche|neue|weitere|anhängen|append|add|new)\b",
+        q,
     ):
         return None
+    if re.search(
+        r"\b(?:in (?:der |die )?spalte|zelle\w*|links|zwischen|umbenennen|ersetzen|in (?:the )?column|rename|replace)\b",
+        q,
+    ):
+        return None
+    check(table["columns"] < 64, "Maximal 64 Spalten pro Tabelle", 422)
+    return f"{table['sheet']}!{get_column_letter(table['columns'] + 1)}"
+
+
+def fill_plan(f, body, c=None):
+    meta = f["meta"]
+    if meta.get("origin") != "chat" or meta.get("ext") != "xlsx":
+        return None
+    q = " ".join(body.text.casefold().split())
+    # Ordinary corrections retain the existing target/before/value contract.
+    if re.search(
+        r"\b(?:änd\w*|aender\w*|veränd\w*|korrigier\w*|ersetz\w*|lösch\w*|fehlend\w*|bestehend\w*|spalte\w*|zelle\w*|erhöh\w*|senk\w*|reduzier\w*|verdoppel\w*|update|replace|correct|delete|column[s]?|missing|increase|reduce)\b",
+        q,
+    ):
+        return None
+    append = bool(
+        re.search(
+            r"\b(?:hinzufüg\w*|hinzufueg\w*|füg\w*|fueg\w*|ergänz\w*|ergaenz\w*|anhäng\w*|häng\w*|weitere\w*|zusätzlich\w*|mehr|noch|append|add|more|additional)\b",
+            q,
+        )
+    )
+    populate = bool(
+        re.search(
+            r"\b(?:ausfüll\w*|befüll\w*|füll\w*|fuell\w*|trag\w*|beispiel\w*|populate|fill|sample\w*)\b", q
+        )
+    )
+    if not append and not populate:
+        return None
+    records = re.search(
+        r"\b(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|rows?|records?|customers?|samples?|examples?|contacts?)\b",
+        q,
+    )
+    count = re.search(
+        r"\b(\d{1,6})\s+(?:(?:weitere|neue|zusätzliche|fiktive|mehr|more|new|sample|example)\s+){0,3}(?:\w*kunden?\w*|einträge|zeilen?|datensätze|kontakte|beispiel\w*|muster\w*|personen|rows?|records?|customers?|samples?|examples?|contacts?)\b",
+        q,
+    )
+    # "Noch 3 mehr" continues an existing table, but "bei Papier 3 mehr"
+    # refers to a value in a row. Do not mix the two operations.
+    shorthand = re.fullmatch(
+        r"(?:(?:und|bitte|noch|jetzt|please)\s+)*(\d{1,6})\s+(?:mehr|weitere|more)(?: bitte)?[.!?]*", q
+    )
+    if shorthand:
+        count = records = shorthand
+    if not count and re.search(
+        r"\b(?:telefon\w*|mobil\w*|anschrift|adresse|plz|postleitzahl|e-?mail\w*|status|notiz\w*|feld\w*|kundennummer|phone|address|field|[a-z]{1,2}\d{1,5})\b",
+        q,
+    ):
+        return None
+    table = current_table(c, f)
+    if not table:
+        check(
+            not (append and records),
+            "Kein eindeutiger Tabellenbereich zum sicheren Anhängen. Bitte zuerst die Tabelle prüfen.",
+            422,
+        )
+        return meta.get("blankTable") if f["rev"] == 1 and "entryTable" not in meta else None
+    if table["start"] > table["header"] + 1:
+        if not records and not re.search(r"\b(?:anhängen|append|hinzu|einfügen|hinzufügen)\b", q):
+            return None
+        if not append and not re.search(
+            r"\b(?:beispiel\w*|samples?|examples?|datensätze|zeilen|rows?|records?)\b", q
+        ):
+            return None
+    maximum = table["end"] - table["start"] + 1
+    check(maximum > 0, "Kein Platz zum sicheren Anhängen von Zeilen", 422)
+    if count:
+        check(0 < int(count[1]) <= maximum, f"Bitte zwischen 1 und {maximum} Zeilen anfordern.", 422)
+        return {**table, "requested": int(count[1])}
     return table
 
 
-def fill_operations(table, rows):
+def fill_operations(table, rows, *, partial=False):
     from openpyxl.utils import get_column_letter
 
+    capacity = min(250 // table["columns"], table["end"] - table["start"] + 1)
     check(
-        isinstance(rows, list) and 0 < len(rows) <= table["end"] - table["start"] + 1,
+        isinstance(rows, list) and 0 < len(rows) <= capacity,
         "Die Zeilen passen nicht in die Vorlage.",
         422,
     )
+    if "requested" in table:
+        check(
+            len(rows) <= table["requested"] and (partial or len(rows) == table["requested"]),
+            "Anzahl der erzeugten Zeilen weicht vom Auftrag ab.",
+            422,
+        )
     changes = []
     for i, values in enumerate(rows, table["start"]):
         check(
@@ -226,16 +378,20 @@ def fill_operations(table, rows):
             "Die Anzahl der Spalten stimmt nicht mit der Vorlage überein.",
             422,
         )
+        before = len(changes)
         for j, value in enumerate(values, 1):
-            if value is None or value == "":
+            if value is None or isinstance(value, str) and not value.strip():
                 continue
             check(
-                type(value) in (str, int, float) and not str(value).lstrip().startswith("="),
+                type(value) in (str, int, float)
+                and not str(value).lstrip().startswith("=")
+                and (type(value) is not float or math.isfinite(value)),
                 "Ungültiger Zellwert in der Vorlage",
                 422,
             )
             target = f"{table['sheet']}!{get_column_letter(j)}{i}"
             changes.append({"target": target, "before": None, "value": value})
+        check(len(changes) > before, "Vollständig leere Datensätze sind nicht zulässig", 422)
     return changes
 
 
@@ -276,4 +432,6 @@ def visible_file(c, p, ref):
         check(p.scope is None and f["rev"] >= ref["rev"], "Datei nicht verfügbar")
     except HTTPException:
         return {"blocked": True}
-    return {**ref, "actions": info(c, p, f)["actions"]}
+    # Keep the card pinned to the generated version. Follow-up edits use the
+    # current revision, which is checked again by pick_context before sending.
+    return {**ref, "actions": info(c, p, f)["actions"], "currentRev": f["rev"]}

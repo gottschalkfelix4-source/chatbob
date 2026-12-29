@@ -303,9 +303,100 @@ def assign(c, v):
         c.number_format = formats["date"]
 
 
-def edit_book(raw, ops):
+def _extend_rows(sheet, last):
+    """Extend a server-selected chat table without inserting or shifting cells."""
+    from openpyxl.utils import range_boundaries
+
+    left, header, width, bottom = range_boundaries(sheet.auto_filter.ref)
+    if last <= bottom:
+        return
+    check(
+        left == 1 and header < bottom and last <= 50000 and (last - bottom) * width <= 250,
+        "Tabellenbereich prüfen",
+        422,
+    )
+    for row in range(bottom + 1, last + 1):
+        source = bottom if (row - bottom) % 2 == 0 or bottom == header + 1 else bottom - 1
+        sheet.row_dimensions[row].height = sheet.row_dimensions[source].height
+        for col in range(1, width + 1):
+            c = sheet.cell(row, col)
+            check(
+                c.value is None and not isinstance(c, xl.cell.cell.MergedCell),
+                "Zelle ist bereits belegt",
+                409,
+            )
+            if not c.has_style:
+                c._style = copy.copy(sheet.cell(source, col)._style)
+                if bottom == header + 1 and (row - bottom) % 2 and c.fill.fgColor.type == "rgb":
+                    alternate = {"EBF4F4": "FFFFFF", "FFFCF2": "FFF5D9"}.get(c.fill.fgColor.rgb[-6:])
+                    if alternate:
+                        c.fill = PatternFill("solid", fgColor=alternate)
+    sheet.auto_filter.ref = f"A{header}:{get_column_letter(width)}{last}"
+    for rule in sheet.data_validations.dataValidation:
+        if rule.type != "list" or not re.fullmatch(r'"[^"\r\n]{1,255}"', rule.formula1 or ""):
+            continue
+        ranges = []
+        for area in rule.sqref.ranges:
+            if area.min_row == header + 1 and area.max_row == bottom and area.max_col <= width:
+                area = copy.copy(area)
+                area.max_row = last
+            ranges.append(str(area))
+        rule.sqref = " ".join(ranges)
+
+
+def _extend_column(sheet, table, label):
+    """Keep the original cell coordinates and extend the filter and row banding."""
+    from openpyxl.utils import range_boundaries
+
+    left, header, width, bottom = range_boundaries(sheet.auto_filter.ref)
+    check(
+        left == 1
+        and header == table["header"]
+        and width == table["columns"]
+        and width < 64
+        and not sheet.protection.sheet
+        and not sheet._charts
+        and bottom - header <= 5000,
+        "Tabelle zu groß oder nicht sicher erweiterbar",
+        422,
+    )
+    check(
+        isinstance(label, str)
+        and 0 < len(label.strip()) <= 255
+        and not label.startswith("=")
+        and all(
+            str(sheet.cell(header, i).value).strip().casefold() != label.strip().casefold()
+            for i in range(1, width + 1)
+        ),
+        "Eindeutige Überschrift angeben",
+        422,
+    )
+    key = get_column_letter(width + 1)
+    sheet.column_dimensions[key].width = max(16, min(44, len(label) + 5))
+    for row in range(header, bottom + 1):
+        cell = sheet.cell(row, width + 1)
+        check(cell.value is None, "Die Spalte ist bereits belegt", 409)
+        if not cell.has_style:
+            cell._style = copy.copy(sheet.cell(row, width)._style)
+            cell.number_format = "General"
+    sheet.auto_filter.ref = f"A{header}:{key}{bottom}"
+
+
+def edit_book(raw, ops, *, extend=None, table=None):
     book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
     check(not book.security or not book.security.lockStructure, "Arbeitsmappe geschützt", 422)
+    if extend:
+        name, last = extend
+        check(name in book.sheetnames and not book[name].protection.sheet, "Blatt geschützt", 422)
+        _extend_rows(book[name], last)
+    if table and table["columns"] < 64:
+        header = f"{table['sheet']}!{get_column_letter(table['columns'] + 1)}{table['header']}"
+        # The proposal preview, corrected draft and final commit all carry the
+        # same header target. Ordinary manual edits need no structural change.
+        for op in ops:
+            if op["target"] == header and "before" in op and op["before"] is None:
+                _extend_column(book[table["sheet"]], table, op["value"])
+                break
     for change in ops:
         k = change.get("op", "set")
         name, coord = split_ref(change["target"], book.worksheets[0].title)

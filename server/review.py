@@ -96,9 +96,15 @@ def _groups(meta, ops, anchors, corrections):
         parent[find(second)] = find(first)
 
     table = meta.get("blankTable") if meta.get("origin") == "chat" else None
-    # In an XLSX proposal a missing original value is admissible only via
-    # documents.prepare's validated fill operation, including older drafts.
     fill = all(op["before"] is None for op in ops)
+    if fill and (area := meta.get("entryTable")):
+        from openpyxl.utils import get_column_letter
+
+        header = f"{area['sheet']}!{get_column_letter(area['columns'] + 1)}{area['header']}"
+        if header in targets:
+            # A column cannot be accepted independently of its heading.
+            for t in targets:
+                merge(header, t)
     row_keys = {}
     rows = {}
     if table or fill:
@@ -185,6 +191,10 @@ def plan(p, eid, *, oid=None, base=None, corrections=None):
         user = current(c, p.session)
         draft, f = pending(c, user, eid)
         ops = decode(draft["changes"])
+        if len(ops) > 1 and "entryTable" not in f["meta"] and all(op.get("before") is None for op in ops):
+            from .chat_files import current_table
+
+            f["meta"]["entryTable"] = current_table(c, f)
         if oid is not None:
             check(f["id"] == oid and draft["base"] == base, _EXPIRED, 409)
             chosen = _selection(ops, corrections)

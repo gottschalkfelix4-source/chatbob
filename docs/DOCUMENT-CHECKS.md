@@ -18,7 +18,15 @@ Rechts neben dem Chat öffnet sich automatisch der Live-Entwurf. Du kannst zoome
 
 Die schreibgeschützte Vorschau zeigt abgeschlossene Zeilen oder geprüfte Änderungen. Je nach Inhalt siehst du einen Ausschnitt mit bis zu zehn Datenzeilen und acht Spalten, zehn Textabschnitten oder drei Folien. Eine sehr schnelle oder am Stück übertragene Antwort kann direkt zur fertigen Datei führen. Endgültiges Layout, Diagramme, Quellenanhänge und leere Eingabezeilen der Vorlage entstehen beim Export. Die Karte im Chat öffnet die ursprüngliche Version.
 
-Mit „Mach mir eine Excel-Vorlage für Kunden“ entsteht eine Arbeitsmappe mit Eingabezeilen. In der geöffneten, leeren Vorlage kannst du im privaten Chat beispielsweise „Füll die mal mit 10 Beispielkunden aus“ schreiben. Der Dateiname erscheint als abwählbare Markierung im Eingabefeld. Chatbob verwendet die gespeicherte Version. Erst **Annehmen** und **Version speichern** übernehmen die vorgeschlagenen Werte. Bei offenen Änderungen zuerst den Entwurf fertigstellen. Das automatische Füllen nutzt ein einzelnes leeres Tabellenblatt der ersten Version und unterstützt bis zu 250 Zelländerungen je Vorschlag.
+### In derselben Excel-Datei weiterarbeiten
+
+Im privaten Chat mit einem Modell kannst du nach „Mach mir eine Excel-Vorlage für Kunden“ direkt „Füll die mal mit 10 Beispielkunden aus“ schreiben. Auch „Ändere die Telefonnummer vom ersten Kunden“, „Füge noch 2 Beispielkunden hinzu“ oder „Ergänze eine Spalte Ort“ beziehen sich auf die gespeicherte Arbeitsmappe.
+
+1. Achte vor dem Senden auf **Bearbeiten · Kundenliste.xlsx**. Entferne die Markierung für eine gewöhnliche Nachricht. Fehlt die Markierung bei einem Änderungswunsch, öffne die aktuelle Datei und wähle **Mit KI bearbeiten**. Eine Zellenauswahl begrenzt dann den Auftrag.
+2. Prüfe den Vorschlag. Erst **Annehmen** und **Version speichern** übernehmen die Werte. Schließe offene Entwürfe vor dem nächsten Auftrag ab. Mit **Neu anfragen** kannst du einen offenen KI-Vorschlag verwerfen und von der gespeicherten Version ausgehen.
+3. Für weitere Änderungen kannst du die Datei offen lassen. Nach dem Schließen erkennt Chatbob die Arbeitsmappe unmittelbar nach der Erstellung oder einer angenommenen Änderung im selben Chatverlauf wieder. Die ursprüngliche Dateikarte zeigt weiterhin den damaligen Stand.
+
+Chatbob erkennt gängige deutsche und englische Formulierungen. Für neue Zeilen oder eine neue Spalte rechts braucht es eine eindeutige, von Chatbob erstellte Tabelle mit Filter und Spaltenüberschriften. Pro Vorschlag sind bis zu 250 Zelländerungen möglich. Eine neue Spalte mit Überschrift und Werten bildet eine gemeinsame Gruppe. Prüfe Beispieldaten vor dem Speichern auf doppelte Einträge.
 
 Im Einzelchat genügt ein Auftrag wie „Erstelle mir eine Excel-Datei mit den Spalten Artikel, Menge und Preis“ oder „Mach daraus eine Präsentation“. Für mehrere Ausgaben die Zielformate ausdrücklich nennen, z. B. „Erstelle Excel und PowerPoint mit einem Preisdiagramm. Testdaten in Euro sind Nord 105, West 112 und Süd 120.“ Chatbob erkennt deutsche und englische Aufträge für DOCX, XLSX, PPTX und PDF. Bei Modellvergleichen, Gruppenräumen und Zugriff über eingeschränkte API-Schlüssel ist die automatische Erstellung aus.
 

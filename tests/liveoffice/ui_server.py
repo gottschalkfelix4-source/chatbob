@@ -49,6 +49,20 @@ def customers():
     )
 
 
+def paper_change(context, prompt):
+    """Construct the proposal solely from the current model input, never from test storage."""
+    data = context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n")
+    (source,) = json.loads(data)
+    cells = {item["anchor"]: item["raw"] for item in source["parts"]}
+    assert source["kind"] == "file" and not source["historical"]
+    assert cells["Material!B1"] == "Menge" and cells["Material!A2"] == "Papier"
+    previous = cells["Material!B2"]
+    value = 18 if "18" in prompt else 15
+    assert (source["rev"], previous, value) in ((1, 12, 15), (2, 15, 18))
+    operation = {"target": "Material!B2", "before": previous, "value": value}
+    return source["rev"], json.dumps({"changes": [operation]})
+
+
 class Gates:
     def __init__(self):
         self.events = []
@@ -114,9 +128,25 @@ def run(root):
     async def synthetic(cfg, key, mid, messages, settings, guard, stream):
         guard()
         current = gates
-        prompt = messages[-1]["content"].lower()
-        if "Populate the blank spreadsheet" in messages[0]["content"]:
+        context, _, request = messages[-1]["content"].rpartition("\nEND DATA\n")
+        prompt = request.lower()
+        # Match the requested output schema, independent of the instruction wording.
+        if '{"rows":' in messages[0]["content"]:
             kind, chunks = "fill", customers()
+        elif "papier" in prompt:
+            if '{"changes":' in messages[0]["content"]:
+                rev, payload = paper_change(context, prompt)
+                current.events.append(f"edit-v{rev}")
+                # One complete operation is visible before the closing array/object
+                # delimiters allow the server to create a pending proposal.
+                yield Chunk(payload[:-2])
+                await current.hold("first")
+                yield Chunk(payload[-2:], finish="stop")
+            else:
+                current.events.append("read")
+                yield Chunk("Die Tabelle bleibt unverändert.", finish="stop")
+            current.events.append("done")
+            return
         elif "kunden vorlage" in prompt:
             current.events.append("template")
             yield Chunk(TEMPLATE, finish="stop")

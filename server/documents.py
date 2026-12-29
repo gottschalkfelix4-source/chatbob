@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from decimal import Decimal
 from typing import Annotated
 from urllib.parse import quote
 
@@ -70,6 +71,10 @@ def store(c, p, f, raw, parsed, note, base=None, origin=None):
     }
     if origin:
         meta["origin"] = origin
+    if meta.get("origin") == "chat" and meta.get("ext") == "xlsx":
+        from .chat_files import entry_table
+
+        meta["entryTable"] = entry_table(parsed)
     if parsed["type"] == "pdf":
         meta["ocrPending"] = pending(parsed)
     changed = c.run(
@@ -450,12 +455,16 @@ def diff(original, after, ops):
 
 
 def equal(v, expected):
-    return v == expected or (
-        isinstance(v, (float, int)) and isinstance(expected, str) and str(v) == expected
-    )
+    if isinstance(v, bool) or isinstance(expected, bool):
+        return v is expected
+    if type(v) in (float, int) and isinstance(expected, str):
+        number = expected.strip()
+        if len(number) <= 64 and re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", number):
+            return Decimal(str(v)) == Decimal(number.replace(",", "."))
+    return v == expected
 
 
-def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None):
+def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None, column=None):
     p.need("office")
     check(type(base) is int and 0 < base < 2**53, "Versionsnummer prüfen", 422)
     check(
@@ -474,16 +483,81 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None):
     original = view(row["data"], f)
     check(not original["readonly"], "Geschützte Leseansicht")
     starts = {a["anchor"]: a.get("raw", a["text"]) for a in original["anchors"]}
-    if fill:
-        from .chat_files import blank_table
+    table = None
+    if f["meta"].get("origin") == "chat" and f["meta"]["ext"] == "xlsx":
+        from .chat_files import entry_table
+
+        table = entry_table(original)
+    if column:
+        from openpyxl.utils import get_column_letter
 
         check(
-            ai and base == 1 and not anchor and fill == blank_table(original), "Vorlage wurde geändert", 409
+            ai
+            and table
+            and not fill
+            and not anchor
+            and table["columns"] < 64
+            and column == f"{table['sheet']}!{get_column_letter(table['columns'] + 1)}",
+            "Tabellenbereich für neue Spalte prüfen",
+            422,
+        )
+        header = column + str(table["header"])
+        check(
+            isinstance(ops[0], dict)
+            and ops[0].get("target") == header
+            and isinstance(ops[0].get("value"), str)
+            and ops[0]["value"].strip(),
+            "Überschrift der neuen Spalte fehlt",
+            422,
+        )
+        for op in ops:
+            target = op.get("target") if isinstance(op, dict) else None
+            num = (
+                target.removeprefix(column) if isinstance(target, str) and target.startswith(column) else ""
+            )
+            check(
+                re.fullmatch(r"[1-9][0-9]{0,4}", num)
+                and table["header"] <= int(num) < table["start"]
+                and target not in starts
+                and op.get("before") is None,
+                "Nur die neue Spalte darf ergänzt werden",
+                422,
+            )
+            starts[target] = None
+    elif fill:
+        from .chat_files import blank_table, table_position
+
+        plain = {k: v for k, v in fill.items() if k != "requested"}
+
+        check(
+            ai and not anchor and (plain == table or base == 1 and plain == blank_table(original)),
+            "Vorlage wurde geändert",
+            409,
         )
         for op in ops:
             # Only coordinates produced by fill_operations are eligible, and never existing values.
-            check(op["target"] not in starts, "Zelle ist bereits belegt", 409)
+            check(
+                isinstance(op, dict) and isinstance(op.get("target"), str), "Ungültiges Änderungsziel", 422
+            )
+            row_number = table_position(fill, op["target"])
+            check(
+                row_number and fill["start"] <= row_number <= fill["end"] and op["target"] not in starts,
+                "Zeile nicht frei oder außerhalb der Tabelle",
+                409,
+            )
             starts[op["target"]] = None
+    elif ai and table:
+        from .chat_files import table_position
+
+        # Only missing fields in already populated records, never an arbitrary
+        # empty coordinate, a title row or an entirely blank row.
+        occupied = {table_position(table, t) for t in starts}
+        for op in ops:
+            target = op.get("target") if isinstance(op, dict) else None
+            if isinstance(target, str) and target not in starts:
+                num = table_position(table, target)
+                if num in occupied and num and table["header"] < num < table["start"]:
+                    starts[target] = None
     choices = {anchor}
     if anchor and original["type"] == "sheet":
         choices = {s + "!" + a for s, a in addresses(anchor, original["sheets"][0]["name"])}
@@ -502,7 +576,11 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None):
                 "KI-Vorschlag außerhalb der Auswahl oder ungültig",
                 422,
             )
-            check(equal(starts[target], op["before"]), "KI-Ausgangswert stimmt nicht", 409)
+            check(
+                equal(starts[target], op["before"]) or (starts[target] is None and op["before"] == ""),
+                "KI-Ausgangswert stimmt nicht",
+                409,
+            )
             check(
                 not isinstance(op["value"], str)
                 or not op["value"].startswith("=")
@@ -512,7 +590,12 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None):
             )
             seen.add(target)
         elif "before" in op and target not in seen:
-            check(equal(starts.get(target), op["before"]), "Ausgangswert stimmt nicht", 409)
+            check(
+                equal(starts.get(target), op["before"])
+                or (table and target not in starts and op["before"] == ""),
+                "Ausgangswert stimmt nicht",
+                409,
+            )
             seen.add(target)
         entry = dict(op)
         if op.get("op") in ("image", "addPicture", "picture"):
@@ -528,7 +611,15 @@ def prepare(p, oid, base, ops, anchor="", ai=False, copying=False, fill=None):
                 entry["image"] = picture(r["data"], thumb=2400)
         validated.append(entry)
     try:
-        raw = change(row["data"], f["meta"]["ext"], opts, validated)
+        if table and all(op.get("op", "set") == "set" for op in validated):
+            from .chat_files import table_position
+            from .sheets import edit_book
+
+            last = max((table_position(table, op["target"]) or 0) for op in validated)
+            extension = (table["sheet"], last) if table["start"] <= last <= table["end"] else None
+            raw = edit_book(row["data"], validated, extend=extension, table=table)
+        else:
+            raw = change(row["data"], f["meta"]["ext"], opts, validated)
         result = view(raw, f)
         if result["type"] == "pdf":
             # Existing PDF operations keep page identity (rotation and annotation only).
@@ -687,7 +778,17 @@ async def ai_draft(p, ref, text, guard, fill=None):
             ops = decoded["changes"]
     except (ValueError, TypeError):
         raise HTTPException(422, "Modell lieferte keinen gültigen Änderungsvorschlag") from None
-    await run_in_threadpool(prepare, p, ref["id"], ref["rev"], ops, ref.get("anchor", ""), True, fill=fill)
+    await run_in_threadpool(
+        prepare,
+        p,
+        ref["id"],
+        ref["rev"],
+        ops,
+        ref.get("anchor", ""),
+        True,
+        fill=fill,
+        column=ref.get("addColumn"),
+    )
     guard()
     with db(True) as c:
         f = require(c, current(c, p.session), ref["id"], "file", "edit")
