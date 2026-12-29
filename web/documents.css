@@ -404,14 +404,6 @@
 .cells td.num {
   text-align: right;
 }
-.cells td[aria-selected="true"] {
-  background: var(--tint);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.cells td.cursor {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
 .cells td.changed,
 .paragraph.changed,
 .slideObject.changed {

@@ -1,5 +1,9 @@
 # Chatbob · Arbeitsstand
 
+## 0.2.5
+
+- Die Zellmarkierung lässt die Hintergrundfarbe der Tabelle intakt. Auch im Dunkelmodus bleiben Titel und Zellinhalte beim Auswählen lesbar.
+
 ## 0.2.4
 
 - Neue Dateien öffnen sich automatisch neben dem Chat. Auf schmalen Geräten wechselt man über **Chat** und **Datei**. Die Dateikarte öffnet die ursprüngliche Version erneut.

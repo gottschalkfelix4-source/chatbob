@@ -74,6 +74,9 @@ test("Kundenvorlage öffnet neben dem Chat und Folgefrage zeigt zehn prüfbare Z
     page.getByRole("separator", { name: "Aufteilung" }),
   ).toBeVisible();
   await expect(grid.locator('[data-cell="B3"]')).toContainText("Firma");
+  const title = grid.locator('[data-cell="A1"]');
+  await expect(title).toHaveAttribute("aria-selected", "true");
+  await expect(title).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await grid.locator('[data-cell="B4"]').click();
   await expect(page.getByLabel("Zelladresse")).toHaveValue("B4");
   const input = page.getByLabel("Nachricht", { exact: true });
@@ -119,6 +122,7 @@ test("Abgeschaltetes automatisches Öffnen lässt die Dateikarte bedienbar", asy
   await setOpen(false);
   try {
     await page.reload();
+    await expect(page.getByText("Werkstatt", { exact: true }).first()).toBeVisible();
     const input = page.getByLabel("Nachricht", { exact: true });
     await input.fill("Erstelle mir eine PDF");
     await input.press("Enter");
