@@ -23,8 +23,11 @@ test("T26 · Startfehler, Anmeldekorrektur und zweiter Faktor mit Tastatur", asy
   const email = p.locator('input[name="email"]'),
     password = p.locator('input[name="password"]'),
     otp = p.locator('input[name="otp"]');
+  await expect(password).toHaveAccessibleName("Passwort");
   await button(p, "Passwort vergessen?").press("Enter");
   await expect(p.locator('input[name="code"]')).toBeFocused();
+  await expect(password).toHaveAccessibleName("Neues Passwort");
+  await expect(password).toHaveAccessibleDescription("Mindestens 12 Zeichen");
   await button(p, "Zurück zur Anmeldung").press("Enter");
   await expect(email).toBeFocused();
   await email.fill("testperson@example.test");
@@ -34,6 +37,7 @@ test("T26 · Startfehler, Anmeldekorrektur und zweiter Faktor mit Tastatur", asy
   const reveal = button(p, "Passwort anzeigen");
   await reveal.press("Space");
   await expect(reveal).toHaveAttribute("aria-pressed", "true");
+  await expect(password).toHaveAccessibleName("Passwort");
   await reveal.press("Space");
   await expect(password).toHaveAttribute("type", "password");
   const replies = [401, 428];

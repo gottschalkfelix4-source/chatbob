@@ -74,6 +74,8 @@ function Auth({
     [otp, second] = useState(false),
     [visible, show] = useState(false);
   const alertId = useId();
+  const passwordId = useId();
+  const passwordHintId = useId();
   const form = useRef<HTMLFormElement>(null);
   const lastMode = useRef(mode);
   useEffect(() => {
@@ -251,26 +253,25 @@ function Auth({
                 required
               />
             </Field>
-            <Field
-              label={
-                reset
+            <div className="field">
+              <label htmlFor={passwordId}>
+                {reset
                   ? t("Neues Passwort", "New password")
-                  : t("Passwort", "Password")
-              }
-              hint={
-                mode !== "login"
-                  ? t("Mindestens 12 Zeichen", "At least 12 characters")
-                  : undefined
-              }
-            >
+                  : t("Passwort", "Password")}
+              </label>
               <span className="secret">
                 <input
+                  id={passwordId}
                   autoComplete={
                     mode === "login" ? "current-password" : "new-password"
                   }
                   type={visible ? "text" : "password"}
                   aria-describedby={
-                    error && !otp && mode === "login" ? alertId : undefined
+                    mode !== "login"
+                      ? passwordHintId
+                      : error && !otp
+                        ? alertId
+                        : undefined
                   }
                   name="password"
                   minLength={mode !== "login" ? 12 : 1}
@@ -284,7 +285,12 @@ function Auth({
                   {visible ? <EyeOff /> : <Eye />}
                 </Icon>
               </span>
-            </Field>
+              {mode !== "login" && (
+                <small id={passwordHintId}>
+                  {t("Mindestens 12 Zeichen", "At least 12 characters")}
+                </small>
+              )}
+            </div>
             {otp && (
               <Field
                 label={t(

@@ -1,0 +1,43 @@
+# Overlay for compose.yaml. Start only browser, reader-site and the disposable reader.
+services:
+  reader-site:
+    image: ${CHATBOB_IMAGE:-${COMPOSE_PROJECT_NAME:-chatbob}-web:local}
+    pull_policy: never
+    network_mode: none
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777
+    mem_limit: 1g
+    pids_limit: 128
+    volumes:
+      - browser-bridge:/browser-bridge:ro
+      - ./tests/ops_interactive.py:/app/isolated_test.py:ro
+    environment:
+      CHATBOB_DATA: /tmp/browser-test
+      CHATBOB_ORIGIN: http://127.0.0.1:8177
+      BROWSER_FIXTURE_UI: "yes"
+    command: ["python","/app/isolated_test.py"]
+    depends_on:
+      browser:
+        condition: service_healthy
+  reader:
+    build: ./tests/screenreader
+    network_mode: service:reader-site
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777
+    shm_size: 256m
+    pids_limit: 384
+    mem_limit: 1800m
+    cpus: 2
+    depends_on:
+      reader-site:
+        condition: service_healthy

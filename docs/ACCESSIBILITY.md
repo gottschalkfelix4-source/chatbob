@@ -34,6 +34,24 @@ Ein Dialog stellt den Fokus auf den Auslöser zurück. Bei Menüeinträgen ist d
 
 Die [Prüfung der Dateiansicht](PANELS.md) deckt zusätzlich Dateireiter, das erneute Öffnen älterer Versionen und die Leseposition beim Wechsel der Ansicht ab.
 
+## Anmeldung und Browser mit Orca
+
+Am 30. Dezember 2026 lief [Orca](https://help.gnome.org/orca/) 48.1 mit Firefox ESR 153.9.0 auf einem virtuellen Linux-Desktop. In der ersten Prüfung las Orca die Passwortbeschriftung zusammen mit „Passwort anzeigen“ vor. Nun sind beide Bedienelemente getrennt beschriftet. Der [Anmeldetest](../tests/accessibility/auth.spec.ts) prüft den zugänglichen Namen vor und nach dem Einblenden, die Mindestlänge beim Zurücksetzen und die Zuordnung einer Fehlermeldung.
+
+Der [Screenreader-Test](../tests/screenreader/verify.py) prüft die tatsächlichen Ausgabetexte von Orca. Er verwendet Tab und Eingabetasten sowie die Aktionsschnittstelle AT-SPI. Das Testkonto öffnet das lokale Museum, wählt den Benutzernamen und das Passwort, löst eine Formularanfrage aus, lehnt sie ab und beendet die Sitzung. Der Screenreader meldete die E-Mail-Adresse, das Passwortfeld, **Abruf prüfen**, **Text für das gewählte Feld**, **Geschützte Eingabe** und **Übertragung prüfen**. In der erfassten Ausgabe stand keines der beiden Testpasswörter im Klartext.
+
+Für den Test in einer frischen Arbeitskopie mit einem freien Compose-Projektnamen werden Docker mit Linux-Containern auf x86-64 und eine [funktionsfähige Chromium-Sandbox](BROWSER.md#einrichtung-mit-docker-compose) benötigt. Beim Build werden unter anderem Firefox und Orca geladen. Die Testdienste laufen ohne veröffentlichte Ports oder Zugang zum Internet. Es stehen nur das virtuelle Display und ein stummer Audioausgang bereit. Die Anmeldungen und das Orca-Protokoll bleiben im temporären Dateisystem der Testcontainer.
+
+```bash
+reader=(docker compose -p chatbob-reader-proof --env-file deploy/preview.env -f compose.yaml -f tests/screenreader/compose.yaml --profile browser)
+"${reader[@]}" build app browser reader
+"${reader[@]}" up -d --wait --no-build browser reader-site
+"${reader[@]}" run -T --no-deps --rm reader
+"${reader[@]}" down
+```
+
+Dieser Lauf prüft gezielt die Ansagen und Bedienelemente der Anmeldung. Ein manueller Hörtest, VoiceOver und TalkBack auf einem Telefon, NVDA unter Windows sowie die Barrierefreiheit beliebiger externer Seiten sind gesondert zu prüfen.
+
 ## Lokale Prüfung
 
 Projektabhängigkeiten und die Playwright-Browser Chromium, WebKit und Firefox müssen lokal vorhanden sein. Vom Projektverzeichnis aus ausführen.
@@ -55,4 +73,4 @@ Am 29.12.2026 bestanden alle zehn Prüffälle. In 21 geprüften Ansichten meldet
 | [Tabelle und Kontrast](../tests/accessibility/sheet.spec.ts) | Firefox mit Tastatur, Trennlinie bei 55, 53 und wieder 55 Prozent Dateibreite, Zelländerung und Rücknahme. Chromium mit erzwungenen Systemfarben und sichtbarem Fokus nach Schließen der Suche. |
 | [Browserzoom](../tests/zoom/zoom.spec.ts) | Chromium mit echtem 200-%-Zoom über eine lokale Test-Erweiterung. Der sichtbare Bereich wechselte von 1418 × 802 auf 709 × 401 CSS-Pixel. Modellwahl, Chat, Zelländerung mit Rücknahme, Tabellenwerkzeuge, Verwaltung und Gruppenrechte. |
 
-Die automatisierten Prüfungen erfassen DOM, zugängliche Namen, Fokus, Bedienung und sichtbare Grenzen. Die mobile Tastatur wird durch eine kleinere verfügbare Fläche simuliert. Ein physisches Telefon, ein produktives Mikrofon und die Ausgabe einer tatsächlichen Vorlesesoftware wurden nicht verwendet. Eine vollständige manuelle Prüfung aller Ansichten und ihrer Zustände mit VoiceOver, NVDA oder TalkBack steht noch aus. Aus dem Ergebnis lässt sich keine vollständige WCAG-Konformität ableiten.
+Die automatisierten Prüfungen erfassen DOM, zugängliche Namen, Fokus, Bedienung und sichtbare Grenzen. Die mobile Tastatur wird durch eine kleinere verfügbare Fläche simuliert. Die Playwright-Läufe vom 29. Dezember verwendeten weder ein physisches Telefon noch ein echtes Mikrofon oder eine Vorlesesoftware. Die separate Orca-Prüfung vom 30. Dezember ergänzt die Anmeldung. Eine vollständige manuelle Prüfung aller Ansichten und ihrer Zustände mit VoiceOver, NVDA oder TalkBack steht noch aus. Aus dem Ergebnis lässt sich keine vollständige WCAG-Konformität ableiten.
