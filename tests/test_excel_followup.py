@@ -115,6 +115,7 @@ def test_append_existing_data_v1_legacy_v2_and_beyond():
             2,
         )
         assert "Exactly 2 rows" in ctx["messages"][0]["content"]
+        assert "Do not output the whole table" in ctx["messages"][0]["content"]
         assert (
             encode({"rows": [["Item 1", None, None, None], ["Item 2", None, None, None]]})
             in ctx["messages"][0]["content"]

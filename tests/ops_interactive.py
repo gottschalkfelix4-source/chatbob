@@ -357,6 +357,12 @@ def prove():
             == 429
         )
         second_tab.end()
+        # A previous process may still be shutting down when the next user takes
+        # the slot. Neither its profile nor a transient capacity error may escape.
+        replacement = Session(admin, "konto")
+        assert replacement.decide() == [401]
+        replacement.wait(label="Leer")
+        replacement.end()
         b.command("pause")
         assert b.last["session"]["paused"] and not b.last.get("image")
         b.command("resume")
@@ -420,9 +426,109 @@ def prove():
                     for term in (FORM.encode(), b"serverProbe=1", b"museum=Nika", pending.encode())
                 )
         print(
-            "TLS, JavaScript, two accounts and three profiles, limit, pause, cookies, redirect, login retry, JS POST, grouped assets, end and revocation passed."
+            "TLS, JavaScript, two accounts and three profiles, limit, immediate slot reuse, pause, cookies, redirect, login retry, JS POST, grouped assets, end and revocation passed."
         )
         print("Confirmed HTTP requests:", len(REQUESTS))
+
+
+def prove_expiration():
+    """Observe the real timers without changing any clock, guard or worker limits."""
+
+    def now():
+        return time.time_ns() // 1_000_000
+
+    with client() as admin:
+        setup(admin)
+        start = now()
+
+        def mark(msg):
+            print(f"{(now() - start) / 1000:6.1f}s", msg, flush=True)
+
+        active = Session(admin)
+        active.login("Nika")
+        deadline = active.last["session"]["expires"]
+        assert 1190_000 < deadline - start < 1210_000
+        paused = Session(admin)
+        paused.login("Lena")
+        paused.command("pause")
+        idle_limit = paused.last["session"]["idle"]
+        assert 295000 < idle_limit - now() <= 300000
+        pending = Session(admin, "unapproved")
+        request = pending.last["requests"][0]
+        ticket_limit = request["expires"]
+        assert 80_000 < ticket_limit - now() <= 85000
+        assert len(REQUESTS) == 6
+        mark("3 live profiles, two logged in, one paused and one outstanding grant")
+        abandoned = None
+        last_report = 0
+        lost_at = None
+        while now() < deadline - 1100:
+            current = now()
+            if paused and current >= idle_limit:
+                assert admin.get(paused.path).status_code in (404, 410)
+                assert admin.post(paused.path + "/control", json={"action": "resume"}).status_code in (
+                    404,
+                    410,
+                )
+                paused = None
+                mark("5-minute idle timeout discarded the paused profile despite ongoing screen updates")
+                probe = Session(admin, "konto")
+                assert probe.decide() == [401]
+                probe.wait(label="Leer")
+                probe.end()
+                mark("Newly admitted profile has no cookie and no storage from either login")
+            elif paused and current < idle_limit - 2000:
+                state = paused.command("screen")
+                assert not state["view"] and not state["image"] and state["session"]["idle"] == idle_limit
+            if pending and current > ticket_limit:
+                result = admin.post(
+                    pending.path + "/decision", json={"approve": True, "tickets": [request["ticket"]]}
+                )
+                assert result.status_code in (404, 409, 410), result.status_code
+                assert len(REQUESTS) == 6 and ("GET", "/unapproved") not in REQUESTS
+                pending = None
+                mark("85-second approval expired before sending. No request reached the test site")
+                abandoned = Session(admin, "konto")
+                assert abandoned.decide() == [401]
+                abandoned.wait(label="Leer")
+                lost_at = now()
+            elif pending and current < ticket_limit - 2500:
+                assert pending.command("screen")["requests"][0]["ticket"] == request["ticket"]
+            if abandoned and lost_at and current > lost_at + 48000:
+                result = admin.post(abandoned.path + "/control", json={"action": "screen"})
+                assert result.status_code in (404, 409, 410, 502), result.status_code
+                assert admin.get(abandoned.path).status_code == 404
+                abandoned = None
+                mark("A disconnected worker session could not be reused after the socket timeout")
+            if now() >= deadline - 1100:
+                break
+            latest = active.command("hover", x=5, y=5)
+            assert latest["session"]["expires"] == deadline
+            assert not latest["requests"]
+            if now() - start >= last_report + 60000:
+                last_report = now() - start
+                assert "Willkommen, Nika" in str(latest["view"])
+                mark("Active session remains authenticated. Absolute expiry unchanged")
+            next_check = deadline + 600
+            if paused:
+                next_check = min(next_check, idle_limit + 300)
+            if pending:
+                next_check = min(next_check, ticket_limit + 300)
+            if abandoned and lost_at:
+                next_check = min(next_check, lost_at + 48500)
+            time.sleep(max(0.1, min(15, (next_check - now()) / 1000)))
+        time.sleep(max(0, (deadline + 700 - now()) / 1000))
+        assert not any([paused, pending, abandoned])
+        assert admin.get(active.path).status_code in (404, 410)
+        assert admin.post(active.path + "/control", json={"action": "screen"}).status_code in (404, 410)
+        assert ("GET", "/unapproved") not in REQUESTS
+        mark("Active session expired at 20 minutes, despite interaction")
+        fresh = Session(admin, "konto")
+        assert fresh.decide() == [401]
+        fresh.wait(label="Leer")
+        fresh.end()
+        assert len(REQUESTS) == 9
+        mark("Reopening after expiry requires a new sign-in, no account storage retained")
 
 
 if __name__ == "__main__":
@@ -441,6 +547,8 @@ if __name__ == "__main__":
             with client() as c:
                 setup(c)
             uvicorn.run(app, host="0.0.0.0", port=8177, access_log=False, proxy_headers=False)
+        elif os.getenv("BROWSER_FIXTURE_TIMED") == "yes":
+            prove_expiration()
         else:
             prove()
     finally:

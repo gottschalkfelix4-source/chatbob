@@ -29,7 +29,11 @@ def live_client(a):
             timeout=600,
             idle=180,
             exact=LOCAL_MODEL,
-            manual={"context": 8192, "output": 1024, "params": {"temperature": 0}},
+            manual={
+                "context": 8192,
+                "output": 1024,
+                "params": {"temperature": 0, "response_format": {"type": "text"}},
+            },
         )
     base = os.getenv("CHATBOB_TEST_URL", "https://api.airouter.ch/v1")
     return provider(
@@ -44,6 +48,8 @@ def live_client(a):
 
 
 def send_live(a, q):
+    if LOCAL and q.get("edit"):
+        q = {**q, "params": {"response_format": {"type": "json_object"}}}
     plan = ok(a.post("/api/plan", json=q))
     assert plan["consent"]
     info = ok(a.post("/api/send", json={**q, "approval": plan["approval"]}))

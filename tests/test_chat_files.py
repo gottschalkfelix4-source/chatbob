@@ -121,6 +121,38 @@ def test_real_file_and_preview(model, ext, kind):
         assert finish(a, d)[0]["text"] == "Datei nicht verfügbar."
 
 
+def test_generated_status_is_history_not_an_edit_response(model, monkeypatch):
+    with start() as api:
+        _, mid = provider(api, "http://127.0.0.1:18581")
+        request = question(mid, "Erstelle eine Excel-Datei mit den Spalten Artikel und Menge.")
+        initial = finish(api, ok(api.post("/api/send", json=request)), 15)[0]
+        assert initial["text"] == "Datei erstellt."
+        sheet = initial["meta"]["generated"]
+        seen = []
+
+        async def edit(cfg, key, model, messages, settings, guard, stream):
+            guard()
+            seen.extend(messages)
+            yield Chunk('{"theme":"blue"}', finish="stop")
+
+        monkeypatch.setattr(chat, "stream_response", edit)
+        change = question(
+            mid,
+            "Mach die Formatierung schön.",
+            chat=initial["chat"],
+            parent=initial["id"],
+            edit=True,
+            files=[{"id": sheet["id"], "rev": sheet["rev"]}],
+        )
+        response = finish(api, ok(api.post("/api/send", json=change)), 15)[0]
+        assert response["meta"].get("proposal")
+        history = [item["content"] for item in seen if item["role"] == "assistant"]
+        assert len(history) == 1 and "Earlier file operation status" in history[0]
+        assert "Papier" not in str(seen) and "Datei erstellt." in history[0]
+        assert seen[-1]["content"].endswith(change["text"])
+        assert ok(api.get("/api/files/" + sheet["id"] + "/view?rev=1"))["file"]["rev"] == 1
+
+
 def test_quota_and_truncation_leave_no_partial_file(model, monkeypatch):
     def reject(*args):
         raise HTTPException(413, "Speicherlimit erreicht")

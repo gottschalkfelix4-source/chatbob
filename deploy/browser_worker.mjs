@@ -1,11 +1,15 @@
 // Unix socket only. One connection owns one process and expires with it.
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import { Engine, launch } from "./browser_engine.mjs";
 
 const path = "/browser-bridge/chromium.sock";
 const maxFrame = 5 * 1024 * 1024;
+const maxClients = 3;
 const clients = new Set();
+const capacity = new EventEmitter();
+let stopping = false;
 const quiet = () => {};
 process.umask(0o077);
 function restricted() {
@@ -30,7 +34,11 @@ function accept(socket) {
   let busy = false;
   const close = () => socket.destroy();
   socket.once("close", () => {
-    if (engine) void engine.close().finally(() => clients.delete(engine));
+    if (engine)
+      void engine.close().finally(() => {
+        clients.delete(engine);
+        capacity.emit("released");
+      });
   });
   socket.setEncoding("utf8");
   socket.on("data", (chunk) => {
@@ -45,7 +53,14 @@ function accept(socket) {
       if (!engine) {
         if (cmd.action === "ping") return { ready: true };
         if (cmd.action !== "start") throw new Error();
-        if (clients.size >= 3) return { full: true };
+        // The app releases its slot as soon as the old socket closes. Wait for
+        // Chromium to finish closing before admitting a replacement process.
+        if (clients.size >= maxClients)
+          await once(capacity, "released", {
+            signal: AbortSignal.timeout(1500),
+          }).catch(quiet);
+        if (stopping || socket.destroyed) throw new Error();
+        if (clients.size >= maxClients) return { full: true };
         engine = new Engine(close);
         clients.add(engine);
       }
@@ -103,6 +118,7 @@ async function start() {
   const server = net.createServer(accept);
   server.listen(path, () => fs.chmodSync(path, 0o600));
   const stop = () => {
+    stopping = true;
     server.close();
     for (const c of clients) c.stop();
     setTimeout(() => process.exit(0), 4500).unref();

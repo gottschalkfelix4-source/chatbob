@@ -33,6 +33,55 @@ function request(resourceType = "Document") {
 }
 
 test(
+  "closing during launch reserves the slot until the process exits",
+  { timeout: 2000 },
+  async () => {
+    const engine = new Engine(() => {});
+    const pending = Promise.withResolvers();
+    const exiting = Promise.withResolvers();
+    const events = [];
+    const opening = engine.start(
+      { url: origin + "/", width: 800, height: 600 },
+      () => pending.promise,
+    );
+    const cancelled = assert.rejects(opening, /closed/);
+    const released = engine.close().then(() => events.push("released"));
+    await setImmediate();
+    assert.deepEqual(events, []);
+    pending.resolve({
+      async close() {
+        events.push("closing");
+        await exiting.promise;
+      },
+    });
+    await setImmediate();
+    assert.deepEqual(events, ["closing"]);
+    exiting.resolve();
+    await Promise.all([cancelled, released]);
+    assert.deepEqual(events, ["closing", "released"]);
+  },
+);
+
+test(
+  "a failed launch frees its slot without exposing a page",
+  { timeout: 2000 },
+  async () => {
+    const engine = new Engine(() => {});
+    const pending = Promise.withResolvers();
+    const opening = engine.start(
+      { url: origin + "/", width: 800, height: 600 },
+      () => pending.promise,
+    );
+    const failed = assert.rejects(opening, /launch failed/);
+    const released = engine.close();
+    pending.reject(new Error("launch failed"));
+    await Promise.all([failed, released]);
+    assert.equal(engine.closed, true);
+    assert.equal(engine.page, undefined);
+  },
+);
+
+test(
   "a request arriving during a screenshot promptly interrupts the wait and discards the old pixels",
   { timeout: 2000 },
   async (t) => {

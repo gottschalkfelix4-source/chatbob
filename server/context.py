@@ -165,6 +165,16 @@ def pick_context(c, p, body, chat):
                     + status
                     + ". Only current confirmed document data is authoritative."
                 )
+            elif (
+                body.edit
+                and h["role"] == "assistant"
+                and (h["meta"].get("generated") or h["meta"].get("outputs"))
+            ):
+                # A terse, translated UI status can look like a response template.
+                # Preserve the event without inviting the model to claim a save.
+                text = (
+                    f"Earlier file operation status ({text}) Use the current document for the new request."
+                )
             messages.append({"role": h["role"], "content": text})
     prefs = p.prefs
     if personal_space and not body.noPersonal:
@@ -577,6 +587,11 @@ def pick_context(c, p, body, chat):
                     "The server applies the requested formatting separately. Ignore the styling part of "
                     "the request when counting changes. Return only content edits and no style operations."
                 )
+        if fill:
+            sys.append(
+                "Return only the additional rows named or requested in the last instruction. "
+                "Every record in the document is already present. Do not output the whole table. " + count
+            )
         if segment and not (design and design["only"]):
             sys.append(
                 "Only a text selection is supplied. Return exactly one change. Copy its entire anchor "
@@ -661,7 +676,9 @@ def pick_context(c, p, body, chat):
                     else "State both the old and the new unit price and the unchanged quantity."
                 )
             sys.append(
-                "The calculation after the question is verified. Explicitly state the numeric difference "
+                "The verified calculation after the question is sufficient to answer it. "
+                "Use that single sentence as your entire reply when already in the user's language. "
+                "Do not repeat or expand it. Explicitly state the numeric difference "
                 f"in the total and explain it using all four numbers from that calculation. {reason} "
                 "Answer in one sentence in the user's language. The UI links all cells and versions, "
                 "so omit citations for this calculation."

@@ -66,7 +66,7 @@ try {
 }
 ```
 
-Die Fälle laufen nacheinander mit temporären Konten, synthetischen Testdateien, 8.192 Kontexttokens, maximal 1.024 Ausgabetokens und Temperatur 0. Die lokale Prüfung verwendet einen Testwert als Schlüssel. Sie ignoriert externe Anbietereinstellungen und überspringt die zwei externen Sprach- und Dienstetests. Ohne die lokale Option und ohne `CHATBOB_TEST_KEY` bleiben alle 15 Tests deaktiviert.
+Die Fälle laufen nacheinander mit temporären Konten, synthetischen Testdateien, 8.192 Kontexttokens, maximal 1.024 Ausgabetokens und Temperatur 0. Das Testprofil nutzt Textausgabe und fordert für Änderungsvorschläge den [JSON-Modus von Ollama](https://docs.ollama.com/api/openai-compatibility) mit `response_format` und `type=json_object` an. Die Einstellung gilt nur für den Test. Die lokale Prüfung verwendet einen Testwert als Schlüssel. Sie ignoriert externe Anbietereinstellungen und überspringt die zwei externen Sprach- und Dienstetests. Ohne die lokale Option und ohne `CHATBOB_TEST_KEY` bleiben alle 15 Tests deaktiviert.
 
 Prüfe bei einer Abweichung die genaue Ausgabe. Ein abgelehnter Vorschlag mit ungültigem JSON, eine falsche Zahl oder ein zweiter Satz trotz Ein-Satz-Auftrag zählen als Fehler. Diese Prüfung misst auch die Modellqualität. Die Anwendung verlangt vor dem Speichern weiterhin eine Bestätigung.
 

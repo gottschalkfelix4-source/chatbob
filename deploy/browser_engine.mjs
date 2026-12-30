@@ -243,8 +243,8 @@ export class Engine {
     this.stop = close;
     this.end = setTimeout(close, timeout);
   }
-  async start({ url, width, height }) {
-    ensure(!this.browser && !this.closed);
+  async start({ url, width, height }, launchBrowser = launch) {
+    ensure(!this.launching && !this.browser && !this.closed);
     this.origin = new URL(url).origin;
     ensure(this.origin.startsWith("https://") && this.valid(url));
     this.width = width;
@@ -257,11 +257,10 @@ export class Engine {
         height >= 360 &&
         height <= 900,
     );
-    this.browser = await launch();
-    if (this.closed) {
-      await this.browser.close();
-      throw new Error("closed");
-    }
+    this.launching = launchBrowser();
+    this.browser = await this.launching;
+    this.launching = null;
+    if (this.closed) throw new Error("closed");
     this.browser.once("disconnected", this.stop);
     this.context = await this.browser.newContext({
       acceptDownloads: false,
@@ -565,6 +564,9 @@ export class Engine {
     clearTimeout(this.end);
     for (const item of this.queue.values()) clearTimeout(item.timer);
     this.queue.clear();
-    await this.browser?.close().catch(ignore);
+    // A disconnected socket can race startup. Keep the worker slot until even
+    // a late launch has actually shut down, with no page or context created.
+    const browser = this.browser ?? (await this.launching?.catch(ignore));
+    await browser?.close().catch(ignore);
   }
 }

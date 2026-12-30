@@ -6,8 +6,9 @@ Am 30. Dezember 2026 lief der [interaktive Browser](BROWSER.md) in Docker Deskto
 
 | Prüfung | Beobachtung |
 |---|---|
-| [Anfragen und Isolation](../tests/ops_interactive.py) | 16 bestätigte HTTPS-Aufrufe. Zwei Konten und ein zweites Profil desselben Kontos hatten getrennte Cookies und getrennten lokalen Speicher. Anmeldung nach Ablehnung erneut möglich. Nur zwei Anmelde-POSTs erreichten das Testziel. Das vierte gleichzeitige Profil wurde abgewiesen. |
+| [Anfragen und Isolation](../tests/ops_interactive.py) | 17 bestätigte HTTPS-Aufrufe je Durchlauf. Zwei Konten und ein zweites Profil desselben Kontos hatten getrennte Cookies und getrennten lokalen Speicher. Anmeldung nach Ablehnung erneut möglich. Nur zwei Anmelde-POSTs erreichten das Testziel. Das vierte gleichzeitige Profil wurde abgewiesen. Direkt nach dem Schließen eines Profils konnte ein neuer, leerer Browser den Platz übernehmen. |
 | Freigaben | Ein HTTP-303-Ziel benötigte eine eigene Freigabe. Die JS-Aktion nach zweimaligem Auslösen und einmaliger Ablehnung kam einmal an. CSS und JavaScript ließen sich zusammen erlauben. Ein Frame und ein fremder Host blieben gesperrt. Der Entzug der Domain machte ein offenes Ticket unbrauchbar. |
+| Fristen mit laufender Uhr | Die Bestätigung einer über 85 Sekunden alten Anfrage löste keinen HTTPS-Abruf aus. Nach mehr als 45 Sekunden ohne Kontakt zum Browserdienst ließ sich die Sitzung nicht weiterverwenden. Ein pausiertes Profil lief nach fünf Minuten trotz regelmäßiger Bildabfragen ab. Die weiterhin bediente Sitzung blieb davon unberührt. Ein anschließend gestartetes Profil verlangte eine neue Anmeldung. |
 | [Oberfläche](../tests/interactive.spec.ts) | Je fünf Fenstergrößen bei Chromium, Firefox und WebKit, insgesamt 15 Anmeldungen und drei zusätzliche Tests zum Entzug der Freigabe über ein zweites Konto. Breiten 360, 768, 1366, 1440 und 1920 Pixel. Alle Anmeldetests mit Texteingabe, Passwort, Formular, Anmeldung, Ablehnung, Pause und Ende. Geprüft wurden außerdem die Vergrößerung und Escape, ein simuliertes Sichtbarkeitsereignis, horizontales Überlaufen und axe-Prüfungen im Browserbereich. |
 | Netzwerk | Ein getrennter anonymer, bestätigter HTTPS-Abruf von `https://httpbin.org/html` über den regulären Transport lieferte HTTP 200, 3.741 Byte, Überschrift und Seitenbild. Die Anmeldetests blieben auf der lokalen Testseite. |
 | [DockerMan](../tests/ops_unraid.py) | 32 Linux-Tests mit simulierten Docker-, curl- und IP-Befehlen. Darunter Offline-Einrichtung, bereits angepasste Vorlagen, manipulierte Prüfdaten und fehlende Sandbox. Kein Zugriff auf einen Unraid-Server. |
@@ -38,6 +39,13 @@ curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:18570/api/ping
 npx playwright test --config tests/interactive.config.ts
 docker stop chatbob-proof-ui
 "${proof[@]}" down
+```
+
+Für die zusätzliche Zeitprüfung die folgende Zeile nach dem ersten Aufruf von `tests/ops_interactive.py` und vor dem Start der Oberflächenprüfung ausführen. Sie benötigt rund 20 Minuten mit durchgehend laufender Docker-Umgebung. Der Test lässt eine Freigabe und eine Socket-Verbindung auslaufen. Ein pausiertes Profil erhält nur Bildabfragen. Ein zweites Profil bleibt durch Mausbewegungen aktiv. Nach fünf beziehungsweise 20 Minuten muss ein neu gestartetes Profil jeweils ohne Anmeldung und ohne Website-Speicher beginnen.
+
+```bash
+docker run "${flags[@]}" -i --network=none --no-healthcheck -e BROWSER_FIXTURE_TIMED=yes \
+  chatbob-proof-web:local python - < tests/ops_interactive.py
 ```
 
 Für die Nachrichtenprüfung werden Docker, vollständiges Playwright-Chromium und der freie lokale Port 18571 benötigt. Die Anmeldedaten des Testsystems sind ausschließlich für vorübergehende Tests bestimmt.
