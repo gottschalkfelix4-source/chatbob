@@ -130,7 +130,11 @@ def run(root):
         current = gates
         context, _, request = messages[-1]["content"].rpartition("\nEND DATA\n")
         prompt = request.lower()
-        # Match the requested output schema, independent of the instruction wording.
+        # A schema can describe the fields separately, without example cell values.
+        instruction = messages[0]["content"]
+        changes = "JSON" in instruction and all(
+            f'"{field}"' in instruction for field in ("changes", "target", "before", "value")
+        )
         if "werte über 7,50" in prompt:
             (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
             assert source["rev"] == 1 and source["scope"] == "design" and not source["parts"]
@@ -154,7 +158,7 @@ def run(root):
             assert part["raw"] == "aufstellen"
             assert " · " in part["anchor"] and part["anchor"] == source["anchor"]
             assert "Girlanden" not in context and "Pavillon" not in context
-            assert '{"changes":' in messages[0]["content"]
+            assert changes
             operation = {"target": part["anchor"], "before": "aufstellen", "value": "abbauen"}
             yield Chunk(json.dumps({"changes": [operation]}), finish="stop")
             current.events.append("done")
@@ -164,7 +168,7 @@ def run(root):
             (source,) = json.loads(data)
             assert source["rev"] == 1 and not source["historical"]
             part = next(p for p in source["parts"] if "Pavillon aufstellen" in p["text"])
-            if '{"changes":' in messages[0]["content"]:
+            if changes:
                 current.events.append("revise")
                 op = {
                     "target": part["anchor"],
@@ -186,7 +190,7 @@ def run(root):
                 {"target": key, "before": cells[key], "value": 21} for key in ("Material!C3", "Material!C4")
             ]
             assert all(op["before"] is None for op in ops)
-            assert '{"changes":' in messages[0]["content"]
+            assert changes
             yield Chunk(json.dumps({"changes": ops}), finish="stop")
             current.events.append("done")
             return
@@ -195,7 +199,7 @@ def run(root):
             assert source["rev"] == 1 and not source["historical"]
             values = {v["anchor"]: v["raw"] for v in source["parts"]}
             assert values["Planung!C3"] == 150
-            if '{"changes":' in messages[0]["content"]:
+            if changes:
                 current.events.append("revise")
                 op = {"target": "Planung!C3", "before": 150, "value": 165}
                 yield Chunk(json.dumps({"changes": [op]}), finish="stop")
@@ -224,7 +228,7 @@ def run(root):
         elif "136 euro" in prompt:
             (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
             assert source["rev"] == 2 and not source["historical"]
-            assert '{"changes":' not in messages[0]["content"] and '{"rows":' not in messages[0]["content"]
+            assert not changes and '{"rows":' not in instruction
             current.events.append("read")
             yield Chunk("Die beiden neuen Positionen kosten zusammen 136 Euro.", finish="stop")
             current.events.append("done")
@@ -232,7 +236,7 @@ def run(root):
         elif '{"rows":' in messages[0]["content"]:
             kind, chunks = "fill", customers()
         elif "papier" in prompt:
-            if '{"changes":' in messages[0]["content"]:
+            if changes:
                 rev, payload = paper_change(context, prompt)
                 current.events.append(f"edit-v{rev}")
                 # One complete operation is visible before the closing array/object
