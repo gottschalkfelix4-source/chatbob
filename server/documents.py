@@ -981,6 +981,16 @@ def prepare(
                 )
                 entry["image"] = picture(r["data"], thumb=2400)
         validated.append(entry)
+    if ai and ops and not (condition or fill or column or appending):
+        # Only after checking every target, duplicate and original value. Replacing
+        # unchanged text can discard rich text runs and creates misleading review rows.
+        validated = [
+            item
+            for item in validated
+            if not (isinstance(item["value"], str) and item["value"] == starts[item["target"]])
+        ]
+        check(validated, "Keine inhaltliche Änderung erkannt", 422)
+        ops = validated
     try:
         data_ops = validated
         if theme:

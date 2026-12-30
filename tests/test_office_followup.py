@@ -183,6 +183,29 @@ def test_preview_repeat_and_original(monkeypatch, name):
                 assert saved["view"]["appearance"]
 
 
+def test_mixed_review_keeps_unchanged_word_header_out_of_the_proposal(monkeypatch):
+    with start() as a:
+        _, model = provider(a, "http://127.0.0.1:18581")
+        f = upload(a, "Bericht.docx")
+        original = get(a, f)
+        title = {"target": "P1", "before": "Investition", "value": "Investitionsplan"}
+        same = {"target": "header1.P1", "before": "Testlabor · 2026", "value": "Testlabor · 2026"}
+        text = "Ersetze nur die Überschrift durch Investitionsplan und mach das Layout grün."
+        meta = submit(a, model, f, text, {"changes": [title, same]}, monkeypatch)
+        assert proposed(a, meta)["changes"] == [title, STYLE]
+        for extra in (
+            same,
+            {**same, "before": "Falscher Ausgangswert"},
+            {**same, "target": "unknown"},
+            {**title, "value": title["before"]},
+        ):
+            scoped = submit(
+                a, model, f, "Ändere die Auswahl", {"changes": [title, extra]}, monkeypatch, anchor="P1"
+            )
+            assert "proposal" not in scoped
+        assert get(a, f) == original
+
+
 @pytest.mark.parametrize("select", ["all", "design", "data"])
 def test_mixed_review(monkeypatch, select):
     with start() as a:
@@ -218,6 +241,17 @@ def test_mixed_review(monkeypatch, select):
         ("Mach es schön", {"theme": "blue", "changes": [DATA]}, ""),
         ("Mach es schön", {"theme": "invalid"}, ""),
         ("Erhöhe den Speicherpreis auf 165", {"changes": [STYLE]}, ""),
+        ("Erhöhe den Speicherpreis auf 165", {"changes": [DATA, DATA]}, ""),
+        (
+            "Erhöhe den Speicherpreis auf 165",
+            {"changes": [{**DATA, "target": "anchor:Planung!C3"}]},
+            "Planung!C3",
+        ),
+        (
+            "Erhöhe den Speicherpreis auf 165",
+            {"changes": [{**DATA, "target": "exact anchor"}]},
+            "Planung!C3",
+        ),
         ("Mach es schön", {"theme": "blue"}, "Planung!C3"),
         (
             "Erhöhe den Speicherpreis auf 165 und mach das Design grün",

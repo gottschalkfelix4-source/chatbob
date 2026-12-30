@@ -484,7 +484,18 @@ export function Workspace({
     catalog = catalogQuery.data,
     chats = useWorkspaceIndex("chat", user.id),
     projects = useWorkspaceIndex("project", user.id);
-  const { data: chat, error, refetch } = useChat(cid);
+  const { data: chat, error, refetch, errorUpdatedAt, isPaused } = useChat(cid);
+  // A retry without cached data clears the query error until the reply arrives.
+  // Keep the same buttons mounted so focus and keyboard actions survive the wait.
+  const retryMessage =
+    cid && !chat && !error && errorUpdatedAt > 0
+      ? isPaused
+        ? t(
+            "Erneuter Abruf wartet auf die Verbindung.",
+            "Waiting for a connection to retry.",
+          )
+        : t("Erneuter Abruf läuft …", "Retrying…")
+      : undefined;
   const teamOffline =
     !!error &&
     chat?.id === cid &&
@@ -1062,12 +1073,12 @@ export function Workspace({
                 page !== "chat" || (pane && (full || (compact && docView)))
               }
             >
-              {cid && !chat && !error && (
+              {cid && !chat && !error && !retryMessage && (
                 <span role="status" className="srText">
                   {t("Chat wird geladen …", "Loading chat…")}
                 </span>
               )}
-              {error && !teamOffline ? (
+              {(error && !teamOffline) || retryMessage ? (
                 <div className="stack pad chatError scroll">
                   {mobile && (
                     <Icon
@@ -1078,7 +1089,11 @@ export function Workspace({
                     </Icon>
                   )}
                   <h1>{t("Chat nicht verfügbar", "Chat unavailable")}</h1>
-                  <Issue error={error} retry={() => void refetch()} />
+                  <Issue
+                    error={error}
+                    retry={() => void refetch()}
+                    pending={retryMessage}
+                  />
                   <button onClick={() => fresh()}>
                     {t("Neuer Chat", "New chat")}
                   </button>

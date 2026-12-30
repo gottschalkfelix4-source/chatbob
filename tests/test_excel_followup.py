@@ -115,6 +115,11 @@ def test_append_existing_data_v1_legacy_v2_and_beyond():
             2,
         )
         assert "Exactly 2 rows" in ctx["messages"][0]["content"]
+        assert (
+            encode({"rows": [["Item 1", None, None, None], ["Item 2", None, None, None]]})
+            in ctx["messages"][0]["content"]
+        )
+        assert '"Nummer"' not in ctx["messages"][0]["content"]
         assert '"columns":{"A":"Nummer"' in ctx["messages"][-1]["content"]
         before = contents(a, f)
         p = identity(a)
@@ -311,13 +316,33 @@ def test_another_data_sheet_named_metrics_is_not_a_generated_companion():
             context(api, f)
 
 
+@pytest.mark.parametrize(
+    "label,count,expected",
+    [
+        ("Balkendiagramm", 2, "bar"),
+        ("Säulendiagramm", 8, "col"),
+        ("bar chart", 2, "bar"),
+        ("column chart", 8, "col"),
+        ("Diagramm", 2, "col"),
+        ("Diagramm", 8, "bar"),
+    ],
+)
+def test_native_chart_direction_follows_explicit_choice_before_size_heuristic(label, count, expected):
+    source = "# Material\n| Artikel | Menge |\n|---|---|\n" + "".join(
+        f"| Zeile {i} | {i} |\n" for i in range(1, count + 1)
+    )
+    _, raw = build("xlsx", source, f"Excel mit {label}")
+    (chart,) = load_workbook(BytesIO(raw)).active._charts
+    assert chart.barDir == expected
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_growing_the_whole_data_table_repositions_its_charts(legacy):
     text = (
         "# Material\n| Artikel | Menge | Preis |\n|---|---|---|\n| Papier | 12 | 7 |\n| Ordner | 6 | 3 |\n"
     )
     with start() as api:
-        f = attach(api, text, "Erstelle eine Excel-Datei mit zwei Diagrammen")
+        f = attach(api, text, "Erstelle eine Excel-Datei mit zwei Balkendiagrammen")
         first = contents(api, f)
         before = load_workbook(BytesIO(first)).active
         assert len(before._charts) == 2
@@ -343,6 +368,7 @@ def test_growing_the_whole_data_table_repositions_its_charts(legacy):
         after = load_workbook(BytesIO(contents(api, f))).active
         assert after.auto_filter.ref == "A1:C5" and after["C4"].value == 2
         for old, new in zip(before._charts, after._charts, strict=True):
+            assert old.barDir == new.barDir == "bar"
             assert new.anchor._from.row == old.anchor._from.row + 2
             assert new.series[0].val.numRef.f.endswith("$5")
         ref = context(api, f, "Füge eine Spalte Ort hinzu.")["files"][0]

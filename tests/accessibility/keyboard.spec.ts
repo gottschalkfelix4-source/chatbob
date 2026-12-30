@@ -141,10 +141,14 @@ test("T26 · Navigation · langsamer und gesperrter Chat, Wiederholung und neuer
   const waiting = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let finishRetry!: () => void;
+  const retryResponse = new Promise<void>((resolve) => {
+    finishRetry = resolve;
+  });
   let count = 0;
   await p.route("**/api/chats/" + denied, async (route) => {
     count++;
-    await waiting;
+    await (count === 1 ? waiting : retryResponse);
     await route.fulfill({
       status: 403,
       json: { detail: "Kein Zugriff auf diesen Chat." },
@@ -164,10 +168,27 @@ test("T26 · Navigation · langsamer und gesperrter Chat, Wiederholung und neuer
     p.getByRole("heading", { name: "Chat nicht verfügbar" }),
   ).toBeVisible();
   await audit(p, "Kein Zugriff");
-  await button(p, "Erneut versuchen").press("Enter");
-  await expect.poll(() => count).toBe(2);
+  const retry = button(p, "Erneut versuchen");
   const nav = button(p, "Navigation öffnen");
-  await nav.press("Enter");
+  await retry.press("Enter");
+  try {
+    await expect.poll(() => count).toBe(2);
+    await expect(retry).toBeFocused();
+    await expect(retry).toBeDisabled();
+    await expect(
+      p.getByRole("status").filter({ hasText: "Erneuter Abruf" }),
+    ).toBeVisible();
+    await p.keyboard.press("Enter");
+    await expect(composer(p)).toHaveCount(0);
+    await nav.focus();
+  } finally {
+    finishRetry();
+  }
+  await expect(p.getByRole("alert")).toContainText("Kein Zugriff");
+  expect(count).toBe(2);
+  await expect(retry).toBeEnabled();
+  await expect(nav).toBeFocused();
+  await p.keyboard.press("Enter");
   await expect(button(p, "Navigation schließen")).toBeFocused();
   await p.keyboard.press("Escape");
   await expect(nav).toBeFocused();

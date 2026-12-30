@@ -25,7 +25,7 @@ def test_T01():
     assert ok(b.get("/api/boot"))["user"] is None
 
 
-def test_groups_mfa():
+def test_groups_mfa(totp_time):
     a = start()
     g = ok(a.post("/api/admin/groups", json={"name": "Lokal", "rights": ["office", "personal"]}))["id"]
     h = ok(
@@ -37,7 +37,7 @@ def test_groups_mfa():
     uid, b = account(a, groups=[h])
     assert {"office", "personal", "web", "research"} <= set(ok(b.get("/api/boot"))["user"]["rights"])
     secret = ok(b.post("/api/security/prepare", json={}))["secret"]
-    codes = ok(b.post("/api/security/enable", json={"otp": pyotp.TOTP(secret).now()}))["codes"]
+    codes = ok(b.post("/api/security/enable", json={"otp": pyotp.TOTP(secret).at(totp_time)}))["codes"]
     ok(b.post("/api/logout"))
     creds = {"email": "Lena@example.test", "password": PASS}
     assert b.post("/api/login", json=creds).status_code == 428

@@ -1,4 +1,4 @@
-"""Opt-in, synthetic, strictly sequential external tests. No credentials in the report."""
+"""Opt-in, synthetic, strictly sequential model tests. No credentials in the report."""
 
 import os
 
@@ -8,10 +8,29 @@ from .helpers import ok, provider, start
 from .local_workbook import check_explanation
 from .test_chat import finish, question
 
-pytestmark = pytest.mark.skipif(not os.getenv("CHATBOB_TEST_KEY"), reason="Real provider explicitly opt-in")
+LOCAL = os.getenv("CHATBOB_LOCAL_TEXT_TEST") == "1"
+LOCAL_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+LOCAL_KEY = "synthetic-loopback-test-only"
+pytestmark = pytest.mark.skipif(
+    not LOCAL and not os.getenv("CHATBOB_TEST_KEY"), reason="Real provider explicitly opt-in"
+)
 
 
 def live_client(a):
+    if LOCAL:
+        # A separate, non-persistent profile. Never forward a provider key to a local service.
+        return provider(
+            a,
+            "http://127.0.0.1:11434/v1",
+            key=LOCAL_KEY,
+            name="Local Qwen3 test",
+            internal=True,
+            forwarding=True,
+            timeout=600,
+            idle=180,
+            exact=LOCAL_MODEL,
+            manual={"context": 8192, "output": 1024, "params": {"temperature": 0}},
+        )
     base = os.getenv("CHATBOB_TEST_URL", "https://api.airouter.ch/v1")
     return provider(
         a,
@@ -28,7 +47,7 @@ def send_live(a, q):
     plan = ok(a.post("/api/plan", json=q))
     assert plan["consent"]
     info = ok(a.post("/api/send", json={**q, "approval": plan["approval"]}))
-    reply = finish(a, info, 180)[0]
+    reply = finish(a, info, 620 if LOCAL else 180)[0]
     assert reply["state"] == "done", reply["meta"].get("error")
     return reply
 
@@ -38,10 +57,11 @@ def test_live_chat():
         co, m = live_client(a)
         probe = ok(a.post(f"/api/connections/{co}/probe", json={"action": "models"}))
         assert probe["ok"], probe.get("error")
-        assert any(item["id"] == "Qwen4-35B-A3B" for item in probe["models"])
+        expected = LOCAL_MODEL if LOCAL else os.getenv("CHATBOB_TEST_MODEL", "Qwen4-35B-A3B")
+        assert any(item["id"] == expected for item in probe["models"])
         data = send_live(a, question(m, "Wie viel sind 4 mal 150? Antworte nur mit einer Zahl."))
         assert "600" in data["text"]
-        assert os.environ["CHATBOB_TEST_KEY"] not in str(data)
+        assert (LOCAL_KEY if LOCAL else os.environ["CHATBOB_TEST_KEY"]) not in str(data)
         print(
             "Model count",
             len(probe["models"]),
@@ -274,6 +294,7 @@ def test_live_docx_pptx():
             print("Verified Office:", name, anchor)
 
 
+@pytest.mark.skipif(LOCAL, reason="External speech preset excluded from local text model checks")
 def test_live_preset_de():
     import json
     from pathlib import Path
@@ -313,6 +334,7 @@ def test_live_preset_de():
         assert "tag" in answer["text"].lower()
 
 
+@pytest.mark.skipif(LOCAL, reason="External services excluded from local text model checks")
 def test_live_services():
     with start() as a:
         co, _m = live_client(a)
@@ -449,6 +471,7 @@ def test_live_generated_workbook_sequence(with_chart):
         assert any(row[:2] == ("Papier", 12) for row in rows(first))
         if with_chart:
             assert len(initial.active._charts) == 1
+            assert initial.active._charts[0].barDir == "bar"
         for base, instruction in enumerate(
             (
                 "Ändere nur die Menge für Papier von 12 auf 18.",

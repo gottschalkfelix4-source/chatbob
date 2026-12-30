@@ -318,6 +318,7 @@ def render_slides(raw):
                     "text": f"Folie {i + 1} · {shape.name}: {text}",
                     "raw": text,
                     "editable": item["editable"],
+                    **({"title": True} if item["title"] else {}),
                 }
             )
         notes = (

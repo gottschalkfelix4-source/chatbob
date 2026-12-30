@@ -127,7 +127,7 @@ def charts_requested(request: str) -> bool:
     )
 
 
-def instruction_for(formats: list[str], request: str) -> str:
+def instruction_for(formats: list[str], request: str, *, has_sources: bool = True) -> str:
     """Use one text and one set of verified values for all selected renderers."""
     check(bool(formats) and all(ext in DEFAULT for ext in formats), "Dokumentformat nicht unterstützt", 422)
     if len(set(formats)) == 1:
@@ -149,6 +149,16 @@ def instruction_for(formats: list[str], request: str) -> str:
                 result += " Ohne eigene Feldvorgaben verwende " + ", ".join(template.fields) + "."
         elif "xlsx" in formats and (calculation := calculated_sheet.intent(request)):
             result += calculation.instruction()
+    if formats == ["xlsx"] and not has_sources:
+        # A standalone sheet has no numbered references. Asking a small model
+        # for citations or recommendations here can create extra columns or tabs.
+        return result + (
+            " Gib ausschließlich die angeforderten Datentabellen in Markdown mit Trennzeile aus. "
+            "Übernimm die angegebenen Spalten und Zeilen genau. "
+            "Keine zusätzlichen Spalten, Quellenangaben oder Erläuterungen erfinden. "
+            "Die Anwendung erzeugt gewünschte Diagramme direkt aus der Tabelle. "
+            "Gib dafür keinen weiteren Abschnitt aus."
+        )
     if "xlsx" in formats or charts_requested(request):
         result += (
             " Erstelle einen eigenen ## Abschnitt für die Markdown-Tabelle mit Trennzeile. "
@@ -502,6 +512,7 @@ class Comparison:
     title: str
     values: list[int | float]
     percentage: bool
+    direction: str = ""
 
 
 def _chart_label(text):
@@ -517,6 +528,7 @@ def _comparisons(blocks, request):
     if not charts_requested(request):
         return []
     plural = re.search(r"\b\w*(?:diagramme[n]?|charts|grafiken|graphs)\b", request, re.IGNORECASE)
+    direction = calculated_sheet.chart_direction(request)
     options = []
     for b in blocks:
         rows = b.rows
@@ -539,7 +551,7 @@ def _comparisons(blocks, request):
                 continue
             unit = units.pop()
             name = header if not unit or unit in header.upper() else f"{header} ({unit})"
-            options.append(Comparison(rows, i, name, [v for v, _ in typed], unit == "%"))
+            options.append(Comparison(rows, i, name, [v for v, _ in typed], unit == "%", direction))
     if not options:
         return []
     options.sort(
@@ -555,7 +567,7 @@ def _sheet_chart(ws, series, offset):
     from openpyxl.chart import BarChart, Reference
 
     chart = BarChart()
-    chart.type = "bar" if len(series.values) > 6 else "col"
+    chart.type = series.direction or ("bar" if len(series.values) > 6 else "col")
     chart.title = series.title
     chart.legend = None
     chart.width = 19

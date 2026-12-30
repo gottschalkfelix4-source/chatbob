@@ -51,6 +51,25 @@ Für einen Start ohne den zusätzlichen CPU-Dienst nach **Stopp** nur `.\Vorscha
 
 Fehlt die Schaltfläche, prüfe, ob die Vorschau mit der Option gestartet wurde oder das Ziel schon unter **Verbindungen** steht. Die Schaltfläche ist nur für Administratoren vorgesehen. Ein Fehler im Modellkatalog erfordert die Kontrolle des Dienststatus und der Zieladresse. Wenn eine Ausgabe unter Last abbricht, kontrolliere in der Vorschau die aktuelle Version und den Entwurf vor einer neuen Anfrage. Überschreitet die Antwort das Kontextfenster, reduziere die Dateiauswahl oder den Chatverlauf.
 
+## Lokale Modellprüfung mit 13 Fällen
+
+Für die [Chat- und Office-Prüfung](../tests/test_live.py) brauchst du eine Entwicklungsumgebung mit `uv sync --frozen` und einen getrennten Ollama-Testdienst mit dem oben genannten Modell unter `http://127.0.0.1:11434/v1`. Die Adresse bezieht sich auf den Rechner oder Netzwerk-Namensraum des Testprozesses. Der Textdienst der normalen Vorschau hat keinen veröffentlichten Port. Lass dessen Netzwerk unverändert.
+
+In einer neuen PowerShell im Projektordner kannst du die Prüfung so starten.
+
+```powershell
+try {
+    $env:CHATBOB_LOCAL_TEXT_TEST = '1'
+    uv run --frozen pytest -q -rs tests/test_live.py
+} finally {
+    Remove-Item Env:\CHATBOB_LOCAL_TEXT_TEST -ErrorAction SilentlyContinue
+}
+```
+
+Die Fälle laufen nacheinander mit temporären Konten, synthetischen Testdateien, 8.192 Kontexttokens, maximal 1.024 Ausgabetokens und Temperatur 0. Die lokale Prüfung verwendet einen Testwert als Schlüssel. Sie ignoriert externe Anbietereinstellungen und überspringt die zwei externen Sprach- und Dienstetests. Ohne die lokale Option und ohne `CHATBOB_TEST_KEY` bleiben alle 15 Tests deaktiviert.
+
+Prüfe bei einer Abweichung die genaue Ausgabe. Ein abgelehnter Vorschlag mit ungültigem JSON, eine falsche Zahl oder ein zweiter Satz trotz Ein-Satz-Auftrag zählen als Fehler. Diese Prüfung misst auch die Modellqualität. Die Anwendung verlangt vor dem Speichern weiterhin eine Bestätigung.
+
 ## Wiederholbare Browserprobe mit Testdaten
 
 Der [Browsertest](../tests/preview_model.mjs) benötigt die Entwicklungsabhängigkeiten einschließlich uv und der mit `uv sync --frozen` eingerichteten Python-Umgebung. Er setzt eine **eigene leere Testinstanz** auf Port 18190 voraus. Er erzeugt ein temporäres Administratorkonto mit Zufallspasswort, gibt nur das interne Testziel frei und arbeitet mit Kosten.xlsx. Die folgenden Befehle verwenden ein eigenes zufälliges Compose-Projekt. Sie können das Ollama-Image, die Modellgewichte und bei Sprache weitere Komponenten laden. Die Vorbereitung für den Browser steht in [Browserprüfungen](BROWSER-REGRESSION.md). Der Einrichtungscode wird per Pipe übergeben. Weder Vorschau noch laufende Installation sind ein geeignetes Testziel.

@@ -68,7 +68,7 @@ def test_t06_security_actions_recheck_revocation_and_confirmation_under_write_lo
     ok(client().post("/api/login", json={"email": "lena@example.test", "password": PASS}))
 
 
-def test_t06_rotation_expires_old_reset_and_prepared_mfa_and_otp_cannot_be_replayed():
+def test_t06_rotation_expires_old_reset_and_prepared_mfa_and_otp_cannot_be_replayed(totp_time):
     a = start()
     uid, b = account(a)
     mail = "lena@example.test"
@@ -82,9 +82,9 @@ def test_t06_rotation_expires_old_reset_and_prepared_mfa_and_otp_cannot_be_repla
     ok(b.post("/api/security/password", json={"password": new}))
     reset = {"email": mail, "password": PASS, "code": ticket["code"]}
     assert client().post("/api/reset", json=reset).status_code == 403
-    assert b.post("/api/security/enable", json={"otp": pyotp.TOTP(secret).now()}).status_code == 422
+    assert b.post("/api/security/enable", json={"otp": pyotp.TOTP(secret).at(totp_time)}).status_code == 422
     secret = ok(b.post("/api/security/prepare", json={}))["secret"]
-    otp = pyotp.TOTP(secret).now()
+    otp = pyotp.TOTP(secret).at(totp_time)
     codes = ok(b.post("/api/security/enable", json={"otp": otp}))["codes"]
     other = client()
     assert other.post("/api/login", json={"email": mail, "password": new, "otp": otp}).status_code == 401

@@ -116,7 +116,9 @@ def planning(c, p, body):
             ctx["refs"].append({"feature": right})
         ctx["generate"] = formats[0]
         ctx["formats"] = formats
-        ctx["messages"][0]["content"] += "\n" + instruction_for(formats, body.text)
+        ctx["messages"][0]["content"] += "\n" + instruction_for(
+            formats, body.text, has_sources=bool(search or ctx["files"] or ctx["turns"])
+        )
     models = [get_model(c, p, mid, ctx["local"]) for mid in body.models]
     overhead = 2000 * len(ctx["files"]) if body.vision else 0
     if search:

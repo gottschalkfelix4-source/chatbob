@@ -51,9 +51,17 @@ def test_scoped_edit_sends_no_adjacent_content_even_in_a_short_file(ext):
     with start() as a:
         f = file(a, ext, raw=data.getvalue())
         request = context(a, f, "Ersetze das markierte Wort durch Kosten.", key)
+        instructions = request["messages"][0]["content"]
+        assert '"target":"exact anchor"' not in instructions
+        assert '"target"' in instructions and '"anchor"' in instructions
+        assert "at most once" in instructions
         packet = evidence(request)
         assert packet["scope"] == "extract"
         assert [(part["anchor"], part["raw"]) for part in packet["parts"]] == [(key, value)]
+        if ext == "pptx":
+            part = packet["parts"][0]
+            assert part["title"] and part["location"].startswith("Folie 1 · ")
+            assert part["text"] == value and part["location"] not in part["raw"]
         assert request["context"][0]["sources"] == [key] and request["context"][0]["count"] == 1
         assert secret not in json.dumps(request["messages"], ensure_ascii=False)
         if ext != "xlsx":

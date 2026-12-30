@@ -170,6 +170,14 @@ class Request:
         )
 
 
+def chart_direction(request):
+    if re.search(r"\b(?:säulen[ -]?diagramm\w*|column charts?)\b", request, re.IGNORECASE):
+        return "col"
+    if re.search(r"\b(?:balken[ -]?diagramm\w*|bar charts?)\b", request, re.IGNORECASE):
+        return "bar"
+    return ""
+
+
 def intent(request):
     q = " ".join(request[:8000].split())
     if not q or re.search(
@@ -253,11 +261,6 @@ def intent(request):
     ):
         return None
     currencies = _units(q)
-    direction = ""
-    if re.search(r"\b(?:säulen[ -]?diagramm\w*|column charts?)\b", q, re.IGNORECASE):
-        direction = "col"
-    elif re.search(r"\b(?:balken[ -]?diagramm\w*|bar charts?)\b", q, re.IGNORECASE):
-        direction = "bar"
     sheet = ""
     for named in re.finditer(
         r"\b(?:blatt|arbeitsblatt|tabellenblatt|sheet)\s+(?:namens\s+|called\s+)?[„“«»\"'‘]([\w -]{1,29})[“”«»\"'’]",
@@ -274,7 +277,7 @@ def intent(request):
         english,
         next(iter(currencies), "") if len(currencies) <= 1 else "mixed",
         sheet,
-        direction,
+        chart_direction(q),
     )
 
 
@@ -465,9 +468,8 @@ def write(sheet, spec: Layout, chart: bool):
         label = spec.rows[0][spec.result - 1]
         if spec.unit and not _units(label):
             label += f" ({spec.unit})"
-        series = Comparison(spec.rows, spec.result - 1, label, spec.values, False)
+        series = Comparison(spec.rows, spec.result - 1, label, spec.values, False, spec.request.direction)
         _sheet_chart(sheet, series, 0)
-        sheet._charts[-1].type = spec.request.chart_type(n - 1)
         if spec.request.summary:
             sheet._charts[-1].anchor = f"A{n + 3}"
 

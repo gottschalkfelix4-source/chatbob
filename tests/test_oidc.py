@@ -325,14 +325,14 @@ def test_block_and_reactivate_never_revives_pending_login_confirmation(lab):
     assert ok(member.get("/api/boot"))["user"]["id"] == uid
 
 
-def test_second_factor_and_cancellation(lab):
+def test_second_factor_and_cancellation(lab, totp_time):
     srv, admin, uid = lab
     srv.secret = ""
     srv.activate(admin)
     member = login()
     link(srv, member)
     local_code = secrets.token_hex(8)
-    secret = pyotp.random_base32()
+    secret = base64.b32encode(b"Synthetic OIDC test!").decode("ascii")
     with db(True) as c:
         c.run(
             "UPDATE accounts SET totp=?,recovery=? WHERE id=?",
@@ -352,7 +352,12 @@ def test_second_factor_and_cancellation(lab):
     ok(member.post("/api/oidc/finish", json={"confirm": True, "otp": local_code}))
     assert ok(member.get("/api/boot"))["user"]["mfa"]
     assert member.post("/api/oidc/unlink", json={"password": PASS, "otp": local_code}).status_code == 403
-    ok(member.post("/api/oidc/unlink", json={"password": PASS, "otp": pyotp.TOTP(secret).now()}))
+    totp = pyotp.TOTP(secret)
+    expired, valid = totp.at(totp_time, counter_offset=-1), totp.at(totp_time)
+    assert expired != valid
+    assert member.post("/api/oidc/unlink", json={"password": PASS, "otp": expired}).status_code == 403
+    assert ok(member.get("/api/oidc/identity"))["linked"]
+    ok(member.post("/api/oidc/unlink", json={"password": PASS, "otp": valid}))
     assert not ok(member.get("/api/oidc/identity"))["linked"]
     ok(member.post("/api/logout"))
     callback(member, srv.request(member), False)

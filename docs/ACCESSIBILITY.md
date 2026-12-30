@@ -27,6 +27,8 @@ Ein Dialog stellt den Fokus auf den Auslöser zurück. Bei Menüeinträgen ist d
 
 ## Status und Fehler
 
+Bei einem gesperrten Chat bleibt **Erneut versuchen** während der Prüfung an derselben Stelle und lässt sich erst nach der Antwort wieder auslösen. **Navigation öffnen** und **Neuer Chat** bleiben nutzbar. Die [Tastaturprüfung](../tests/accessibility/keyboard.spec.ts) hält die zweite Antwort an, bewegt den Fokus auf die Navigation und lässt anschließend eine weitere Absage eintreffen. Enter öffnet die Leiste und Esc führt zum Auslöser zurück.
+
 - Beim Laden eines Chats wird ein kurzer Status für Bedienhilfen bereitgestellt. Kommt keine Freigabe für den Chat zustande, bleiben **Erneut versuchen**, **Neuer Chat** und die mobile Navigation erreichbar.
 - Bei einer Offline-Meldung des Browsers erscheint ein Hinweis. Der anschließende Online-Hinweis bezieht sich auf den Browser. Ob der Server wieder erreichbar ist, zeigt der nächste tatsächliche Abruf.
 - Antwortphasen und der Abschluss werden zusammengefasst. Fertige Antworten, Abbrüche und Fehler erhalten unterschiedliche Meldungen. Im Sprachchat wird der Sprech- oder Aufnahmezustand gemeldet. Die fortlaufenden Untertitel bleiben lesbar, lösen aber keine automatische Ansage jedes Textfragments aus.

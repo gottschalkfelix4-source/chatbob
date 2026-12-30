@@ -71,7 +71,7 @@ jobs:
           npx playwright test --config tests/voice_tasks/config.ts --reporter=line
           npx playwright test --config tests/simple.config.ts --reporter=line
           npx playwright test --config tests/reader.config.ts --reporter=line
-          npx playwright test --config tests/accessibility/config.ts auth.spec.ts --reporter=line
+          npx playwright test --config tests/accessibility/config.ts auth.spec.ts keyboard.spec.ts --reporter=line
           mkdir -p .local/motion
           cp -R dist .local/motion/
           npx playwright test --config tests/motion/config.ts --grep 'Modellauswahl lädt|Schneller Wechsel' --reporter=line

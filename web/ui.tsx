@@ -71,26 +71,34 @@ export function Issue({
   id,
   error,
   retry,
+  pending,
 }: {
   id?: string;
   error: unknown;
   retry?: () => void;
+  pending?: string;
 }) {
   return (
-    <div id={id} className="issue" role="alert">
-      <AlertCircle />
+    <div id={id} className="issue" role={pending ? "status" : "alert"}>
+      {pending ? <LoaderCircle className="spin" /> : <AlertCircle />}
       <span>
-        {displayError(
-          String(
-            (error as { detail?: string })?.detail ||
-              (error as Error)?.message ||
-              error,
-          ),
-          t("de", "en"),
-        )}
+        {pending ??
+          displayError(
+            String(
+              (error as { detail?: string })?.detail ||
+                (error as Error)?.message ||
+                error,
+            ),
+            t("de", "en"),
+          )}
       </span>
       {retry && (
-        <button onClick={retry}>{t("Erneut versuchen", "Retry")}</button>
+        <button
+          aria-disabled={pending ? true : undefined}
+          onClick={pending ? undefined : retry}
+        >
+          {t("Erneut versuchen", "Retry")}
+        </button>
       )}
     </div>
   );

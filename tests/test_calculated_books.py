@@ -56,6 +56,14 @@ def verify(raw, total, values):
     assert [row["value"] for row in render(raw, "xlsx")["sheets"][0]["charts"][0]["data"]] == values
 
 
+def test_standalone_workbook_does_not_request_fictitious_references_or_chart_data_twice():
+    prompt = instruction_for(["xlsx"], REQUEST, has_sources=False)
+    assert "[n]" not in prompt and "separate Spalte Quelle" not in prompt
+    assert "Chatbob berechnet" in prompt and "Diagramme direkt aus der Tabelle" in prompt
+    cited = instruction_for(["xlsx"], REQUEST, has_sources=True)
+    assert "separate Spalte Quelle" in cited and "[n]" in cited
+
+
 def test_named_file_from_explicit_request():
     assert chat_files.requested_files(REQUEST) == ["xlsx"]
     assert "Chatbob berechnet" in instruction_for(["xlsx"], REQUEST)
@@ -204,6 +212,10 @@ def test_growing_rows_updates_formula_footer_report_and_chart_with_review():
         fill = ctx["fill"]
         assert fill["requested"] == 2 and fill["start"] == 5
         assert "calculated column" in ctx["messages"][0]["content"]
+        assert (
+            encode({"rows": [["Item 1", 1, 10, None], ["Item 2", 2, 20, None]]})
+            in ctx["messages"][0]["content"]
+        )
         live = live_office.edit(identity(a), f, encode({"rows": ROWS}), fill, final=True)
         assert live and any("Maus" in r for r in live["rows"])
         eid = proposal(a, f, ROWS, fill)
