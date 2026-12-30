@@ -10,3 +10,5 @@ USER 10001:10001
 HEALTHCHECK --interval=20s --timeout=5s --start-period=15s --retries=3 \
   CMD ["python","-I","-c","import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/bridge/office.sock'); s.sendall(b'PING\\n'); assert s.makefile('rb').readline(5)==b'PONG\\n'"]
 ENTRYPOINT ["python","-I","/worker.py"]
+ARG CHATBOB_REVISION=local
+LABEL org.opencontainers.image.version="0.9.0" org.opencontainers.image.revision="$CHATBOB_REVISION"

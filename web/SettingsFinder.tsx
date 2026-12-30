@@ -161,6 +161,13 @@ const personal: Location[] = [
   ["voice", "push", "Sprechtaste", "Push-to-talk", "Freisprechen"],
   [
     "voice",
+    "voiceReview",
+    "Sprachtext vor dem Senden prüfen",
+    "Review transcript before sending",
+    "Transkript korrigieren Spracheingabe correction voice",
+  ],
+  [
+    "voice",
     "voicePreview",
     "Live-Untertitel",
     "Live captions",

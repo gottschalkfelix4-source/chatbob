@@ -35,21 +35,12 @@ import type { LucideIcon } from "lucide-react";
 import { modelBlock, modelStatus } from "./modelReadiness";
 import { useHub } from "./state";
 import { type Obj, type Model, t, region, patch, invalidate, run } from "./api";
-import { Icon } from "./ui";
+import { Icon, focusMoved } from "./ui";
 import { BudgetWarnings } from "./BudgetNotice";
 import { EffortSlider } from "./EffortSlider";
 
-// A close animation can finish after the next control or dialog took focus.
-// Preserve normal focus restoration on Escape without stealing it back.
 function keepNewFocus(event: Event) {
-  const active = document.activeElement;
-  if (
-    active &&
-    active !== document.body &&
-    event.target instanceof Element &&
-    !event.target.contains(active)
-  )
-    event.preventDefault();
+  if (focusMoved(event)) event.preventDefault();
 }
 
 // A keyboard reopen can reuse the exiting portal. Radix fires
@@ -747,11 +738,14 @@ export function Transfer({
       : plan.context.some((x: Obj) => x.kind === "file")
         ? t("Auswahl mitsenden?", "Include selection?")
         : t("Verlauf mitsenden?", "Include history?");
+  const search = plan.search;
+  const publicHosts = search?.publicHosts?.length ? search.publicHosts : null;
   const destinations = Array.from(
     new Set(
-      [...plan.targets.map((x: Obj) => x.provider), plan.search?.target].filter(
-        Boolean,
-      ),
+      [
+        ...plan.targets.map((x: Obj) => x.provider),
+        !publicHosts && search?.target,
+      ].filter(Boolean),
     ),
   ).join(", ");
   return (
@@ -765,11 +759,60 @@ export function Transfer({
     >
       <div className="transferBody">
         <strong>{text}</strong>
+        {search?.queries?.length > 0 && (
+          <div
+            className="transferQueries"
+            role="group"
+            aria-label={t("Suchbegriffe", "Search terms")}
+          >
+            {search.queries.map((query: string, index: number) => (
+              <bdi key={index}>{query}</bdi>
+            ))}
+          </div>
+        )}
+        {publicHosts && (
+          <small className="transferTargets">
+            <b>{t("Suchdienste", "Search services")}</b>{" "}
+            {publicHosts.join(", ")}
+            {search.maxPages > 0 && (
+              <>
+                {" "}
+                · {t("bis zu", "up to")} {search.maxPages}{" "}
+                {search.maxPages === 1
+                  ? t("Seitenabruf", "page visit")
+                  : t("Seitenabrufe", "page visits")}
+              </>
+            )}
+          </small>
+        )}
         <small>
+          {publicHosts && <b>{t("Chatanbieter", "Chat provider")} </b>}
           {destinations} · {plan.turns}{" "}
           {t("frühere Nachrichten", "earlier messages")}
+          {search &&
+            plan.context
+              .filter((c: Obj) => c.kind === "file")
+              .map((c: Obj, i: number) => (
+                <span key={i}>
+                  {" "}
+                  · <bdi>{c.name}</bdi> v{c.rev}
+                </span>
+              ))}
         </small>
         <BudgetWarnings targets={plan.targets} />
+        {plan.search?.sourceBytes != null && (
+          <small className="transferLimit">
+            {t(
+              "Für die Webbelege bleiben insgesamt",
+              "Space for web evidence is limited to",
+            )}{" "}
+            {plan.search.sourceBytes.toLocaleString(region)}{" "}
+            {t(
+              "Bytes. Lange Auszüge werden gekürzt.",
+              "bytes. Long excerpts will be shortened.",
+            )}
+          </small>
+        )}
         <details>
           <summary>{t("Details", "Details")}</summary>
           {plan.targets.map((d: Obj) => (

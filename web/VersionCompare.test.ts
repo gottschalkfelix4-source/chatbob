@@ -123,6 +123,29 @@ it("distinguishes formula replacement with identical output, stale results and u
   expect(changes[3].after).toContain("Wert unbekannt");
 });
 
+it("includes numeric rule changes even without a single matching cell", () => {
+  const withRule = (threshold: string) => ({
+    type: "sheet",
+    sheets: [
+      {
+        name: "Planung",
+        cells: {},
+        conditions: [
+          { range: "C2:C5", tone: "blue", comparison: ">", threshold },
+        ],
+      },
+    ],
+  });
+  expect(compareViews(withRule("500.00"), withRule("400.10")).changes).toEqual([
+    {
+      target: "Planung!C2:C5 · Bedingte Formatierung",
+      kind: "layout",
+      before: "> 500 · Blau",
+      after: "> 400,1 · Blau",
+    },
+  ]);
+});
+
 it("detects CSV raw changes and keeps formula-looking plain text inert", () => {
   const c = { type: "n", value: 7 };
   const result = compareViews(
@@ -151,6 +174,31 @@ it("aligns inserted lines and deleted paragraphs without shifting the rest", () 
   styled.blocks[0].style = "Heading 1";
   expect(compareViews(doc("Text"), styled).changes[0].kind).toBe("layout");
   expect(compareViews(doc(""), doc("")).changes).toEqual([]);
+});
+
+it("reports highlights and shape colours even if the wording did not change", () => {
+  const word = doc("In den Garten");
+  const wordWithMark = {
+    ...word,
+    appearance: { P1: { marks: [{ start: 3, end: 6, fill: "EDF8F2" }] } },
+  };
+  expect(compareViews(word, wordWithMark).changes).toMatchObject([
+    {
+      target: "P1",
+      kind: "layout",
+      after: expect.stringContaining("4–6 #EDF8F2"),
+    },
+  ]);
+  const slides = {
+    type: "slides",
+    slides: [{ id: "S4", shapes: [{ id: "S4.2", text: "A", name: "Title" }] }],
+  };
+  expect(
+    compareViews(slides, {
+      ...slides,
+      appearance: { "S4.2": { fill: "164780" } },
+    }).changes,
+  ).toMatchObject([{ kind: "layout", after: "Fläche #164780" }]);
 });
 
 it("follows slide and shape IDs through reordering, notes, tables, text, and image replacement", () => {

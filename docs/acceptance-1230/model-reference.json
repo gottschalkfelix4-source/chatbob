@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-30",
+  "test": "tests/preview_model.mjs --whisper --windows-speech --reference --pair",
+  "syntheticData": true,
+  "browser": "Chromium",
+  "inference": "local CPU",
+  "model": "qwen3:4b-instruct-2507-q4_K_M",
+  "ownerOnly": true,
+  "limits": [
+    8192,
+    1024
+  ],
+  "cell": "Planung!C3",
+  "totals": [
+    3300,
+    3360,
+    3525
+  ],
+  "secondAccount": true,
+  "recognizer": "whisper-small",
+  "inputVoice": "Microsoft Hedda Desktop",
+  "samples": [
+    {
+      "heard": "Erhöhe nur den Speicherpreis um 10%. Lass alle Formeln stehen.",
+      "corrected": false
+    },
+    {
+      "heard": "Erhöhe nur den Speicherpreis um 10%. Lass alle Formeln stehen.",
+      "corrected": false
+    },
+    {
+      "heard": "Warum sind das 60 Euro mehr?",
+      "corrected": false
+    }
+  ],
+  "reply": "Die Differenz von 60 Euro entsteht, weil der Speicherpreis von 150 € auf 165 € erhöht wird – eine Erhöhung um 10 % – und bei einer konstanten Menge von 4 Einheiten die Gesamtsumme um 4 × 15 = 60 € steigt.",
+  "replyV3": "Die Gesamtsumme in Planung!D5 beträgt 3525,00 €. Aus dem aktuellen Stand der Datei beträgt die Menge für Speicher 5, der Einzelpreis 165,00 € und die Zeilensumme für Speicher 825,00 €.",
+  "modelDurationMs": {
+    "proposalDiscarded": 10114,
+    "proposalAccepted": 11026,
+    "difference": 27231,
+    "currentVersion": 81244
+  },
+  "localChecks": [
+    "Admin created in the disposable instance",
+    "Local model discovered, owner-only access, limits and no implicit inference verified",
+    "Second account has its own file and cannot use private model",
+    "LibreOffice confirmed both sheets in v2",
+    "v2 download, formulas, chart and original checked",
+    "Re-uploaded v2 opened as a separate document",
+    "LibreOffice confirmed both sheets in v3",
+    "v3 download, formulas, chart and original checked",
+    "Single internal reminder saved for the original workbook",
+    "View-only grant, denied download, private task, revocation and own file checked"
+  ],
+  "reminder": {
+    "localStart": "2026-12-31T09:00",
+    "zone": "Europe/Berlin",
+    "channel": "internal",
+    "saved": true,
+    "deliveryTestedInThisRun": false
+  }
+}

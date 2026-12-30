@@ -22,8 +22,13 @@ import { fail, notify, t, region as locale, type Obj } from "./api";
 import { asTextBlock, planBlock } from "./sheetClipboard";
 import { Icon, Drop, Modal } from "./ui";
 import { WorkbookChart } from "./WorkbookChart";
+import { col, coord, display } from "./gridValues";
+export { col, coord, display } from "./gridValues";
 import { linkIndex } from "./formulaLinks";
+import { traceable } from "./formulaInputs";
+import { FormulaTrace, type TraceSource } from "./FormulaTrace";
 import { SheetSort } from "./SheetSort";
+import { ConditionalFormat } from "./ConditionalFormat";
 import { CsvSummary, type CsvSource } from "./CsvSummary";
 import "./grid.css";
 import {
@@ -33,6 +38,7 @@ import {
 } from "./useDraftInput";
 
 export interface EditorProps {
+  traceSource?: TraceSource;
   clipboard?: { copy: boolean; paste: (ops: Obj[]) => void };
   csvFile?: CsvSource;
   v: Obj;
@@ -46,60 +52,6 @@ export interface EditorProps {
   ext: string;
   query: string;
   changed: Set<string>;
-}
-export function col(n: number): string {
-  return n < 1
-    ? ""
-    : col(Math.floor((n - 1) / 26)) + String.fromCharCode(65 + ((n - 1) % 26));
-}
-export function coord(cell: string) {
-  const m = /^([A-Z]+)(\d+)$/i.exec(cell);
-  if (!m) return [1, 1];
-  return [
-    Array.from(m[1].toUpperCase()).reduce(
-      (a, c) => a * 26 + c.charCodeAt(0) - 64,
-      0,
-    ),
-    Number(m[2]),
-  ];
-}
-export function display(c: Obj | undefined, locale: string) {
-  if (!c || c.value == null) return c?.state === "unknown" ? "#?" : "";
-  if (c.type === "d")
-    return new Date(c.value).toLocaleDateString(locale, {
-      // ISO date-only strings are parsed at UTC midnight. A worksheet day
-      // must not move to the previous day in a browser west of UTC.
-      timeZone: /^\d{4}-\d\d-\d\d$/.test(c.value) ? "UTC" : undefined,
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-    });
-  if (typeof c.value !== "number") return String(c.value);
-  const fmt = c.format || "";
-  const currency =
-    fmt.includes("€") || fmt.includes("EUR")
-      ? "EUR"
-      : fmt.includes("CHF")
-        ? "CHF"
-        : fmt.includes("GBP") || fmt.includes("£")
-          ? "GBP"
-          : fmt.includes("USD") || fmt.includes('"$"')
-            ? "USD"
-            : "";
-  if (currency)
-    return c.value.toLocaleString(locale, {
-      style: "currency",
-      currency,
-    });
-  if (fmt.includes("%"))
-    return c.value.toLocaleString(locale, {
-      style: "percent",
-      maximumFractionDigits: 2,
-    });
-  return c.value.toLocaleString(locale, {
-    maximumFractionDigits: 10,
-    minimumFractionDigits: fmt.includes(".00") ? 2 : 0,
-  });
 }
 function range(first: string, last: string) {
   const [a, b] = coord(first),
@@ -203,6 +155,7 @@ function CellInput({
 
 export function Grid({
   v,
+  traceSource,
   csvFile,
   clipboard,
   anchor,
@@ -249,6 +202,15 @@ export function Grid({
     drag = useRef("");
   const csv = ext !== "xlsx";
   const trace = useMemo(() => (csv ? null : linkIndex(sheets)), [csv, sheets]);
+  const [inspect, inspectCell] = useState("");
+  const [conditions, editRules] = useState(false);
+  function followReference(target: string) {
+    extension.current = null;
+    search("");
+    setFilterCol("");
+    setFilter(false);
+    select(target);
+  }
   const refs = useMemo(
     () => (!activeChart && !end && trace ? trace(editTarget) : []),
     [activeChart, end, trace, editTarget],
@@ -598,17 +560,24 @@ export function Grid({
                   <ChevronDown />
                 </button>
               }
-              items={Object.entries({
-                general: t("Standard", "General"),
-                euro: "Euro",
-                number: t("Zahl", "Number"),
-                percent: t("Prozent", "Percent"),
-                date: t("Datum", "Date"),
-                text: "Text",
-              }).map(([v, n]) => ({
-                label: n,
-                click: () => action("format", v),
-              }))}
+              items={[
+                ...Object.entries({
+                  general: t("Standard", "General"),
+                  euro: "Euro",
+                  number: t("Zahl", "Number"),
+                  percent: t("Prozent", "Percent"),
+                  date: t("Datum", "Date"),
+                  text: "Text",
+                }).map(([v, n]) => ({
+                  label: n,
+                  click: () => action("format", v),
+                })),
+                {
+                  label: t("Bedingte Formatierung", "Conditional formatting"),
+                  icon: Highlighter,
+                  click: () => editRules(true),
+                },
+              ]}
             />
             <Drop
               trigger={
@@ -727,14 +696,6 @@ export function Grid({
                 icon: Filter,
                 click: () => action("filter", true),
               },
-              {
-                label: t("Werte über … hervorheben", "Highlight above…"),
-                icon: Highlighter,
-                click: () => {
-                  const v = prompt(t("Schwellenwert", "Threshold"));
-                  if (v) action("conditional", v);
-                },
-              },
               ...["bar", "line", "pie"].map((x, i) => ({
                 disabled: filtered,
                 label: [
@@ -758,6 +719,14 @@ export function Grid({
           </button>
         )}
       </div>
+      {conditions && editable && !csv && !activeChart && (
+        <ConditionalFormat
+          sheet={sheet}
+          area={adr}
+          close={() => editRules(false)}
+          apply={apply}
+        />
+      )}
       {filterOpen && (
         <div className="gridFilter">
           <Filter aria-hidden="true" />
@@ -834,28 +803,30 @@ export function Grid({
                 <ChevronDown aria-hidden="true" />
               </Icon>
             }
-            items={refs.map(({ target, input, via, cell }) => {
-              const label = display(cell, locale).slice(0, 90);
-              return {
-                label: target + (label ? " · " + label : ""),
-                hint: input
-                  ? t("Eingabe für ", "Input to ") + first
-                  : via === editTarget
-                    ? t("Berechnet aus ", "Calculated from ") + first
-                    : t("Über ", "Via ") + via,
-                click: () => {
-                  extension.current = null;
-                  search("");
-                  setFilterCol("");
-                  setFilter(false);
-                  select(target);
+            items={[
+              !!traceSource &&
+                traceable(cell) && {
+                  label: t("Rechenweg anzeigen", "Show calculation steps"),
+                  icon: SquareFunction,
+                  click: () => inspectCell(editTarget),
                 },
-                focusAfter: () =>
-                  wrap.current?.querySelector<HTMLElement>(
-                    "[aria-selected=true]",
-                  ) || null,
-              };
-            })}
+              ...refs.map(({ target, input, via, cell }) => {
+                const label = display(cell, locale).slice(0, 90);
+                return {
+                  label: target + (label ? " · " + label : ""),
+                  hint: input
+                    ? t("Eingabe für ", "Input to ") + first
+                    : via === editTarget
+                      ? t("Berechnet aus ", "Calculated from ") + first
+                      : t("Über ", "Via ") + via,
+                  click: () => followReference(target),
+                  focusAfter: () =>
+                    wrap.current?.querySelector<HTMLElement>(
+                      "[aria-selected=true]",
+                    ) || null,
+                };
+              }),
+            ]}
           />
         ) : (
           <i>
@@ -873,6 +844,23 @@ export function Grid({
           readOnly={!editable || (!!activeChart && !activeChart.editable)}
         />
       </div>
+      {inspect && traceSource && inspect === editTarget && traceable(cell) && (
+        <FormulaTrace
+          key={traceSource.file.id + ":" + traceSource.file.rev + ":" + inspect}
+          sheets={sheets}
+          anchor={inspect}
+          source={traceSource}
+          close={() => inspectCell("")}
+          jump={(target) => {
+            followReference(target);
+            requestAnimationFrame(() =>
+              wrap.current
+                ?.querySelector<HTMLElement>("[aria-selected=true]")
+                ?.focus(),
+            );
+          }}
+        />
+      )}
       {cell?.state && (
         <small className="notice">
           {cell.state === "cached"
@@ -994,20 +982,25 @@ export function Grid({
                     fixed.left = offsets[i];
                     fixed.zIndex = fixed.top ? 5 : 2;
                   }
+                  const fill = z.conditional?.fill ?? z.fill;
+                  const ink = z.conditional?.ink ?? z.ink;
                   const inDark =
-                    z.fill && parseInt(z.fill.substring(0, 2), 16) < 135;
+                    fill && parseInt(fill.substring(0, 2), 16) < 135;
                   const reviewed = changed.has(sheet.name + "!" + key);
                   const keepDesign = Boolean(
-                    reviewed && changed.has("@design") && z.fill && z.ink,
+                    reviewed &&
+                    (changed.has("@design") || z.conditional) &&
+                    fill &&
+                    ink,
                   );
                   const style = {
                     ...fixed,
-                    "--review-fill": keepDesign ? "#" + z.fill : undefined,
-                    "--review-ink": keepDesign ? "#" + z.ink : undefined,
-                    background: z.fill ? "#" + z.fill : undefined,
-                    color: z.ink
-                      ? "#" + z.ink
-                      : z.fill
+                    "--review-fill": keepDesign ? "#" + fill : undefined,
+                    "--review-ink": keepDesign ? "#" + ink : undefined,
+                    background: fill ? "#" + fill : undefined,
+                    color: ink
+                      ? "#" + ink
+                      : fill
                         ? inDark
                           ? "white"
                           : "#222"
@@ -1028,8 +1021,18 @@ export function Grid({
                       tabIndex={key === first ? 0 : -1}
                       data-cell={key}
                       data-design-change={keepDesign || undefined}
+                      data-conditional={z.conditional?.priority}
                       aria-description={
-                        keepDesign ? t("Geändert", "Changed") : undefined
+                        [
+                          keepDesign && t("Geändert", "Changed"),
+                          z.conditional &&
+                            t(
+                              "Bedingte Formatierung",
+                              "Conditional formatting",
+                            ),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || undefined
                       }
                       aria-colindex={i + left + 2}
                       colSpan={span ? span.end - span.start + 1 : undefined}

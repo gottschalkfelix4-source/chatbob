@@ -6,7 +6,9 @@ import {
   ChevronRight,
   GitCompareArrows,
 } from "lucide-react";
-import { call, date, region, t, type Ref, type Obj } from "./api";
+import { readVersion } from "./readVersion";
+import { ruleText } from "./sheetRules";
+import { date, region, t, type Ref, type Obj } from "./api";
 import "./versionCompare.css";
 
 type Props = { file: Ref; versions: Obj[] };
@@ -99,6 +101,23 @@ function sheets(left: Obj, right: Obj, add: Add) {
       next = b.get(name);
     if (!old || !next)
       add(t("Blatt", "Sheet"), old?.name ?? null, next?.name ?? null);
+    const from = entries(old?.conditions ?? [], "range");
+    const to = entries(next?.conditions ?? [], "range");
+    for (const range of union(from, to)) {
+      const before = from.has(range) ? ruleText(from.get(range)!) : null;
+      const after = to.has(range) ? ruleText(to.get(range)!) : null;
+      if (before !== after)
+        add(
+          name +
+            "!" +
+            range +
+            " · " +
+            t("Bedingte Formatierung", "Conditional formatting"),
+          before,
+          after,
+          "layout",
+        );
+    }
     const x = old?.cells ?? {},
       y = next?.cells ?? {};
     for (const address of new Set([...Object.keys(x), ...Object.keys(y)])) {
@@ -126,6 +145,22 @@ function sheets(left: Obj, right: Obj, add: Add) {
 }
 
 type Line = { id: string; text: string; kind: string; style?: string };
+function appearance(view: Obj, key: string) {
+  const design = view.appearance?.[key];
+  if (!design) return "";
+  return [
+    design.ink && t("Schrift", "Text") + " #" + design.ink,
+    design.fill && t("Fläche", "Fill") + " #" + design.fill,
+    design.size && design.size + " pt",
+    design.left && t("Rand", "Border") + " #" + design.left,
+    design.bottom && t("Linie", "Rule") + " #" + design.bottom,
+    ...(design.marks ?? []).map(
+      (m: Obj) => m.start + 1 + "–" + m.end + " #" + m.fill,
+    ),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 function lines(view: Obj) {
   if (view.type === "text") {
     return (view.text as string)
@@ -139,7 +174,7 @@ function lines(view: Obj) {
     id: p.id,
     kind: p.kind,
     text: p.text,
-    style: [p.style, p.bold ? t("Fett", "Bold") : ""]
+    style: [p.style, p.bold ? t("Fett", "Bold") : "", appearance(view, p.id)]
       .filter(Boolean)
       .join(" · "),
   }));
@@ -237,6 +272,8 @@ function slides(left: Obj, right: Obj, add: Add) {
     const title = t("Folie ", "Slide ") + (q?.position ?? p?.position);
     if (!p || !q) add(title, p?.layout ?? null, q?.layout ?? null);
     else {
+      if (appearance(left, id) !== appearance(right, id))
+        add(title, appearance(left, id), appearance(right, id), "layout");
       if (p.position !== q.position)
         add(title, String(p.position), String(q.position), "moved");
       if (p.layout !== q.layout) add(title, p.layout, q.layout, "layout");
@@ -257,6 +294,8 @@ function slides(left: Obj, right: Obj, add: Add) {
         next = shapeText(y);
       if (old !== next) add(target, old, next);
       if (!x || !y) continue;
+      if (appearance(left, key) !== appearance(right, key))
+        add(target, appearance(left, key), appearance(right, key), "layout");
       if (x.image && y.image && x.image !== y.image)
         add(
           target,
@@ -348,27 +387,8 @@ export async function loadComparison(
   to: number,
   signal: AbortSignal,
 ) {
-  const read = async (rev: number) => {
-    signal.throwIfAborted();
-    const data = await call<Obj>(
-      "files/" + encodeURIComponent(id) + "/view?rev=" + rev,
-      "GET",
-      undefined,
-      signal,
-    );
-    signal.throwIfAborted();
-    if (
-      data.file?.id !== id ||
-      data.rev !== rev ||
-      !Array.isArray(data.file?.actions) ||
-      !data.file.actions.includes("view") ||
-      !data.view
-    )
-      throw new Error("view");
-    return data.view;
-  };
-  const before = await read(from);
-  const after = await read(to);
+  const before = await readVersion(id, from, signal);
+  const after = await readVersion(id, to, signal);
   return compareViews(before, after);
 }
 

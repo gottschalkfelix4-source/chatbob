@@ -1,0 +1,316 @@
+{
+  "timestamp": "2026-12-30T12:06:41+00:00",
+  "docker": "29.8.0 / 6.18.58.1-microsoft-standard-WSL2",
+  "compose": "5.5.1",
+  "platform": "Windows",
+  "engineCpu": 12,
+  "engineRamBytes": 33414705152,
+  "imagesBytes": {
+    "web": 411241925,
+    "office": 1487841771,
+    "code": 317427676,
+    "voice": 578515573
+  },
+  "buildSeconds": 5.19,
+  "startSeconds": 22.53,
+  "officeNetwork": "lo",
+  "isolation": {
+    "uid": 10001,
+    "unexpectedAppFiles": 0
+  },
+  "libreoffice": "LibreOffice 26.8.3.1 680(Build:1)",
+  "tesseract": "tesseract 5.5.0",
+  "nginx": "nginx version: nginx/1.30.9",
+  "idle": {
+    "app": {
+      "currentBytes": 105598976,
+      "peakBytes": 116531200,
+      "cpuSeconds": 4.468
+    },
+    "office": {
+      "currentBytes": 18960384,
+      "peakBytes": 38440960,
+      "cpuSeconds": 0.701
+    },
+    "tls": {
+      "currentBytes": 9445376,
+      "peakBytes": 10969088,
+      "cpuSeconds": 0.254
+    },
+    "code": {
+      "currentBytes": 18460672,
+      "peakBytes": 27021312,
+      "cpuSeconds": 0.562
+    },
+    "voice": {
+      "currentBytes": 356564992,
+      "peakBytes": 363139072,
+      "cpuSeconds": 3.371
+    }
+  },
+  "browser": {
+    "chromium": "161.0.8219.4",
+    "secure": true,
+    "microphoneAPI": true,
+    "setupScripts": [
+      {
+        "file": "index-D3FtnZog.js",
+        "bytes": 437488
+      }
+    ],
+    "appScript": true
+  },
+  "auth": {
+    "secureCookie": true,
+    "crossOriginRejected": true,
+    "bootstrapDisabled": true
+  },
+  "workers": {
+    "office": {
+      "state": "ok",
+      "ms": 0.43,
+      "at": 1798632451727,
+      "since": 1798632451727
+    },
+    "code": {
+      "state": "ok",
+      "ms": 0.42,
+      "at": 1798632451727,
+      "since": 1798632451727
+    }
+  },
+  "speechSetup": {
+    "adminSetup": true,
+    "workspaceAfterLogin": true,
+    "workbook": {
+      "manual": true,
+      "totals": [
+        3300,
+        3360
+      ],
+      "comparedRevisions": [
+        1,
+        2
+      ],
+      "matchingDownload": true,
+      "modelRequests": 0
+    },
+    "network": "speech",
+    "assigned": {
+      "tts": "espeak-ng",
+      "stt": "vosk-small"
+    },
+    "measurements": {
+      "de": {
+        "wavBytes": 81948,
+        "keyword": true,
+        "playable": true
+      },
+      "en": {
+        "wavBytes": 78208,
+        "keyword": true,
+        "playable": true
+      }
+    },
+    "germanKeyword": true,
+    "wavBytes": 81948
+  },
+  "websocket": {
+    "status": 101,
+    "missingLogin": 403,
+    "crossOrigin": 403,
+    "invalidTicket": 428,
+    "regularHttp": 200
+  },
+  "voice": {
+    "pcmBytes": 32044,
+    "transport": "synthetic"
+  },
+  "transfer": {
+    "bytes": 17600044,
+    "roundtripSeconds": 0.625,
+    "oversizeStatus": 413
+  },
+  "pdf": {
+    "bytes": 29538,
+    "seconds": 0.75
+  },
+  "ocr": {
+    "expectedText": true,
+    "seconds": 0.406
+  },
+  "ffmpeg": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "ffmpegGplEnabled": true,
+  "av": {
+    "audioBytes": 96334,
+    "frameBytes": 242,
+    "pcmRate": 16000,
+    "channels": 1
+  },
+  "beforeOfficeStop": {
+    "app": {
+      "currentBytes": 139296768,
+      "peakBytes": 202215424,
+      "cpuSeconds": 9.584
+    },
+    "office": {
+      "currentBytes": 19275776,
+      "peakBytes": 60375040,
+      "cpuSeconds": 2.609
+    },
+    "tls": {
+      "currentBytes": 8978432,
+      "peakBytes": 11890688,
+      "cpuSeconds": 0.765
+    },
+    "code": {
+      "currentBytes": 19705856,
+      "peakBytes": 27021312,
+      "cpuSeconds": 0.84
+    },
+    "voice": {
+      "currentBytes": 385069056,
+      "peakBytes": 385069056,
+      "cpuSeconds": 5.86
+    }
+  },
+  "stoppedOffice": "offline",
+  "sse": {
+    "officeOffline": true,
+    "characters": 131072,
+    "events": 16,
+    "firstTextSeconds": 0.094,
+    "totalSeconds": 1.547
+  },
+  "timeout": {
+    "idleSeconds": 1,
+    "seconds": 1.094,
+    "state": "failed"
+  },
+  "monitor": {
+    "activity": {
+      "counts": {
+        "failed": 1,
+        "done": 1
+      },
+      "waiting": 0,
+      "running": 0,
+      "finished": 2,
+      "errors": 1,
+      "errorRate": 0.5,
+      "actions": 0,
+      "deliveries": 0
+    },
+    "timing": {
+      "queue": {
+        "count": 2,
+        "max": 7,
+        "mean": 6.5
+      },
+      "first": {
+        "count": 1,
+        "max": 29,
+        "mean": 29.0
+      },
+      "providerFirst": {
+        "count": 1,
+        "max": 22,
+        "mean": 22.0
+      },
+      "duration": {
+        "count": 2,
+        "max": 1493,
+        "mean": 1277.5
+      }
+    },
+    "process": {
+      "cpuSeconds": 6.66,
+      "cpuPercent": 8.4,
+      "sampleSeconds": 62.86,
+      "aliveSeconds": 62,
+      "rss": 150323200,
+      "rssPeak": 202375168,
+      "memoryUsed": 134471680,
+      "memoryLimit": 2147483648,
+      "memoryPeak": 202215424,
+      "memoryFree": 2013011968,
+      "cpuLimit": 3.0
+    }
+  },
+  "backup": {
+    "bytes": 18276406,
+    "offlineDrill": true,
+    "allChecksSeconds": 13.984,
+    "restoreSeconds": 2.906
+  },
+  "cleanup": {
+    "recent": true,
+    "durationMs": 2.36
+  },
+  "beforeRecovery": {
+    "app": {
+      "currentBytes": 140206080,
+      "peakBytes": 202215424,
+      "cpuSeconds": 10.375
+    },
+    "tls": {
+      "currentBytes": 9101312,
+      "peakBytes": 11972608,
+      "cpuSeconds": 0.847
+    },
+    "code": {
+      "currentBytes": 18579456,
+      "peakBytes": 27021312,
+      "cpuSeconds": 1.039
+    },
+    "voice": {
+      "currentBytes": 385740800,
+      "peakBytes": 391655424,
+      "cpuSeconds": 6.017
+    }
+  },
+  "database": {
+    "integrity": "ok",
+    "schema": 3,
+    "sqlite": "3.46.1",
+    "references": "ok",
+    "vault": "ok",
+    "sizeBytes": 18317312,
+    "originalFileMatches": true,
+    "oldSessionRejected": true
+  },
+  "restoredWatch": {
+    "baselinePreserved": true,
+    "schedulePreserved": true,
+    "selectedTotalChanged": true,
+    "notificationsAfterTwoChecks": 1
+  },
+  "afterRecovery": {
+    "app": {
+      "currentBytes": 109236224,
+      "peakBytes": 168030208,
+      "cpuSeconds": 4.159
+    },
+    "office": {
+      "currentBytes": 18362368,
+      "peakBytes": 23928832,
+      "cpuSeconds": 0.375
+    },
+    "tls": {
+      "currentBytes": 8835072,
+      "peakBytes": 11972608,
+      "cpuSeconds": 0.919
+    },
+    "code": {
+      "currentBytes": 19103744,
+      "peakBytes": 27021312,
+      "cpuSeconds": 1.2
+    },
+    "voice": {
+      "currentBytes": 385347584,
+      "peakBytes": 392376320,
+      "cpuSeconds": 6.198
+    }
+  },
+  "testVolumesRemoved": true
+}

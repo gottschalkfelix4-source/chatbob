@@ -16,6 +16,7 @@ from .item_pages import window
 from .policy import allowed, policy_local, principal, require
 from .task_delivery import actor, task_project, within_window
 from .task_delivery import router as delivery_router
+from .task_selection import check_selection, compare_selection
 
 router = APIRouter(prefix="")
 router.include_router(delivery_router)
@@ -36,6 +37,7 @@ class Rule(BaseModel):
     gap: Literal["skip", "next", "ask"] = "ask"
     missed: Literal["once", "skip"] = "once"
     changesOnly: bool = False
+    anchor: str | None = Field(default=None, min_length=1, max_length=220, strict=True)
     channel: Literal["internal", "email", "push"] = "internal"
     destination: str | None = Field(default=None, max_length=64)
     project: str | None = Field(default=None, min_length=1, max_length=64, strict=True)
@@ -223,6 +225,7 @@ class Task(BaseModel):
     title: str = Field(max_length=350, min_length=1)
     schedule: Rule
     source: str | None = Field(default=None, max_length=64)
+    sourceRev: int | None = Field(default=None, ge=1, strict=True)
     origin: str | None = Field(default=None, max_length=64)
     rev: int | None = None
     preview: str | None = Field(default=None, max_length=1024)
@@ -290,7 +293,9 @@ def remaining_dates(rule, stamp, reserved, moved, count=5, decisions=None):
 
 def cadence(rule):
     """Changing the title, delivery or source does not discard an agreed time."""
-    return rule.model_dump(exclude={"changesOnly", "channel", "destination", "project", "local", "missed"})
+    return rule.model_dump(
+        exclude={"changesOnly", "anchor", "channel", "destination", "project", "local", "missed"}
+    )
 
 
 def task_plan(c, p, task):
@@ -299,6 +304,12 @@ def task_plan(c, p, task):
     f = source_info(c, p, task.source)
     cfg = task.schedule
     project = task_project(c, p, cfg.project, task.source)
+    if cfg.anchor:
+        check(f and task.sourceRev, "Markierung mit Dateiversion auswählen.", 422)
+        check(f["rev"] == task.sourceRev, "Die Datei wurde geändert. Markierung erneut prüfen.", 409)
+        check_selection(c, p, f, cfg)
+    else:
+        check(task.sourceRev is None, "Markierung mit Dateiversion auswählen.", 422)
     old = None
     reserved = None
     moved = None
@@ -341,7 +352,7 @@ def task_plan(c, p, task):
         "owner": p.account["name"],
         "source": f,
         "local": cfg.local,
-        "schedule": cfg.model_dump(exclude={"project"} if not cfg.project else set()),
+        "schedule": cfg.model_dump(exclude={k for k in ("project", "anchor") if not getattr(cfg, k)}),
         "title": task.title,
         **dest,
     }
@@ -422,6 +433,7 @@ def move_task(oid: str, step: Literal["preview", "confirm"], body: Move, p: User
         rule = Rule(**decode(row["schedule"]))
         source = source_info(c, user, row["source"])
         project = task_project(c, user, rule.project, row["source"])
+        check_selection(c, user, source, rule)
         delivery = target(c, user, rule, source, True)
         try:
             wall = datetime.fromisoformat(body.start)
@@ -450,6 +462,7 @@ def move_task(oid: str, step: Literal["preview", "confirm"], body: Move, p: User
             "owner": user.account["name"],
             "zone": rule.zone,
             "source": source,
+            **({"anchor": rule.anchor} if rule.anchor else {}),
             "project": project,
             "move": move,
             "following": subsequent[0] if subsequent else None,
@@ -490,7 +503,9 @@ def save(oid: str, task: Task, p: User):
         detail = event_marker(data["source"]) if data["event"] else None
         if not data["event"] and task.schedule.changesOnly:
             # Compare the first scheduled check to the version the owner approved.
-            detail = "initial:" + data["source"]["hash"]
+            detail = "initial:" + (
+                str(data["source"]["rev"]) if task.schedule.anchor else data["source"]["hash"]
+            )
         if oid == "new":
             oid = digest("task:" + p.id + ":" + task.preview)[:32]
             check(
@@ -516,6 +531,7 @@ def save(oid: str, task: Task, p: User):
             previous = Rule(**decode(before["schedule"]))
             if (
                 before["source"] == task.source
+                and previous.anchor == task.schedule.anchor
                 and before["detail"]
                 and (
                     previous.repeat == task.schedule.repeat == "event"
@@ -570,8 +586,31 @@ def visible_source(c, p, source, project=None):
         return None
 
 
+def run_selection(c, p, task, rev, project, source=None):
+    """Resolve the selection that was in force at execution, not today's task."""
+    row = c.one(
+        "SELECT snapshot FROM task_versions WHERE task=? AND rev=?",
+        task,
+        rev,
+    )
+    if not row:
+        return None
+    snapshot = decode(row["snapshot"])
+    schedule = snapshot.get("schedule", {})
+    if (
+        not schedule.get("anchor")
+        or schedule.get("project") != project
+        or source
+        and source != snapshot.get("source")
+    ):
+        return None
+    info = visible_source(c, p, snapshot.get("source"), project)
+    return {**info, "anchor": schedule["anchor"]} if info else None
+
+
 def run_info(c, p, row, project=None):
     detail = decode(row["detail"])
+    location = None
     if detail.get("sourceRev"):
         note = c.one(
             "SELECT source FROM notifications WHERE id=? AND owner=? AND task=?",
@@ -579,13 +618,18 @@ def run_info(c, p, row, project=None):
             p.id,
             row["task"],
         )
-        if not note or not visible_source(c, p, note["source"], project):
+        if detail.pop("scoped", False):
+            location = run_selection(c, p, row["task"], row["rev"], project, note and note["source"])
+        if not location and (not note or not visible_source(c, p, note["source"], project)):
             detail.pop("sourceRev", None)
+            detail.pop("comparedRev", None)
     delivery = c.one(
         "SELECT state,reason,updated FROM task_outbox WHERE task=? AND due=?", row["task"], row["due"]
     )
     if detail.get("channel", "internal") != "internal" and not delivery and row["state"] == "done":
         delivery = {"state": "removed"}
+    if location:
+        row["file"] = {**location, "rev": detail["sourceRev"]}
     return {**row, "detail": detail, "delivery": delivery}
 
 
@@ -613,19 +657,35 @@ def task_file(oid: str, rev: int, p: User, owner: str | None = None):
         p = actor(c, p, owner)
         row = c.one("SELECT schedule,source FROM tasks WHERE owner=? AND id=? AND rev=?", p.id, oid, rev)
         check(row and row["source"] and task_visible(c, p, row), "Bezugsdatei nicht verfügbar", 404)
-        file = visible_source(c, p, row["source"])
+        rule = Rule(**decode(row["schedule"]))
+        file = visible_source(c, p, row["source"], rule.project)
         check(file, "Bezugsdatei nicht verfügbar", 404)
+        check_selection(c, p, file, rule)
+        if rule.anchor:
+            file["anchor"] = rule.anchor
         return file
 
 
 @router.get("/tasks/sources")
-def task_sources(p: User, owner: str, project: str | None = None, offset: int = 0):
+def task_sources(
+    p: User, owner: str, project: str | None = None, offset: int = 0, selected: str | None = None
+):
     """Return only the current owner's usable files and display metadata for the picker."""
     with db() as c:
         p = actor(c, p, owner)
         task_project(c, p, project)
         check(offset >= 0, "Ungültige Seite", 422)
         rows, total = window(c, p, "file", project, False, 250, offset)
+        more = offset + len(rows)
+        # A selection can point to an older file far beyond the first page.
+        # Check its live permissions on the first fetch and every refresh,
+        # without counting it towards pagination or exposing missing ids.
+        if selected and offset == 0 and not any(f["id"] == selected for f in rows):
+            try:
+                rows.append(require(c, p, selected, "file"))
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
         entries = [
             {
                 "id": f["id"],
@@ -638,8 +698,15 @@ def task_sources(p: User, owner: str, project: str | None = None, offset: int = 
             for f in rows
             if not f["expires"] and (not project or f["project"] == project) and allowed(c, p, f, "use")
         ]
-        more = offset + len(rows)
         return {"items": entries, "offset": more if more < total else None}
+
+
+def public_snapshot(c, p, snapshot):
+    source = snapshot.pop("source", None)
+    cfg = snapshot["schedule"]
+    if cfg.get("anchor") and not visible_source(c, p, source, cfg.get("project")):
+        cfg.pop("anchor")
+    return snapshot
 
 
 @router.get("/tasks")
@@ -662,6 +729,8 @@ def tasks(p: User, owner: str | None = None, project: str | None = None):
             except HTTPException:
                 continue
             info = visible_source(c, p, r["source"])
+            if not info:
+                cfg.pop("anchor", None)
             rows = c.all("SELECT * FROM runs WHERE task=? ORDER BY executed DESC LIMIT 50", r["id"])
             versions = c.all("SELECT * FROM task_versions WHERE task=? ORDER BY rev DESC LIMIT 25", r["id"])
             out.append(
@@ -679,7 +748,7 @@ def tasks(p: User, owner: str | None = None, project: str | None = None):
                             "action": v["action"],
                             "rev": v["rev"],
                             "changed": v["changed"],
-                            **{k: x for k, x in decode(v["snapshot"]).items() if k != "source"},
+                            **public_snapshot(c, p, decode(v["snapshot"])),
                         }
                         for v in versions
                     ],
@@ -728,7 +797,12 @@ def execute(c, r, due, stamp, manual=False):
             target(c, user, cfg, f)
         if f:
             evidence["sourceRev"] = f["rev"]
-            if event:
+            if cfg.anchor:
+                if event and not manual and event_marker(f) == r["detail"]:
+                    return
+                state, detail = compare_selection(c, user, f, cfg, r["detail"], evidence)
+                evidence["scoped"] = True
+            elif event:
                 detail = event_marker(f)
                 if not manual and detail == r["detail"]:
                     return
@@ -755,7 +829,13 @@ def execute(c, r, due, stamp, manual=False):
             detail = event_marker(source_info(c, user, r["source"]))
     except HTTPException:
         state = "failed"
-        evidence["reason"] = "Berechtigung, Bezugsdatei, Ziel, Kontingent oder Zeitplan prüfen."
+        for key in ("sourceRev", "comparedRev", "scoped"):
+            evidence.pop(key, None)
+        evidence["reason"] = (
+            "Berechtigung, Bezugsdatei, Markierung, Ziel oder Zeitplan prüfen."
+            if cfg.anchor
+            else "Berechtigung, Bezugsdatei, Ziel, Kontingent oder Zeitplan prüfen."
+        )
         detail = None
     if (state in ("done", "failed") or "timeChoice" in evidence) and not (
         cfg.project and state == "failed"
@@ -905,6 +985,7 @@ def task_action(
                 )
             else:
                 f = source_info(c, p, row["source"])
+                check_selection(c, p, f, rule)
                 target(c, p, rule, f, True)
                 if action == "resume":
                     dates, moved = remaining_dates(rule, stamp, reserved, moved, count=1)
@@ -913,6 +994,8 @@ def task_action(
                     next_at = dates[0] if dates else None
                     if rule.repeat == "event":
                         c.run("UPDATE tasks SET detail=? WHERE id=?", event_marker(f), oid)
+                    elif rule.anchor and rule.changesOnly and not row["detail"]:
+                        c.run("UPDATE tasks SET detail=? WHERE id=?", "initial:" + str(f["rev"]), oid)
                 else:
                     check(rule.repeat != "event", "Dateiereignisse können nur pausiert werden", 422)
                     minutes = body.get("minutes", 10)
@@ -946,7 +1029,7 @@ def remove_task(oid: str, p: User, rev: int | None = None, owner: str | None = N
 
 def notification_item(c, p, item):
     run = c.one(
-        """SELECT due,detail FROM runs WHERE task=? AND executed=?
+        """SELECT due,rev,detail FROM runs WHERE task=? AND executed=?
       AND json_extract(detail,'$.notification')=?""",
         item["task"],
         item["created"],
@@ -959,7 +1042,15 @@ def notification_item(c, p, item):
         if info:
             item["file"] = info
             if run:
-                item["sourceRev"] = decode(run["detail"]).get("sourceRev")
+                detail = decode(run["detail"])
+                item["sourceRev"] = detail.get("sourceRev")
+                if detail.get("scoped"):
+                    project = (item.get("project") or {}).get("id")
+                    location = run_selection(c, p, item["task"], run["rev"], project, item["source"])
+                    if location:
+                        item["file"] = location
+                        if detail.get("comparedRev"):
+                            item["comparedRev"] = detail["comparedRev"]
         else:
             item.update(text="Datei nicht mehr verfügbar", source=None)
     return item

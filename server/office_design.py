@@ -19,8 +19,9 @@ from pptx.oxml.ns import qn as pqn
 from pptx.util import Pt
 
 from .db import check
-from .sheet_design import INK, PALETTES, WHITE, split_design
-from .word_content import parts
+from .document_sources import selected_text
+from .sheet_design import INK, PALETTES, WHITE, design_scope, split_design
+from .word_content import parts, selection
 
 _HEADERS = {colors.header for colors in PALETTES.values()}
 _ACCENTS = {colors.accent for colors in PALETTES.values()}
@@ -56,8 +57,12 @@ _SKIP_TABLE = _SKIP_WORD | {qn("w:" + tag) for tag in ("tbl", "hyperlink", "vMer
 def split_text_design(ops):
     edits, design = split_design(ops)
     if design:
+        scope = design_scope(ops)
         check(
-            all(item.get("op", "set") == "set" for item in edits),
+            all(
+                item.get("op", "set") == "set" and (not scope or item.get("target") == scope)
+                for item in edits
+            ),
             "Ein Design nur mit Text- oder Wertänderungen kombinieren",
             422,
         )
@@ -129,7 +134,7 @@ def project_word_fills(before, after, ops, signature):
     Existing tables keep their original sequence and cell properties.
     """
     _, name = split_text_design(ops)
-    if not name:
+    if not name or design_scope(ops):
         return
     old = list(before.iter(qn("w:tc")))
     new = list(after.iter(qn("w:tc")))
@@ -234,12 +239,68 @@ def _word_text(p, colors, first):
     return True
 
 
-def word(doc, name):
+def _word_mark(p, key, scope, colors):
+    """Split only ordinary text runs, retaining the text and all other run attributes."""
+    _, text, start, end = selected_text(scope, "document", [{"anchor": key, "raw": p.text}])
+    check(text[start:end].strip(), "Text markieren", 422)
+    for run in selection(p, {"start": start, "end": end, "before": text[start:end]}):
+        props = run._r.get_or_add_rPr()
+        shade = props.find(qn("w:shd"))
+        check(
+            not run._r.xpath(".//w:highlight|.//w:vanish|.//w:webHidden")
+            and (shade is None or shade.get(qn("w:fill")) in _STRIPES and set(shade.attrib) <= _PLAIN),
+            "Bestehende Hervorhebung in Word prüfen.",
+            422,
+        )
+        if shade is None:
+            shade = OxmlElement("w:shd")
+            props.insert_element_before(
+                shade, "w:fitText", "w:vertAlign", "w:rtl", "w:cs", "w:em", "w:lang", "w:rPrChange"
+            )
+        shade.set(qn("w:val"), "clear")
+        shade.set(qn("w:fill"), colors.stripe)
+        run.font.color.rgb = WordRGB.from_string(colors.header)
+
+
+def word_marks(p):
+    if not p._p.xpath("./w:r/w:rPr/w:shd"):
+        return []
+    marks, start = [], 0
+    for run in p.iter_inner_content():
+        end = start + len(run.text)
+        if isinstance(run, Run) and start < end:
+            shade = run._r.find("./" + qn("w:rPr") + "/" + qn("w:shd"))
+            fill = _value(shade, "w:fill")
+            ink = _value(run._r.find("./" + qn("w:rPr") + "/" + qn("w:color")))
+            if fill in _STRIPES and ink in _HEADERS:
+                if (
+                    marks
+                    and marks[-1]["end"] == start
+                    and (marks[-1]["ink"], marks[-1]["fill"]) == (ink, fill)
+                ):
+                    marks[-1]["end"] = end
+                else:
+                    marks.append({"start": start, "end": end, "ink": ink, "fill": fill})
+        start = end
+    return marks
+
+
+def word(doc, name, scope=None):
     colors = PALETTES[name]
     changed = False
-    for _, p, kind, _ in parts(doc):
+    for key, p, kind, _ in parts(doc):
+        if scope:
+            if key != scope.partition(" · ")[0]:
+                continue
+            if scope != key and kind in ("paragraph", "table"):
+                _word_mark(p, key, scope, colors)
+                return
+            if kind == "paragraph" and _word_text(p, colors, True):
+                return
+            break
         if kind == "paragraph" and _word_text(p, colors, not changed):
             changed = True
+    check(not scope, "Einen einfachen Absatz oder Text im Dokument markieren.", 422)
     for cell, props, fill, ink in _table_colors(doc._element, colors):
         _shade(props, fill)
         for node in cell.iter(qn("w:r")):
@@ -257,7 +318,8 @@ def _value(node, field="w:val"):
 def word_preview(p, table):
     """Read literal values only. Keep the metadata separate from text anchors."""
     props = p._p.find(qn("w:pPr"))
-    run = p._p.find("./" + qn("w:r") + "/" + qn("w:rPr"))
+    # The ink of a highlighted prefix belongs to that run, not the paragraph.
+    run = next(iter(p._p.xpath("./w:r/w:rPr[not(w:shd)]")), None)
     ink = _value(run.find(qn("w:color"))) if run is not None else None
     if table:
         cell = p._p.getparent()
@@ -437,10 +499,13 @@ def _over_artwork(obj, artwork):
     return any(x < r and y < b and right > l and bottom > t for l, t, r, b in artwork)
 
 
-def slides(deck, name):
+def slides(deck, name, scope=None):
     colors = PALETTES[name]
     changed = False
     for slide in deck.slides:
+        sid = "S" + str(slide.slide_id)
+        if scope and scope.partition(".")[0] != sid:
+            continue
         background = _background(slide)
         if background is False or background and background not in _LIGHT | {"F8FAFC"}:
             continue
@@ -457,8 +522,17 @@ def slides(deck, name):
         painted = False
         title = slide.shapes.title
         for obj in slide.shapes:
+            if scope and scope != f"{sid}.{obj.shape_id}":
+                continue
             if _over_artwork(obj, artwork):
                 continue
+            if scope:
+                if _slide_text(obj, obj == title, colors):
+                    if obj != title:
+                        _flat(obj.fill, colors.stripe)
+                        _write_text(obj.text_frame, colors.header)
+                    return
+                break
             if obj.has_table:
                 painted |= _slide_table(obj, colors)
             elif _slide_text(obj, obj == title, colors):
@@ -506,16 +580,51 @@ def shape_preview(obj, item, appearance):
         appearance[key] = style
 
 
-def verified_ops(after, ops):
+def verified_ops(before, after, ops):
     """Require evidence of the requested palette in the independently reopened view."""
     edits, name = split_text_design(ops)
     if name:
         colors = PALETTES[name]
+        scope = design_scope(ops)
+        appearance = after.get("appearance", {})
+        if scope:
+            key = scope.partition(" · ")[0]
+            old = before.get("appearance", {})
+            check(
+                all(old.get(k) == appearance.get(k) for k in old.keys() | appearance.keys() if k != key),
+                "Gestaltung außerhalb der Auswahl verändert",
+                409,
+            )
+            appearance = {key: appearance.get(key, {})}
+            if key != scope:
+                _, text, start, end = selected_text(scope, "document", after["anchors"])
+
+                def outside(style):
+                    return [
+                        (max(a, m["start"]), min(b, m["end"]), m["ink"], m["fill"])
+                        for m in style.get("marks", ())
+                        for a, b in ((0, start), (end, len(text)))
+                        if max(a, m["start"]) < min(b, m["end"])
+                    ]
+
+                check(
+                    outside(old.get(key, {})) == outside(appearance[key])
+                    and any(
+                        m["start"] <= start
+                        and m["end"] >= end
+                        and m["fill"] == colors.stripe
+                        and m["ink"] == colors.header
+                        for m in appearance[key].get("marks", ())
+                    ),
+                    "Hervorhebung der Textstelle konnte nicht bestätigt werden",
+                    409,
+                )
+                return edits
         check(
             any(
                 style.get("ink") in {colors.header, colors.accent}
                 or style.get("fill") in {colors.stripe, colors.header}
-                for style in after.get("appearance", {}).values()
+                for style in appearance.values()
             ),
             "Angefordertes Design konnte nicht bestätigt werden",
             409,

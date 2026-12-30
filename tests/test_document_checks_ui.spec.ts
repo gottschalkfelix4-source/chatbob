@@ -79,7 +79,11 @@ test("T11 · versioned cell references, draft isolation and direct return", asyn
   await expect(price).toBeVisible();
   await expect(count).toBeVisible();
   const difference = p.locator(".documentSources .sourceDifference");
+  await expect(difference).toContainText("Lokal nachgerechnet");
   await expect(difference).toContainText("+60,00 €");
+  await expect(difference).toContainText(
+    "Einzelpreis 150,00 € → 165,00 € · Menge 4 (unverändert)",
+  );
   await expect(difference).toContainText("4 × (165,00 € − 150,00 €)");
   await expect(difference).toContainText("Kosten.xlsx · v1 → v2 · Planung!D5");
   await difference.scrollIntoViewIfNeeded();

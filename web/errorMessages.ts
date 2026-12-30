@@ -1,6 +1,56 @@
 // Match only diagnostics produced by Chatbob. Do not send text elsewhere, guess
 // at unknown errors or rewrite names, file contents or provider messages.
 const english: Record<string, string> = {
+  "Für bedingte Formatierung einen Bereich markieren und eine einzelne Zahl mit Vergleich nennen.":
+    "For conditional formatting, select a range and specify one comparison with a numeric threshold.",
+  "Die vorgeschlagene Regel passt nicht zum Auftrag. Die Datei ist unverändert.":
+    "The proposed rule does not match your request. The file is unchanged.",
+  "Berechtigung, Bezugsdatei, Ziel, Kontingent oder Zeitplan prüfen.":
+    "Check permissions, source file, destination, quota or schedule.",
+  "Schwellenwert, Vergleich und Farbe prüfen.":
+    "Check the threshold, comparison and colour.",
+  "Bedingte Formatierung geändert. Regel erneut öffnen.":
+    "Conditional formatting changed. Open the rule again.",
+  "Weitere bedingte Formatierungen in Excel prüfen.":
+    "Check additional conditional formatting in Excel.",
+  "Der Bereich überschneidet sich mit einer Regel. Vorhandene Regel bearbeiten oder einen anderen Bereich wählen.":
+    "An existing rule overlaps this range. Edit it or choose a different range.",
+  "Zu viele Zellen mit bedingter Formatierung.":
+    "Too many cells with conditional formatting.",
+  "Zu viele bedingte Formatierungen auf dem Blatt.":
+    "Too many rules on this sheet.",
+  "Markierung mit Dateiversion auswählen.":
+    "Select a location on a saved file version.",
+  "Die Datei wurde geändert. Markierung erneut prüfen.":
+    "The file has changed. Please check the selection again.",
+  "Markierte Stelle nicht verfügbar. Datei öffnen und erneut auswählen.":
+    "The selected location is unavailable. Reopen the file and select it again.",
+  "Nur neu berechenbare Formeln können auf Änderungen geprüft werden.":
+    "Only recalculable formulas can be checked for changes.",
+  "Berechtigung, Bezugsdatei, Markierung, Ziel oder Zeitplan prüfen.":
+    "Check access, file, selection, destination or schedule.",
+  "Bitte die gewünschte Stelle öffnen und markieren.":
+    "Open the file and select the target first.",
+  "Die genannte Adresse und die Markierung müssen übereinstimmen.":
+    "The specified address must match the selection.",
+  "Zum Gestalten Zellen, einen Absatz, eine Textstelle in Word oder ein ganzes Folientextfeld markieren.":
+    "Select cells, a paragraph, a Word text passage or a full slide text box to format.",
+  "Den Wortlaut und die Hervorhebung einer Textstelle nacheinander ändern.":
+    "Edit the text and its highlighting in separate steps.",
+  "Verbundene Zellen können hier nicht einzeln gestaltet werden.":
+    "Merged cells cannot be formatted individually here.",
+  "Mindestens eine ausgefüllte Zelle markieren.":
+    "Select at least one non-empty cell.",
+  "Einen einfachen Absatz oder Text im Dokument markieren.":
+    "Select a plain paragraph or text in the document.",
+  "Bestehende Hervorhebung in Word prüfen.":
+    "Check the existing highlight in Word.",
+  "Gestaltung außerhalb der Auswahl verändert":
+    "Formatting outside the selection changed",
+  "Hervorhebung der Textstelle konnte nicht bestätigt werden":
+    "Could not verify the highlighted passage",
+  "Angefordertes Design konnte nicht bestätigt werden":
+    "Could not verify the requested formatting",
   "Kein Zugriff": "Access denied",
   "Anmeldung erforderlich": "Sign in to continue",
   "Sitzung beendet": "Your session has ended",

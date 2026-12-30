@@ -133,21 +133,24 @@ class Insertion:
                 )
             if sheet.title == self.sheet:
                 rule.sqref = MultiCellRange(self._ranges(rule.sqref))
-        # Keep simple numeric rules, including Chatbob's threshold highlight.
+        # Move the relative origin of a Chatbob condition with its target.
+        from .sheet_rules import describe, expression
+
         rules = sheet.conditional_formatting._cf_rules
         pairs = list(rules.items())
         rules.clear()
         for key, entries in pairs:
-            check(
-                all(
-                    e.type == "cellIs" and all(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", v) for v in e.formula)
-                    for e in entries
-                ),
-                _UNSUPPORTED,
-                409,
-            )
+            previous = str(key.sqref)
             if sheet.title == self.sheet:
                 key.sqref = MultiCellRange(self._ranges(key.sqref))
+            for entry in entries:
+                if entry.type == "cellIs" and all(
+                    re.fullmatch(r"[+-]?\d+(?:\.\d+)?", v) for v in entry.formula
+                ):
+                    continue
+                safe = describe(previous, entry)
+                check(safe and len(key.sqref.ranges) == 1, _UNSUPPORTED, 409)
+                entry.formula = [expression(str(key.sqref), safe["comparison"], safe["threshold"])]
             rules[key] = entries
         for chart in sheet._charts:
             self._chart(chart, sheet.title)

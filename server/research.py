@@ -9,7 +9,7 @@ import unicodedata
 from collections import defaultdict
 from ipaddress import ip_address
 from typing import Literal
-from urllib.parse import parse_qsl, unquote, urlencode, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, HTTPException
@@ -100,8 +100,8 @@ def clean_text(value, n=480):
     return " ".join(re.sub(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", " ", value).split())[:n]
 
 
-def wants_web(text):
-    """Only explicit web requests, public links and clearly time-sensitive questions."""
+def wants_web(text, *, document=False):
+    """Require an explicit lookup or URL when there is a document to consult."""
     value = text.strip().lower()
     if re.search(
         r"\b(?:(?:ohne|keine?|nicht)(?: im| das| dem| ins)? (?:web(?:suche)?|internet(?:suche)?|netz|online|recherche)"
@@ -110,14 +110,22 @@ def wants_web(text):
         value,
     ):
         return False
+    if URL.search(value) or re.search(
+        r"\b(?:durchsuche? (?:das )?(?:web|internet)|websuche|internetsuche|google mal|"
+        r"(?:such(?:e)?|finde|prüfe|recherchiere|schau|guck|sieh|schlage|suche nach|vergleiche?)\b.{0,65}?"
+        r"\b(?:im (?:web|internet|netz)|online|internet|auf google)|"
+        r"(?:look up|compare|search)\b.{0,65}?\b(?:online|on the (?:web|internet))|"
+        r"recherchier(?:e|en)?|search (?:the )?(?:web|internet|online)|browse the web)\b",
+        value,
+    ):
+        return True
+    # "Aktueller Stand" and "look up the latest value in D5" refer to a
+    # document version. Do not send search terms or reserve a search budget.
+    if document:
+        return False
     return bool(
-        URL.search(value)
-        or re.search(
-            r"\b(?:durchsuche? (?:das )?(?:web|internet)|websuche|internetsuche|google mal|"
-            r"(?:such(?:e)?|finde|prüfe|recherchiere|schau|guck|sieh|schlage|suche nach)\b.{0,65}?"
-            r"\b(?:im (?:web|internet|netz)|online|internet|auf google)|"
-            r"recherchier(?:e|en)?|search (?:the )?(?:web|internet|online)|look up|browse the web|"
-            r"aktuell(?:e|er|es|en|em)?|neueste[nrs]?|neuste[nrs]?|tagesaktuell|"
+        re.search(
+            r"\b(?:look up|aktuell(?:e|er|es|en|em)?|neueste[nrs]?|neuste[nrs]?|tagesaktuell|"
             r"wetter(?:vorhersage|bericht)?|nachrichtenlage|schlagzeilen|news|latest|weather|headlines|"
             r"(?:kurs|preis|wetter|ergebnisse|nachrichten|spielplan|spielstand) (?:von |für )?(?:heute|morgen))\b",
             value,
@@ -479,6 +487,7 @@ def prepare_search(c, p, ctx, body):
         labels.append(f"{len(saved)} gespeicherte Belege an das Modell · ohne erneuten Abruf")
     builtin = services.get("search", {}).get("profile") == "builtin"
     calls = len(services)
+    public_hosts = []
     if builtin:
         from .builtin_search import targets
 
@@ -486,6 +495,8 @@ def prepare_search(c, p, ctx, body):
         check(destinations, "Keine Suchdienste für diese Filter verfügbar", 422)
         calls += len(destinations) - 1
         labels.extend(destinations)
+        if not (opts.social or opts.urls or opts.connector or saved):
+            public_hosts = list(dict.fromkeys(urlsplit(target).netloc for target in destinations))
     if pages and opts.fulltext and opts.web:
         labels.append(f"öffentliche HTTPS-Originalseiten · maximal {pages}")
     if opts.connector:
@@ -514,8 +525,13 @@ def prepare_search(c, p, ctx, body):
         labels.append(f"Abrufe pro Modell · {count} getrennte Läufe")
     return {
         "target": " · ".join(labels),
+        **({"publicHosts": public_hosts} if public_hosts else {}),
         "builtin": builtin,
-        "quick": builtin and safe_quick_search(body, opts) and not ctx["project"] and not ctx["temporary"],
+        "quick": builtin
+        and not ctx["files"]  # includes the prior attachment when continueFiles is on
+        and safe_quick_search(body, opts)
+        and not ctx["project"]
+        and not ctx["temporary"],
         "queries": queries,
         "services": services,
         "options": opts.model_dump(),
@@ -922,25 +938,52 @@ def conflicts(items):
     return output[:6]
 
 
-def fit_sources(items):
-    # The chat planner reserves 6,000 UTF-8 bytes for evidence and citation instructions.
+MAX_SOURCE_BYTES = 5450
+EVIDENCE_FRAMING = 550  # citation instructions, evidence prefix and message overhead
+
+
+def reserve_evidence(plan, models, used, output):
+    """Reserve the same bounded evidence space for every approved comparison target."""
+    from .model_catalog import effective_limits
+
+    size = MAX_SOURCE_BYTES
+    for model, connection in models:
+        limits = effective_limits(model["meta"], connection["meta"])
+        # Leave room for a useful reply. Explicit output limits and separate
+        # input caps still apply in parameters(), before any external request.
+        reply = output or min(limits["output"], 1024)
+        capacity = limits["context"] - reply
+        if limits["input"]:
+            capacity = min(capacity, limits["input"])
+        size = min(size, capacity - used - EVIDENCE_FRAMING)
+    if size < MAX_SOURCE_BYTES:
+        # Don't squeeze out the evidence to make an oversized prompt pass.
+        size = max(1024, size)
+        plan["sourceBytes"] = size
+        plan["quick"] = False
+    return EVIDENCE_FRAMING + size
+
+
+def fit_sources(items, budget=MAX_SOURCE_BYTES):
+    # Measure the exact UTF-8 JSON sent to the model, including escaped characters.
     selected = []
     for s in items:
-        if len(encode([*selected, {**s, "text": s["text"][:80]}]).encode()) > 5450:
+        if len(encode([*selected, {**s, "text": s["text"][:80]}]).encode()) > budget:
             continue
         selected.append({**s, "text": s["text"][:80]})
     for n, item in enumerate(selected):
-        remaining = (5450 - len(encode(selected).encode())) // (len(selected) - n)
+        remaining = (budget - len(encode(selected).encode())) // (len(selected) - n)
         full = next(s["text"] for s in items if s["url"] == item["url"])
         tail = full[len(item["text"]) :].encode()[:remaining].decode("utf-8", "ignore")
         item["text"] += tail
-        while len(encode(selected).encode()) > 5450:
+        while len(encode(selected).encode()) > budget:
             item["text"] = item["text"][:-1]
     return selected
 
 
 async def investigate(p, ctx, body, guard, progress):
     plan = ctx["search"]
+    source_bytes = plan.get("sourceBytes", MAX_SOURCE_BYTES)
     opts = options(plan["options"])
     opts._builtin = plan.get("builtin", False)
     deep = plan.get("deep", False)
@@ -954,7 +997,7 @@ async def investigate(p, ctx, body, guard, progress):
     flow = _active[ctx["jid"]] = Flow(plan, opts)
 
     def packet(*, intermediate=False):
-        sources = fit_sources(accepted)
+        sources = fit_sources(accepted, source_bytes)
         if intermediate:
             # A revoked or expired connector must leave no excerpt or derived
             # numeric claims in interrupted progress packets or their exports.
@@ -1002,7 +1045,7 @@ async def investigate(p, ctx, body, guard, progress):
             return
         # A long URL or title may exhaust the model's byte budget. Never count
         # an invisible citation toward the source limit or against later entries.
-        if len(fit_sources([*accepted, item])) <= len(accepted):
+        if len(fit_sources([*accepted, item], source_bytes)) <= len(accepted):
             unavailable(item["origin"], "Beleg überschreitet das Textbudget")
             return
         if url:

@@ -149,6 +149,19 @@ export function focusTrigger() {
   return id ? document.getElementById(id) : active;
 }
 export const ModalOpener = createContext<HTMLElement | null>(null);
+
+// Radix can finish closing after the user has already moved to another
+// control. Only restore the opener if the outgoing layer still owns focus.
+export function focusMoved(event: Event) {
+  const active = document.activeElement;
+  return (
+    active !== null &&
+    active !== document.body &&
+    event.target instanceof Element &&
+    !event.target.contains(active)
+  );
+}
+
 export function Modal({
   title,
   close,
@@ -181,6 +194,7 @@ export function Modal({
           aria-describedby={description ? descriptionId : undefined}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
+            if (focusMoved(e)) return;
             if (restoreFocus && !restoreFocus()) return;
             if (document.activeElement?.closest('[role="dialog"]')) return;
             const el = focus.current;

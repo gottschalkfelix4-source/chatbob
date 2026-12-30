@@ -291,6 +291,31 @@ def standalone(c):
     c.execute("VACUUM")
 
 
+def remember_watch_versions(c: sqlite3.Connection):
+    """Keep only the identity of revisions used by file watches in the policy copy."""
+    c.execute("""
+        CREATE TABLE recovery_watch_versions(
+            object TEXT NOT NULL, rev INTEGER NOT NULL, created INTEGER NOT NULL, hash TEXT NOT NULL,
+            PRIMARY KEY(object,rev)
+        ) WITHOUT ROWID
+    """)
+    c.execute("""
+        INSERT OR IGNORE INTO recovery_watch_versions
+        SELECT v.object,v.rev,v.created,v.hash FROM tasks t JOIN versions v ON v.object=t.source
+        WHERE (json_extract(t.schedule,'$.anchor') IS NOT NULL OR json_extract(t.schedule,'$.repeat')='event')
+        AND t.detail IN ('file:'||v.object||':'||v.rev,'initial:'||v.rev)
+    """)
+    if c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_versions'").fetchone():
+        c.execute("""
+            INSERT OR IGNORE INTO recovery_watch_versions
+            SELECT v.object,v.rev,v.created,v.hash FROM runs r
+            JOIN task_versions t ON t.task=r.task AND t.rev=r.rev
+            JOIN versions v ON v.object=json_extract(t.snapshot,'$.source')
+              AND v.rev IN (json_extract(r.detail,'$.sourceRev'),json_extract(r.detail,'$.comparedRev'))
+            WHERE json_extract(r.detail,'$.scoped')=1
+        """)
+
+
 def snapshot(source: Path, output_db: Path, policy=False) -> int:
     with closing(readonly(source)) as live, closing(staging(output_db)) as copy:
         # Keep a read transaction at one SQLite snapshot, including pages still in WAL.
@@ -308,6 +333,7 @@ def snapshot(source: Path, output_db: Path, policy=False) -> int:
                     "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)
                 ).fetchone():
                     copy.execute(f"DELETE FROM {table}")
+            remember_watch_versions(copy)
             copy.execute("DELETE FROM versions")
             copy.execute("DELETE FROM jobs")
             copy.execute("DELETE FROM audit")
@@ -372,6 +398,56 @@ def verify(path: Path, passphrase: bytes, *, policy=False) -> dict:
                     "Fremder Arbeitsbereich.",
                 )
                 return log_event(live, "policy_verify" if policy else "verify", path, stamp)
+
+
+def reconcile_file_watches(c: sqlite3.Connection):
+    """Keep the execution ledger without reusing missing document revisions.
+
+    The permissions checkpoint can be newer than the file backup. A new edit
+    in the restored slot may later reuse a missing number. Detach the link
+    now, while we can still tell the two histories apart. After two restores
+    the archive can even contain the same revision in a different history.
+    """
+    c.execute("""CREATE TEMP TABLE verified_watch_versions(
+        object TEXT NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY(object,rev)
+    ) WITHOUT ROWID""")
+    if c.execute("""
+        SELECT 1 FROM fresh.sqlite_schema WHERE type='table' AND name='recovery_watch_versions'
+    """).fetchone():
+        c.execute("""
+            INSERT INTO verified_watch_versions
+            SELECT v.object,v.rev FROM fresh.recovery_watch_versions w
+            JOIN main.versions v USING(object,rev,created,hash)
+        """)
+    # Older standalone checkpoints have no proof. Do not silently link a
+    # checked occurrence to an unrelated version with the same number.
+    c.execute("""
+        UPDATE runs SET detail=json_set(
+            json_remove(detail,'$.scoped','$.sourceRev','$.comparedRev'),
+            '$.reason','Dateistand bei der Wiederherstellung nicht verfügbar.')
+        WHERE json_extract(detail,'$.scoped')=1 AND NOT EXISTS (
+            SELECT 1 FROM task_versions t JOIN verified_watch_versions v ON
+              v.object=json_extract(t.snapshot,'$.source') AND v.rev=json_extract(runs.detail,'$.sourceRev')
+            WHERE t.task=runs.task AND t.rev=runs.rev AND (
+              json_extract(runs.detail,'$.comparedRev') IS NULL OR EXISTS (
+                SELECT 1 FROM verified_watch_versions b WHERE b.object=v.object
+                  AND b.rev=json_extract(runs.detail,'$.comparedRev')
+              )
+            )
+        )
+    """)
+    # Resuming is an explicit choice of a new baseline. A restored file must
+    # neither trigger an event by itself nor suppress the next real edit.
+    c.execute("""
+        UPDATE tasks SET state=CASE WHEN state='active' THEN 'paused' ELSE state END,
+                         next=NULL,detail=NULL
+        WHERE source IS NOT NULL AND detail IS NOT NULL AND (
+          json_extract(schedule,'$.anchor') IS NOT NULL OR json_extract(schedule,'$.repeat')='event'
+        ) AND NOT EXISTS (
+          SELECT 1 FROM verified_watch_versions v WHERE v.object=tasks.source
+            AND tasks.detail IN ('file:'||v.object||':'||v.rev,'initial:'||v.rev)
+        )
+    """)
 
 
 def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
@@ -555,6 +631,7 @@ def reconcile(c: sqlite3.Connection, policy_db: Path, *, offline=False):
             UPDATE tasks SET state='failed',next=NULL,detail=NULL
             WHERE source IS NOT NULL AND source NOT IN (SELECT id FROM main.resources)
         """)
+        reconcile_file_watches(c)
         c.execute("""
             UPDATE tasks SET state='failed',next=NULL,detail=NULL
             WHERE json_extract(schedule,'$.project') IS NOT NULL AND NOT EXISTS (

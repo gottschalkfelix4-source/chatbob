@@ -331,14 +331,23 @@
   }
 }
 .designSummary {
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
   font-size: 0.9rem;
 }
 .designSummary > span {
+  flex: none;
   width: 1.15rem;
   height: 1.15rem;
   border: 1px solid #8888;
   border-radius: 0.35rem;
+}
+.reviewItem:has(.designSummary) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }

@@ -233,7 +233,8 @@ body {
 }
 .chat .composer textarea:placeholder-shown {
   overflow: hidden;
-  white-space: nowrap;
+  /* Keep a one-line hint without WebKit rewriting spaces on first input. */
+  white-space: pre;
   text-overflow: ellipsis;
 }
 .chat .composer textarea::placeholder {
@@ -890,6 +891,22 @@ body {
 }
 .transferBody small {
   display: block;
+}
+.transferQueries {
+  margin: 4px 0 7px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+.transferQueries bdi {
+  display: block;
+}
+.transferBody .transferTargets,
+.transferBody .transferLimit {
+  margin-block: 4px;
+}
+.transferBody small b {
+  color: var(--ink);
+  font-weight: 550;
 }
 .transferBody details {
   font-size: 13px;

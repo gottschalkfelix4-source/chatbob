@@ -30,11 +30,20 @@ try {
   const info = await page.evaluate(() => ({
     secure: window.isSecureContext,
     microphoneAPI: typeof navigator.mediaDevices?.getUserMedia === "function",
+    setupScripts: performance
+      .getEntriesByType("resource")
+      .filter((entry) => new URL(entry.name).pathname.endsWith(".js"))
+      .map((entry) => ({
+        file: new URL(entry.name).pathname.split("/").at(-1),
+        bytes: entry.decodedBodySize,
+      })),
     appScript: Array.from(document.scripts).some((script) =>
       script.src.startsWith(location.href + "assets/"),
     ),
   }));
   assert(info.secure && info.microphoneAPI && info.appScript);
+  assert(info.setupScripts.length > 0);
+  assert(!info.setupScripts.some(({ file }) => /^Workspace-/.test(file)));
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ chromium: browser.version(), ...info }));
 } finally {

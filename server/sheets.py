@@ -10,7 +10,6 @@ import openpyxl as xl
 from fastapi import HTTPException
 from lxml import etree as ET
 from openpyxl.chart import BarChart, LineChart, PieChart, Reference
-from openpyxl.formatting.rule import CellIsRule
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -18,7 +17,7 @@ from openpyxl.utils import get_column_letter
 from .db import check
 from .fileguard import xml
 from .formula import Calculator, addresses, bounds, safe, split_ref
-from .sheet_design import design_book, first_stripe, split_sheet_design
+from .sheet_design import design_book, design_scope, first_stripe, split_sheet_design
 from .sheet_sort import sort_records
 from .sheet_structure import Insertion
 from .table_growth import coordinates, extend_charts, growth_limit
@@ -124,6 +123,8 @@ def rename_chart(sheet, number, value):
 
 
 def render_book(raw):
+    from .sheet_rules import render_rules
+
     book = xl.load_workbook(io.BytesIO(raw), keep_links=False)
     calc = Calculator(book, trace=True)
     check(
@@ -195,6 +196,10 @@ def render_book(raw):
                 if status:
                     text += " (nicht neu berechnet)"
                 record = {"anchor": title, "text": text, "raw": rawval}
+                if c.data_type == "f":
+                    record["calculation"] = status or "verified"
+                    if status is None and type(display) not in (float, int):
+                        record["result"] = display
                 if status is None and type(display) in (float, int):
                     if c.data_type == "f":
                         record["numeric"] = display
@@ -267,6 +272,7 @@ def render_book(raw):
                 if len(choices) == 64:
                     break
         tab_color = s.sheet_properties.tabColor
+        conditions = render_rules(s, cells, out["warnings"])
         out["sheets"].append(
             {
                 "name": s.title,
@@ -291,6 +297,7 @@ def render_book(raw):
                     if dim.height and math.isfinite(dim.height)
                 },
                 "choices": choices,
+                **({"conditions": conditions} if conditions else {}),
             }
         )
     return out
@@ -478,12 +485,23 @@ def _extend_column(sheet, table, label):
 
 
 def edit_book(raw, ops, *, extend=None, table=None):
+    original_ops = ops
     ops, design = split_sheet_design(ops)
+    scope = design_scope(original_ops)
     book = xl.load_workbook(io.BytesIO(raw), keep_links=False, rich_text=True)
+    if scope:
+        from .document_sources import selection_cells
+
+        targets = set(selection_cells(scope, set(book.sheetnames), edit=True))
+        check(
+            not extend and all(op.get("target") in targets for op in ops),
+            "Änderung außerhalb des markierten Bereichs",
+            422,
+        )
     check(not book.security or not book.security.lockStructure, "Arbeitsmappe geschützt", 422)
     if design and not ops:
         check(not extend, "Keine neuen Zeilen angegeben", 422)
-        return design_book(raw, book, design)
+        return design_book(raw, book, design, scope)
     check(
         sum(op.get("op") in ("addRow", "addColumn") for op in ops) <= 16,
         "Bis zu 16 Einfügungen pro Version. Bitte zuerst speichern.",
@@ -558,15 +576,10 @@ def edit_book(raw, ops, *, extend=None, table=None):
             sheet.freeze_panes = coord.split(":")[0] if val else None
         elif k == "filter":
             sheet.auto_filter.ref = coord if val else None
-        elif k == "conditional":
-            sheet.conditional_formatting.add(
-                coord,
-                CellIsRule(
-                    operator="greaterThan",
-                    formula=[str(float(val))],
-                    fill=PatternFill("solid", fgColor="FCDABC"),
-                ),
-            )
+        elif k in ("conditional", "removeConditional"):
+            from .sheet_rules import edit_rule
+
+            edit_rule(sheet, coord, change)
         elif k == "chart":
             add_chart(sheet, coord, val, "Diagramm", f"A{d + 2}")
         elif k in ("addRow", "addColumn"):
@@ -584,7 +597,7 @@ def edit_book(raw, ops, *, extend=None, table=None):
     raw = save(book)
     reopened = xl.load_workbook(io.BytesIO(raw), rich_text=True, keep_links=False)
     verify_cells(book, reopened)
-    return design_book(raw, reopened, design) if design else raw
+    return design_book(raw, reopened, design, scope) if design else raw
 
 
 def csv_options(opts):

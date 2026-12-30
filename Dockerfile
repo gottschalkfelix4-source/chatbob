@@ -23,7 +23,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONUTF8=1 PATH="/app/.venv/bin:$PATH" \
     CHATBOB_DATA=/data/main HOME=/tmp LANG=C.UTF-8
 RUN groupadd -g 10001 chatbob && useradd --no-create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin chatbob \
-    && install -d -o chatbob -g chatbob -m 0700 /data /bridge /backups /code-bridge
+    && install -d -o chatbob -g chatbob -m 0700 /data /bridge /backups /code-bridge /browser-bridge
 COPY --from=python /app/.venv /app/.venv
 COPY --from=web /build/dist /app/dist
 COPY server ./server
@@ -32,3 +32,5 @@ EXPOSE 8177
 HEALTHCHECK --interval=20s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python","-c","import json,os,urllib.request; p=os.getenv('CHATBOB_PREFIX','').rstrip('/'); assert json.load(urllib.request.urlopen('http://127.0.0.1:8177'+p+'/api/ping',timeout=4))['ok']"]
 CMD ["python","-m","uvicorn","server.main:app","--host","0.0.0.0","--port","8177","--workers","1","--no-access-log","--no-server-header","--no-proxy-headers"]
+ARG CHATBOB_REVISION=local
+LABEL org.opencontainers.image.version="0.9.0" org.opencontainers.image.revision="$CHATBOB_REVISION"

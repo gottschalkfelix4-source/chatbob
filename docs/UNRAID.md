@@ -1,11 +1,53 @@
 # Chatbob auf Unraid
 
+## Update auf 0.9.0
+
+**Bei einer vorhandenen Installation** bleiben Datenpfad, Benutzer, Schlüssel, URLs und das Office-Volume erhalten. Der Installer weiter unten richtet eine neue Instanz ein.
+
+1. Änderungen speichern, Aufträge beenden und die bisherigen DockerMan-Vorlagen mit ihren Image-Tags sichern. Web und Office stoppen. Eine [getrennte Sicherung mit Tresorschlüssel](OPERATIONS.md) anlegen und die Wiederherstellung prüfen.
+2. Unter **Docker → Bearbeiten → Repository** die beiden vorhandenen Container einzeln aktualisieren. Zuerst Office anwenden, dann die Web-App. Bei einem eigenen AppData-Pfad oder Port die vorhandenen Werte beibehalten.
+
+   | Container | Repository für Linux amd64 |
+   |---|---|
+   | `chatbob-office` | `ghcr.io/gottschalkfelix4-source/chatbob-office:0.9.0` |
+   | `chatbob` | `ghcr.io/gottschalkfelix4-source/chatbob:0.9.0` |
+   | `chatbob-browser`, optional | `ghcr.io/gottschalkfelix4-source/chatbob:browser-0.9.0` |
+
+3. Die Oberfläche neu laden. Unter `/api/boot` am bisherigen Chatbob-Ursprung einschließlich eines eventuellen Pfadpräfixes die Version `0.9.0` und `office: true` prüfen. Wenn statt der Anmeldung die Ersteinrichtung erscheint, Web stoppen und Datenpfad sowie `CHATBOB_DATA` prüfen. Keine zweite Instanz im leeren Pfad einrichten.
+4. Eine bekannte Datei und den Verlauf öffnen. Erst dann laufende Aufgaben und Zustellungen wieder freigeben. Beim Update von 0.8.1 auf 0.9.0 bleibt das Datenbankschema bei Version 3. Für interaktive Anmeldungen folgt ein zusätzlicher Schritt.
+
+## Interaktiven Browser einrichten
+
+Der [Browser](BROWSER.md) ist optional. Er benötigt einen isolierten dritten Container mit bis zu 2 GiB RAM. Der Lesemodus funktioniert mit Web und Office allein. Verwende einen vertrauenswürdigen Chatbob-Server, eine öffentliche HTTPS-Zieldomain und einen geschützten Zugang zu Chatbob. Eine LAN-Adresse über unverschlüsseltes HTTP reicht für eine Anmeldung im Arbeitsbereich nicht aus.
+
+1. Im lokalen Unraid-Terminal das [Vorbereitungsskript](../deploy/unraid/prepare-browser.sh) für diese Version prüfen und ausführen. Das Skript lädt das Browser-Image, prüft die SHA-256-Werte von Vorlage und Seccomp-Profil und startet einen temporären Chromium-Test ohne Netzwerk. Vorhandene abweichende Dateien bleiben erhalten. Laufende Chatbob-Container werden nicht angefasst.
+
+   ```bash
+   browser_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/gottschalkfelix4-source/chatbob/releases/download/v0.9.0/prepare-browser.sh) && bash -c "$browser_script"
+   ```
+
+2. Nach `Sandboxed Chromium is ready.` im Docker-Tab **Container hinzufügen** und die Vorlage **chatbob-browser** auswählen. Netzwerk `none`, kein Port, kein AppData-Mount und keine zusätzlichen Rechte. Die Vorlage bindet nur `chatbob-browser-socket:/browser-bridge:rw` ein. Anwenden und auf `healthy` warten. Das Image liegt beim Paket `chatbob` unter dem Tag `browser-0.9.0`.
+3. Bei **chatbob** in der erweiterten Ansicht die **zusätzlichen Parameter** um das folgende Argument ergänzen. Das vorhandene Office-Volume stehen lassen. Bei einer bestehenden gleichnamigen Zuordnung zuerst deren Herkunft prüfen.
+
+   ```text
+   --volume=chatbob-browser-socket:/browser-bridge:ro
+   ```
+
+4. Für den Zugang über einen TLS-Proxy `CHATBOB_HTTPS=1` und `CHATBOB_ORIGIN=https://chat.example.org` mit dem tatsächlichen Ursprung, gegebenenfalls samt Port, setzen. `CHATBOB_PREFIX` bleibt getrennt. Den HTTP-Port der App nur vom vertrauenswürdigen Proxy erreichbar machen. Alternativ bei der lokalen Standardbindung einen SSH-Tunnel und `http://127.0.0.1:8177` mit dazu passendem Ursprung verwenden. [Proxy und Zugriff](OPERATIONS.md)
+5. Web-Einstellungen anwenden. Mit einem Verwaltungskonto unter **Entdecken → Browser → Erlaubte Ziele verwalten** den exakten Host eintragen, **Interaktive Anmeldung erlauben** für diesen Host markieren und speichern. Die Gruppenrechte für Web und Recherche müssen vorliegen. Unter **Interaktiv** zuerst eine vertraute Testseite öffnen. Testprofil beenden und noch einmal öffnen. Die frühere Anmeldung darf nicht übernommen werden.
+
+**Bei Problemen** prüfe `docker logs --tail 30 chatbob-browser` und die Healthchecks. Liegt der Browserdienst auf einem anderen Docker-Host oder fehlt die gemeinsame Socket-Zuordnung, bleibt er getrennt. Für die Sandbox braucht der Host unprivilegierte User-Namespaces sowie das mitgelieferte Seccomp-Profil. Falls der Test scheitert, den Browser ausgeschaltet lassen. Vermeide `--privileged`, `--no-sandbox` und eine Aufhebung des Seccomp-Schutzes. [Chromium im Container](https://playwright.dev/docs/docker) · [Docker-Seccomp](https://docs.docker.com/engine/security/seccomp/) · [Unraid-Dockerverwaltung](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/managing-and-customizing-containers/)
+
+**Ohne Registry-Zugriff** die benötigten Archive, `SHA256SUMS`, `prepare-browser.sh`, `chatbob-browser.xml` und `browser-seccomp.json` aus dem [Release](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.9.0) in ein leeres Verzeichnis laden. Dort die Prüfsummen vergleichen. Mit allen sechs Dateien aus der Prüfliste kann man `sha256sum -c SHA256SUMS` verwenden. Dann die benötigten Archive über `docker load -i chatbob-browser-amd64.tar.gz` und entsprechend für Web und Office einlesen. `bash ./prepare-browser.sh --offline` prüft die lokalen Dateien und das eingeladene Browser-Image. Weiter mit Schritt 2.
+
+**Browser wieder abschalten** unter **Erlaubte Ziele verwalten** die interaktiven Freigaben entfernen, speichern, den Browser-Container stoppen und dessen automatischen Start ausschalten. Bei Web nur das zusätzliche Browser-Volume entfernen. Für die vollständige Rückkehr auf die frühere Version den [Rückweg](#installation-und-aktualisierung-verstehen) beachten.
+
 ## Erstinstallation mit einer Zeile
 
-Im lokalen Unraid-Terminal als `root` ausführen. Die Zeile lädt die [Version 0.8.1 des Installers](https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.1/deploy/unraid/install.sh) und startet sie erst nach erfolgreichem Download. Wer das Skript vorher prüfen möchte, findet es [hier im Projekt](../deploy/unraid/install.sh). Der Befehl setzt einen veröffentlichten Tag und die unten beschriebenen Images oder Release-Dateien voraus.
+Im lokalen Unraid-Terminal als `root` ausführen. Die Zeile lädt die [Version 0.9.0 des Installers](https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.9.0/deploy/unraid/install.sh) und startet sie erst nach erfolgreichem Download. Wer das Skript vorher prüfen möchte, findet es [hier im Projekt](../deploy/unraid/install.sh). Der Befehl setzt einen veröffentlichten Tag und die unten beschriebenen Images oder Release-Dateien voraus.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.8.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.9.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
 1. **Voraussetzungen prüfen.** Linux auf x86-64, gestartetes Array, lokaler Docker-Dienst, privates Appdata-Verzeichnis und freier TCP-Port 8177. Auf dem Datenträger müssen Images, Nutzdaten und Sicherungen Platz finden. Die Verzeichnisse `/mnt/user/appdata` und `/boot/config/plugins/dockerMan` müssen vorhanden sein. Für die Ersteinrichtung darf `/mnt/user/appdata/chatbob` noch nicht existieren.
@@ -19,15 +61,14 @@ Bei der Standardeinstellung kann ein berechtigter SSH-Benutzer beispielsweise au
 
 ## Installation und Aktualisierung verstehen
 
-**Update von einer älteren Installation auf 0.8.1**
-Die Installationszeile ist für leere Systeme gedacht. Vor dem Update laufende Aufträge beenden und Web- und Office-Container stoppen. Den gesamten bisherigen Datenstand einschließlich Tresorschlüssel in einem getrennten, geschützten Verzeichnis sichern und die Wiederherstellung prüfen. Die beiden bisherigen Vorlagen aufbewahren. Anschließend die Repository-Felder von Office und Web auf die oben verlinkten Tags `0.8.1` setzen. Pfade, Socket-Volume, Adresse, Ports und Kennwörter beibehalten. Erst Office und anschließend Web starten. Von 0.1.x aus aktualisiert die Web-App die Datenbank beim ersten Start auf Schema 3. Ab 0.2.0 bleibt das Schema unverändert. Die integrierte Suche benötigt keinen weiteren Container und keinen eigenen Port.
+Ab Version 0.2.0 bleibt das Datenbankschema unverändert. Von 0.1.x aus aktualisiert die Web-App die Datenbank beim ersten Start auf Schema 3. Die integrierte Suche benötigt keinen weiteren Container und keinen eigenen Port.
 
-Für den Rückweg beide Container stoppen und die alten Image-Tags mit dem **getrennt gesicherten alten Datenstand** verwenden. Das alte Programm darf das neue Schema nicht öffnen. Spätere Änderungen, Löschungen und Rechteentzüge fehlen im alten Stand. Vor einer erneuten Freigabe prüfen. [Geprüfte Rückkehr und Wiederherstellung](UPGRADE-CHECKS.md).
+Für den Rückweg alle beteiligten Container stoppen und die alten Image-Tags mit dem **getrennt gesicherten alten Datenstand** verwenden. Das alte Programm darf das neue Schema nicht öffnen. Spätere Änderungen, Löschungen und Rechteentzüge fehlen im alten Stand. Vor einer erneuten Freigabe prüfen. [Geprüfte Rückkehr und Wiederherstellung](UPGRADE-CHECKS.md).
 
 | Element | Vorgabe |
 |---|---|
-| Web-App | `ghcr.io/gottschalkfelix4-source/chatbob:0.8.1`, Netzwerk `bridge`, 2 GiB RAM und 3 CPUs als Obergrenze |
-| Office | `ghcr.io/gottschalkfelix4-source/chatbob-office:0.8.1`, Netzwerk `none`, kein Host-Port, 1,5 GiB RAM und 2 CPUs |
+| Web-App | `ghcr.io/gottschalkfelix4-source/chatbob:0.9.0`, Netzwerk `bridge`, 2 GiB RAM und 3 CPUs als Obergrenze |
+| Office | `ghcr.io/gottschalkfelix4-source/chatbob-office:0.9.0`, Netzwerk `none`, kein Host-Port, 1,5 GiB RAM und 2 CPUs |
 | Daten | `/mnt/user/appdata/chatbob/data` wird in der App zu `/data`. Die aktive Instanz liegt standardmäßig im Unterordner `main`. |
 | Sicherungen | `/mnt/user/appdata/chatbob/backups` ist für das Wartungswerkzeug reserviert. Kein Zugriff aus der Web-App. |
 | Interne Kommunikation | Docker-Volume `chatbob-office-socket`, schreibbar für Office und schreibgeschützt für die Web-App. Es enthält nur den Unix-Socket. |
@@ -40,7 +81,7 @@ Die Installation unterstützt `CHATBOB_BIND` für `127.0.0.1` oder eine private 
 
 **HTTPS-Proxy.** Die öffentliche URL in DockerMan auf etwa `https://chat.example.net` setzen, `CHATBOB_HTTPS` auf `1` und bei Bedarf `CHATBOB_PREFIX` auf `/chatbob`. Den WebUI-Link entsprechend anpassen. Ein auf dem Host laufender Proxy erreicht das Loopback-Ziel. Bei getrennten Containern eignet sich ein gemeinsames privates Docker-Netz nur für Proxy und App. Das Proxy-Ziel lautet dann `http://chatbob:8177`. Office bleibt auf `none`. URI und Host unverändert durchreichen, SSE-Pufferung deaktivieren, WebSockets für die Sprachroute unterstützen und Upload- und Zeitgrenzen beachten. Siehe [Proxy-Beispiel und Fehlersuche](OPERATIONS.md) sowie [Nginx-Konfiguration](../deploy/nginx.conf).
 
-**Download und Herkunft.** Das Skript vergleicht beide unveränderten Vorlagen mit eingebetteten SHA-256-Prüfsummen. Es versucht, die exakt versionierten Images aus GHCR zu laden. Scheitert ein Abruf, lädt es die betreffende Datei `chatbob-amd64.tar.gz` oder `chatbob-office-amd64.tar.gz` und `SHA256SUMS` vom [GitHub-Release v0.8.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.8.1). Erst nach einem eindeutigen Prüfsummentreffer lädt [Docker das komprimierte Archiv](https://docs.docker.com/reference/cli/docker/image/load/). Danach müssen der richtige Tag und `linux/amd64` lokal vorhanden sein. Die Prüfsummen erkennen Übertragungsfehler. Wer den Release verändern kann, kann auch die zugehörigen Prüfsummen ersetzen. Für den Download sind HTTPS-Verbindungen zu GitHub, dessen Asset-Servern und GHCR erforderlich. Automatische Neuinstallationen oder Updates über `latest` werden nicht eingerichtet.
+**Download und Herkunft.** Das Skript vergleicht beide unveränderten Vorlagen mit eingebetteten SHA-256-Prüfsummen. Es versucht, die exakt versionierten Images aus GHCR zu laden. Scheitert ein Abruf, lädt es die betreffende Datei `chatbob-amd64.tar.gz` oder `chatbob-office-amd64.tar.gz` und `SHA256SUMS` vom [GitHub-Release v0.9.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.9.0). Erst nach einem eindeutigen Prüfsummentreffer lädt [Docker das komprimierte Archiv](https://docs.docker.com/reference/cli/docker/image/load/). Danach müssen der richtige Tag und `linux/amd64` lokal vorhanden sein. Die Prüfsummen erkennen Übertragungsfehler. Wer den Release verändern kann, kann auch die zugehörigen Prüfsummen ersetzen. Für den Download sind HTTPS-Verbindungen zu GitHub, dessen Asset-Servern und GHCR erforderlich. Automatische Neuinstallationen oder Updates über `latest` werden nicht eingerichtet.
 
 **Manuelle Vorlagen.** Die [Web-Vorlage](../deploy/unraid/chatbob.xml) und [Office-Vorlage](../deploy/unraid/chatbob-office.xml) können auch als die obigen `my-*.xml`-Dateien abgelegt werden. Dafür die Datenverzeichnisse zuvor mit den genannten Rechten anlegen, das benannte Volume erzeugen und im Docker-Bereich über **Container hinzufügen** erst Office, dann die App auswählen. Die Standardvorlagen verwenden Loopback. Vorhandene Vorlagen vorher separat sichern. Hinweise zum [Docker-Bereich von Unraid](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/overview/) und den [Verzeichnissen von DockerMan](https://github.com/unraid/webgui/blob/master/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php).
 
@@ -56,7 +97,7 @@ chatbob_ops() {
     -v /mnt/user/appdata/chatbob/data:/data \
     -v /mnt/user/appdata/chatbob/backups:/backups \
     -e CHATBOB_DATA=/data/main -e CHATBOB_TEMP=/data \
-    --entrypoint python ghcr.io/gottschalkfelix4-source/chatbob:0.8.1 \
+    --entrypoint python ghcr.io/gottschalkfelix4-source/chatbob:0.9.0 \
     -m server.maintenance "$@"
 }
 chatbob_ops doctor
@@ -82,4 +123,4 @@ Für den Rechtestand dasselbe Passwort wie für die Daten verwenden. Das Tresora
 
 ## Testumfang
 
-`uv run --frozen pytest -q tests/test_ops_unraid.py` prüft beide Vorlagen, die Version und SHA-256-Bindung. `uv run --frozen python -m tests.ops_unraid` startet einen netzlosen Linux-Testcontainer mit schreibgeschützt eingebundenen Testquellen, temporären Verzeichnissen und simulierten Befehlen für Docker, curl und die Netzwerkschnittstellen. Er erhält keinen Docker-Socket. Der Test umfasst 21 Fälle einschließlich Teilübertragungen, defekter Prüfsummen, bestehender Objekte, interaktiver IP-Auswahl und kontrolliertem Aufräumen. Das ist kein Test auf einem echten Unraid-Host. Weitere lokale Ergebnisse stehen im [Betriebsprüfbericht](OPERATIONS-TESTS.md).
+`uv run --frozen pytest -q tests/test_ops_unraid.py` prüft alle drei Vorlagen, die Version und SHA-256-Bindung. `uv run --frozen python -m tests.ops_unraid` startet einen netzlosen Linux-Testcontainer mit schreibgeschützt eingebundenen Testquellen, temporären Verzeichnissen und simulierten Befehlen für Docker, curl und die Netzwerkschnittstellen. Er erhält keinen Docker-Socket. Der Test umfasst 21 Fälle für die Erstinstallation und elf für die Browser-Einrichtung, einschließlich fehlender Sandbox, Offline-Betrieb, Teilübertragungen, defekter Prüfsummen, bestehender Objekte, interaktiver IP-Auswahl und kontrolliertem Aufräumen. Das ist kein Test auf einem echten Unraid-Host. Weitere lokale Ergebnisse stehen im [Betriebsprüfbericht](OPERATIONS-TESTS.md).

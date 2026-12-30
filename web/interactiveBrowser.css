@@ -1,0 +1,320 @@
+.interactiveHosts {
+  display: grid;
+  min-width: 0;
+  margin: 4px 0;
+  border: none;
+  padding: 0;
+  gap: 6px;
+}
+.interactiveHosts legend {
+  padding: 0;
+  font-weight: 600;
+}
+.interactiveHosts label {
+  min-height: 34px;
+  cursor: pointer;
+}
+.interactiveBrowser {
+  min-width: 0;
+  container-type: inline-size;
+}
+.interactiveBrowser h3 + p,
+.browserUnavailable p + p {
+  margin-top: 6px;
+}
+.interactiveBrowser p {
+  max-width: 76ch;
+}
+.interactiveBrowser button {
+  white-space: normal;
+}
+.interactiveBrowser.expandedBrowser {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  padding: max(14px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+  background: var(--bg);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.liveHead,
+.liveFoot,
+.liveSite,
+.liveNavigation,
+.liveTools,
+.liveInput {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.liveHead,
+.liveFoot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.liveSite {
+  gap: 10px;
+}
+.liveSite > svg {
+  color: var(--good);
+  width: 23px;
+  height: 23px;
+  flex-shrink: 0;
+}
+.liveSite > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.liveSite small {
+  display: block;
+}
+.liveHead button,
+.liveTools button,
+.browserSiteList button {
+  padding-inline: 10px;
+}
+.liveNavigation {
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  padding: 4px;
+  border-radius: 10px;
+}
+.liveNavigation input[type="url"] {
+  background: var(--paper);
+  min-width: 0;
+  flex: 1;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  font-size: 16px;
+}
+.browserUnavailable,
+.livePrivacy {
+  border-top: 1px solid var(--edge);
+  padding-top: 16px;
+}
+.livePrivacy {
+  min-height: 180px;
+  padding: 24px 0;
+}
+.browserUnavailable button {
+  margin-top: 12px;
+}
+.liveTools {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  gap: 4px;
+}
+.liveInput {
+  align-items: flex-end;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  scroll-margin-block: 12px;
+}
+.liveInput .field {
+  flex: 1;
+  min-width: 132px;
+}
+.liveInput input {
+  width: 100%;
+  font-size: 16px;
+}
+.liveInput button {
+  min-height: 42px;
+}
+.interactiveBrowser .browserScreen {
+  padding: 0;
+  display: block;
+  line-height: 0;
+  border-radius: 4px;
+  width: 100%;
+  min-width: 0;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+}
+.browserScreen img {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 3px;
+  user-select: none;
+}
+.browserScreen[aria-disabled="true"] {
+  cursor: default;
+}
+.surfaceControls {
+  padding-block: 12px;
+}
+.surfaceControls > summary {
+  cursor: pointer;
+}
+.surfaceControls > div {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.surfaceControls p {
+  white-space: pre-line;
+}
+.surfaceControls button {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  border: 1px solid var(--edge);
+  text-align: left;
+}
+.browserGate {
+  border-block: 1px solid var(--edge);
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.browserGate h3 {
+  font-size: 17px;
+  scroll-margin-block: 30px;
+}
+.browserGate h3:focus {
+  outline: none;
+}
+.gateList {
+  max-height: min(46dvh, 410px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 6px 0;
+}
+.gateLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+.gateLine + .gateLine {
+  border-top: 1px solid var(--line);
+}
+.gateInfo {
+  display: grid;
+  min-width: min(100%, 290px);
+  flex: 1;
+  gap: 5px;
+}
+.gateInfo bdi {
+  font: 14px/1.5 var(--mono);
+  user-select: all;
+  word-break: break-word;
+}
+.gateInfo span {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  gap: 4px;
+  font-size: 14px;
+}
+.gateInfo span svg {
+  width: 15px;
+  height: 15px;
+}
+.gateInfo p {
+  font-size: 15px;
+}
+.readingRoom.stack:has(.liveHead) > div:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.liveActions {
+  flex-shrink: 0;
+}
+.expandedBrowser .browserScreen {
+  max-width: min(100%, 1450px);
+  margin-inline: auto;
+}
+@container (max-width:610px) {
+  .liveTools button span,
+  .liveActions button span {
+    display: none;
+  }
+  .liveTools button,
+  .liveActions button {
+    width: 44px;
+  }
+}
+@container (max-width:540px) {
+  .liveNavigation {
+    gap: 0;
+    flex-wrap: nowrap;
+  }
+  .liveNavigation input[type="url"] {
+    flex-basis: 0;
+  }
+  .liveNavigation:has(input:focus) button:not(:last-child) {
+    display: none;
+  }
+  .liveNavigation button:last-child {
+    margin-left: auto;
+  }
+  .liveHead {
+    flex-wrap: nowrap;
+  }
+  .liveSite small {
+    font-size: 12px;
+  }
+  .liveSite {
+    gap: 5px;
+  }
+  .liveSite > svg {
+    width: 17px;
+  }
+  .liveTools {
+    gap: 2px;
+    justify-content: space-between;
+  }
+  .liveFoot {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .liveInput .field {
+    flex-basis: 100%;
+  }
+  .liveHead button,
+  .liveTools button,
+  .gateLine button,
+  .liveNavigation button {
+    min-height: 44px;
+  }
+  .liveNavigation button,
+  .liveTools button {
+    padding-inline: 6px;
+    min-width: 36px;
+  }
+  .liveTools .grow {
+    display: none;
+  }
+  .gateLine > .row {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .gateList {
+    max-height: 53dvh;
+  }
+}
+@media (max-width: 520px) {
+  .browserSiteList button {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .readingRoom.stack:has(.liveHead) {
+    gap: 10px;
+  }
+  .interactiveBrowser.stack {
+    gap: 10px;
+  }
+}

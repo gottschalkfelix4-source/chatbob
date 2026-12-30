@@ -3,3 +3,5 @@
 !requirements.txt
 !fetch_models.py
 !speech.py
+!whisper.Dockerfile
+!whisper_local.py

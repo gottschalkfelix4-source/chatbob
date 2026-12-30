@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import browser_transport as transport
 from .auth import User
 from .browser_reader import allowed_url, parse
 from .db import check, db, encode, ident, now
@@ -34,6 +35,7 @@ class Payload(BaseModel):
 class Targets(Payload):
     rev: str = Field(max_length=32)
     hosts: list[str] = Field(max_length=24)
+    interactive: list[str] = Field(default_factory=list, max_length=24)
 
 
 class Scope(Payload):
@@ -65,15 +67,16 @@ class Session:
     paused: bool = False
     pending: dict | None = None
     task: asyncio.Task | None = None
+    live: transport.Live | None = None
 
     def summary(self):
         return {
             "id": self.id,
             "expires": self.expires,
             "steps": self.steps,
-            "limit": MAX_PAGES,
+            "limit": transport.STEPS if self.live else MAX_PAGES,
             "bytes": self.size,
-            "maxBytes": MAX_BYTES,
+            "maxBytes": transport.BUDGET if self.live else MAX_BYTES,
             "busy": self.task is not None,
             "paused": self.paused,
         }
@@ -120,6 +123,8 @@ def stop(s):
 
 def remove(s):
     stop(s)
+    if s.live:
+        s.live.close()
     _sessions.pop(s.id, None)
 
 
@@ -136,6 +141,9 @@ def validate(c, s):
     context(c, p, s.scope)
     policy = settings(c)
     check(policy["rev"] == s.revision, "Erlaubte Ziele wurden geändert", 409)
+    if s.live:
+        check(s.live.idle > now(), EXPIRED, 410)
+        check(s.live.host in policy.get("interactive", []) and s.live.host in policy["hosts"], EXPIRED)
     return p, policy["hosts"]
 
 
@@ -178,29 +186,47 @@ async def update_targets(body: Targets, p: User):
         user.recent()
         old = settings(c)
         check(old["rev"] == body.rev, "Zielliste wurde geändert. Bitte neu laden.", 409)
-        data = {"hosts": hosts, "rev": ident()}
+        enabled = list(dict.fromkeys(domain(value) for value in body.interactive))
+        check(set(enabled) <= set(hosts), "Interaktive Ziele zuerst zum Lesen freigeben", 422)
+        data = {"hosts": hosts, "interactive": enabled, "rev": ident()}
         c.set("browser.targets", data)
         c.audit(user.id, "browser.targets", data["rev"])
     collect()
     return data
 
 
-@router.post("/sessions")
-async def create(scope: Scope, p: User):
+def begin(scope, p, live=None):
     collect()
     with db(True) as c:
         user = current(c, p.session)
         context(c, user, scope)
         policy = settings(c)
         check(policy["hosts"], "Noch keine Ziele für den Browser freigegeben", 409)
+        if live:
+            check(
+                live.host in policy.get("interactive", []) and live.host in policy["hosts"],
+                "Diese Domain ist nur zum Lesen freigegeben",
+            )
+            check(
+                sum(s.live is not None for s in _sessions.values()) < 3,
+                "Alle drei Browserplätze sind belegt. Eine Sitzung beenden.",
+                429,
+            )
+            reserve(c, user, {"toolSeconds": TIME, "cost": None})
         check(
             len(_sessions) < 128 and sum(s.user == p.id for s in _sessions.values()) < 3,
             "Andere Browsersitzung zuerst beenden",
             429,
         )
-        s = Session(user.id, p.session, policy["rev"], scope)
-        c.audit(user.id, "browser.open", s.id)
+        s = Session(user.id, p.session, policy["rev"], scope, live=live)
+        c.audit(user.id, "browser.interactive" if live else "browser.open", s.id)
     _sessions[s.id] = s
+    return s, policy
+
+
+@router.post("/sessions")
+async def create(scope: Scope, p: User):
+    s, policy = begin(scope, p)
     return {**s.summary(), "hosts": policy["hosts"]}
 
 
@@ -215,6 +241,7 @@ async def status(sid: str, p: User):
 @router.post("/sessions/{sid}/plan")
 async def preview(sid: str, body: Plan, p: User):
     s = owned(p, sid)
+    check(not s.live, STALE, 409)
     check(s.task is None, "Ein Abruf läuft bereits", 409)
     s.pending = None
     with db() as c:
@@ -264,6 +291,7 @@ async def retrieve(s, url, hosts, action, limit):
 @router.post("/sessions/{sid}/visit")
 async def visit(sid: str, body: Visit, p: User):
     s = owned(p, sid)
+    check(not s.live, STALE, 409)
     check(s.task is None, "Ein Abruf läuft bereits", 409)
     check(not s.paused, "Sitzung pausiert · zuerst Lesen fortsetzen", 409)
     plan, s.pending = s.pending, None
@@ -321,6 +349,7 @@ async def visit(sid: str, body: Visit, p: User):
 async def resume(sid: str, body: Payload, p: User):
     """Re-enable planning only. No external actions, browser secrets or drafts are accepted."""
     s = owned(p, sid)
+    check(not s.live, STALE, 409)
     with db(True) as c:
         user, _ = validate(c, s)
         check(s.task is None and s.paused, "Keine pausierte Sitzung", 409)
@@ -333,7 +362,10 @@ async def resume(sid: str, body: Payload, p: User):
 @router.post("/sessions/{sid}/cancel")
 async def cancel(sid: str, p: User):
     s = owned(p, sid)
-    stop(s)
+    if s.live:
+        remove(s)
+    else:
+        stop(s)
     return {"cancelled": True}
 
 

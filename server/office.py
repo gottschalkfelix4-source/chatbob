@@ -148,7 +148,10 @@ def render_doc(raw):
                 except HTTPException:
                     pass
         blocks.append(item)
-        if style := office_design.word_preview(p, kind == "table"):
+        style = office_design.word_preview(p, kind == "table") or {}
+        if marks := office_design.word_marks(p):
+            style["marks"] = marks
+        if style:
             appearance[key] = style
         anchors.append({"anchor": key, "text": text, "raw": text, "style": item["style"]})
         check(len(blocks) <= 10000, "Zu viele Absätze", 413)
@@ -171,10 +174,10 @@ def render_doc(raw):
 
 
 def edit_doc(raw, ops):
-    ops, design = office_design.split_text_design(ops)
+    edits, design = office_design.split_text_design(ops)
     doc = Document(BytesIO(raw))
     paragraphs = None
-    for op in ops:
+    for op in edits:
         k, v = op.get("op", "set"), op.get("value", "")
         if k == "append":
             doc.add_paragraph(str(v))
@@ -207,7 +210,7 @@ def edit_doc(raw, ops):
             else:
                 raise HTTPException(422, "Unbekannte Textaktion")
     if design:
-        office_design.word(doc, design)
+        office_design.word(doc, design, office_design.design_scope(ops))
     return binary(doc)
 
 
@@ -383,9 +386,9 @@ def replace_frame(frame, text):
 
 
 def edit_slides(raw, ops):
-    ops, design = office_design.split_text_design(ops)
+    edits, design = office_design.split_text_design(ops)
     prs = Presentation(BytesIO(raw))
-    for op in ops:
+    for op in edits:
         k, v = op.get("op", "set"), op.get("value", "")
         sid, _, obj = op["target"].partition(".")
         slide = next((s for s in prs.slides if "S" + str(s.slide_id) == sid), None)
@@ -478,5 +481,5 @@ def edit_slides(raw, ops):
             else:
                 raise HTTPException(422, "Objekt nicht bearbeitbar")
     if design:
-        office_design.slides(prs, design)
+        office_design.slides(prs, design, office_design.design_scope(ops))
     return binary(prs)

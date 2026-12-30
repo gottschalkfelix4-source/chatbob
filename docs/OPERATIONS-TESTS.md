@@ -1,5 +1,57 @@
 # Prüfbericht für Administration und Betrieb
 
+## Browser und Benachrichtigungen
+
+Am 30. Dezember 2026 lief der [interaktive Browser](BROWSER.md) in Docker Desktop als UID 10001, ohne Netzwerk und ohne Zugriff auf die Daten der Web-App. Der lokale HTTPS-Test verwendet eine temporäre Zertifizierungsstelle und `museum.example` als Testdomain. Alle Anmeldungen sind synthetisch.
+
+| Prüfung | Beobachtung |
+|---|---|
+| [Anfragen und Isolation](../tests/ops_interactive.py) | 16 bestätigte HTTPS-Aufrufe. Zwei Konten und ein zweites Profil desselben Kontos hatten getrennte Cookies und getrennten lokalen Speicher. Anmeldung nach Ablehnung erneut möglich. Nur zwei Anmelde-POSTs erreichten das Testziel. Das vierte gleichzeitige Profil wurde abgewiesen. |
+| Freigaben | Ein HTTP-303-Ziel benötigte eine eigene Freigabe. Die JS-Aktion nach zweimaligem Auslösen und einmaliger Ablehnung kam einmal an. CSS und JavaScript ließen sich zusammen erlauben. Ein Frame und ein fremder Host blieben gesperrt. Der Entzug der Domain machte ein offenes Ticket unbrauchbar. |
+| [Oberfläche](../tests/interactive.spec.ts) | Je fünf Fenstergrößen bei Chromium, Firefox und WebKit, insgesamt 15 Anmeldungen und drei zusätzliche Tests zum Entzug der Freigabe über ein zweites Konto. Breiten 360, 768, 1366, 1440 und 1920 Pixel. Alle Anmeldetests mit Texteingabe, Passwort, Formular, Anmeldung, Ablehnung, Pause und Ende. Geprüft wurden außerdem die Vergrößerung und Escape, ein simuliertes Sichtbarkeitsereignis, horizontales Überlaufen und axe-Prüfungen im Browserbereich. |
+| Netzwerk | Ein getrennter anonymer, bestätigter HTTPS-Abruf von `https://httpbin.org/html` über den regulären Transport lieferte HTTP 200, 3.741 Byte, Überschrift und Seitenbild. Die Anmeldetests blieben auf der lokalen Testseite. |
+| [DockerMan](../tests/ops_unraid.py) | 32 Linux-Tests mit simulierten Docker-, curl- und IP-Befehlen. Darunter Offline-Einrichtung, bereits angepasste Vorlagen, manipulierte Prüfdaten und fehlende Sandbox. Kein Zugriff auf einen Unraid-Server. |
+| [SMTP und Web Push](../tests/ops_channels.py) | [Mailpit](https://mailpit.axllent.org/docs/install/docker/) erhielt eine Bestätigung und eine neutrale Erinnerung. Die lokale Web-Push-Gegenstelle prüfte die Nachricht. Über die DevTools-Schnittstelle gelangte sie an den echten Service Worker in Chromium. Anzeige, Rückmeldung und Schutz vor Doppelzustellung funktionierten. Nach dem Abmelden waren beide Testhinweise entfernt. Der Test umfasst weder ein externes Postfach noch den Push-Dienst eines Geräteanbieters. |
+
+### Tests wiederholen
+
+In einer frischen Arbeitskopie mit lokalem Docker und freiem Projektnamen ausführen. Die folgenden Bash-Befehle verwenden eigene Testvolumes. Die Test-App bindet ausschließlich an die lokale Adresse. Vor dem Aufräumen die Namen und die Projektzuordnung der Testcontainer prüfen. Unter Windows dieselben Tests mit unveränderten UTF-8-Quellen und lokalen Pfaden durchführen.
+
+```bash
+uv run --frozen pytest -q tests/test_browser_live.py tests/test_browser_space.py tests/test_ops_unraid.py
+uv run --frozen python -m tests.ops_unraid
+npm ci
+node --test tests/browser_worker.test.mjs
+npx playwright install chromium firefox webkit
+proof=(docker compose -p chatbob-proof --env-file deploy/preview.env -f compose.yaml --profile browser)
+"${proof[@]}" build app browser
+"${proof[@]}" up -d --wait --no-build browser
+flags=(--pull=never --rm --init --read-only --cap-drop=ALL --security-opt=no-new-privileges:true
+  --pids-limit=128 --memory=1g --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777
+  -v chatbob-proof_browser-bridge:/browser-bridge:ro -e CHATBOB_DATA=/tmp/browser-test)
+docker run "${flags[@]}" -i --network=none --no-healthcheck chatbob-proof-web:local python - < tests/ops_interactive.py
+docker run "${flags[@]}" -d --name chatbob-proof-ui -p 127.0.0.1:18570:8177 \
+  -v "$PWD/tests/ops_interactive.py:/app/isolated_test.py:ro" \
+  -e BROWSER_FIXTURE_UI=yes -e CHATBOB_ORIGIN=http://127.0.0.1:18570 \
+  chatbob-proof-web:local python /app/isolated_test.py
+curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:18570/api/ping
+npx playwright test --config tests/interactive.config.ts
+docker stop chatbob-proof-ui
+"${proof[@]}" down
+```
+
+Für die Nachrichtenprüfung werden Docker, vollständiges Playwright-Chromium und der freie lokale Port 18571 benötigt. Die Anmeldedaten des Testsystems sind ausschließlich für vorübergehende Tests bestimmt.
+
+```bash
+export CHATBOB_CHANNEL_TEST_IMAGE=chatbob-proof-web:local
+channels=(docker compose -p chatbob-proof-mail --env-file deploy/preview.env -f tests/ops_channels.compose.yaml)
+"${channels[@]}" up -d --wait
+node tests/ops_channels.mjs
+"${channels[@]}" down
+```
+
+## Historischer Prüfstand
+
 Stand 28. Dezember 2026, UTC. Alle Instanzen, Namen, Texte, Dateien, Adressen und Zugangsdaten dieser Prüfungen wurden für den jeweiligen Test erzeugt. Die Prüfung deckt den Betrieb und die zugehörigen Teile der Abnahme ab. Andere Nutzerabläufe und Tests mit echten KI-Diensten sind gesondert zu bewerten.
 
 | Prüfung | Beobachtung |
@@ -8,6 +60,41 @@ Stand 28. Dezember 2026, UTC. Alle Instanzen, Namen, Texte, Dateien, Adressen un
 | Weboberfläche | Produktionsbuild erfolgreich. In Chromium 161.0.8219.4 funktionierten TLS, Pfadpräfix, Einladungsfeld, SSO, Kontenverwaltung, Abmeldung, öffentliche Textlinks, Einstellungssuche, Verbrauch und Sicherungsstatus. |
 | Unraid-Installer | Zwei Vorlagenprüfungen im obigen Satz enthalten. Zusätzlich 21 Szenarien in einem netzlosen Linux-Container mit simulierten Docker-, curl- und IP-Befehlen bestanden. Kein Zugriff auf einen Unraid-Host. |
 | Konfiguration | Compose-Konfiguration mit `.env.example` und Profilen `code` sowie `maintenance` gültig. Ruff prüfte die 17 zugehörigen Python-Module und Testdateien ohne Befund. |
+
+## Lokaler Stand nach 0.8.1 · 30. Dezember 2026
+
+Der Lauf mit [tests/ops_smoke.py](../tests/ops_smoke.py) verwendete auf Docker Desktop ein eigenes Compose-Projekt mit einem temporären Zertifikat, Testkonten und neuen Datenvolumes. Die Docker-Engine meldete zwölf CPUs und rund 31,1 GiB RAM. Der Test nutzte Compose 5.5.1, Chromium 161.0.8219.4, LibreOffice 26.8.3.1 und Tesseract 5.5.0. Im Office-Container war nur die Loopback-Schnittstelle vorhanden.
+
+| Bereich | Tatsächliche Prüfung |
+|---|---|
+| Ersteinrichtung | Unter HTTPS und dem Präfix `/chatbob` lud der Browser vor der Anmeldung ein einziges JavaScript-Modul mit 437.488 Byte nach dem Entpacken. Der Arbeitsbereich lud erst nach der Anmeldung. Der Hauptteil verkleinerte sich im Vite-Build von 236,09 auf 141,28 kB mit gzip. |
+| Excel ohne Modell | Der [Test des ersten Dokuments](../tests/ops_workbook.mjs) lud Kosten.xlsx vor der Einrichtung von Diensten hoch. Nach der Änderung von C3, Speichern und Neuladen zeigte der Vergleich 3.300 € und 3.360 € sowie 150 € und 165 € am richtigen Eingang. Der Browserdownload entsprach byteweise der Antwort für v2. Während der Bearbeitung wurde keine Modellanfrage ausgelöst. |
+| Lokale Sprache | [Der Admin-Browsertest](../tests/ops_voice.mjs) gab das interne Ziel ausdrücklich frei. Die Modellliste ordnete `vosk-small` und `espeak-ng` zu. Die deutsche und englische WAV-Datei war abspielbar und im erkannten Text kam das erwartete Schlüsselwort vor. Das Systemmikrofon blieb unbenutzt. |
+| Laufende Dienste | WebSocket-Authentifizierung, gestreamte Antworten während eines Office-Ausfalls, Zeitüberschreitung beim Anbieter, PDF-Export, OCR und ein synthetisches Drei-Sekunden-Video wurden geprüft. Für die direkten Audioverbindungen gab es eine Testgegenstelle. |
+| Wiederherstellung | Die verschlüsselte Sicherung enthielt Zeitplan und Vergleichsstand für die überwachte Summe. Nach dem Wiederherstellen und Ändern der Eingabe erzeugten zwei Prüfungen genau einen Hinweis. Die Testvolumes wurden danach entfernt. |
+
+Im [Messprotokoll](acceptance-1230/operations.json) steht ein fehlgeschlagener Auftrag. Bei diesem Test antwortete der simulierte Anbieter absichtlich zu spät. Die Wartezeit von 1,094 Sekunden löste die erwartete Fehlermeldung aus. Der erfolgreiche Stream übermittelte bei gestopptem Office-Dienst 131.072 Zeichen in 16 Ereignissen. Der erste Text erschien nach 94 ms, die vollständige Ausgabe nach 1,547 Sekunden. Die Wiederherstellung benötigte 2,906 Sekunden.
+
+Zum Wiederholen die Projektabhängigkeiten und Chromium installieren, den lokalen Docker-Kontext prüfen und im Projektverzeichnis ausführen. Der Test baut die nötigen Images und kann dafür Downloads benötigen.
+
+```powershell
+uv run --frozen python -m tests.ops_smoke --with-code --with-voice --report .local/ops-voice-check.json
+```
+
+### Prüfung der Windows-Vorschau aus dem ZIP
+
+Für die Paketprüfung wurden die Projektdateien aus dem ZIP entpackt und byteweise mit dem Quellstand verglichen. Der PowerShell-Parser prüfte beide Startskripte. Docker Compose zeigte für den Standardstart, Qwen, Whisper und die Kombination aus beiden jeweils nur die lokale Portbindung `127.0.0.1:8188`, das Präfix `/vorschau` und ein eigenes Datenvolume. Die beiden optionalen Dienste waren nur in den jeweils angeforderten Konfigurationen enthalten.
+
+Der App-Build lief mit lokal zwischengespeicherten Abhängigkeiten. Im schreibgeschützten Container ohne Netzwerk und ohne veröffentlichte Ports lief die Anwendung als Benutzer 10001 mit einem leeren Speicher unter `/tmp`. Die Anwendung meldete sich bereit, verlangte eine Ersteinrichtung und lieferte die Startseite sowie das JavaScript aus. Testimage und entpackte Kopie wurden anschließend entfernt.
+
+| Geprüfter Ordner im Image | Dateien | SHA-256 des Verzeichnisinhalts |
+|---|---:|---|
+| `/app/server` | 110 | `4555ae657a4025b2fdbc667c7d358a2061b700471eb34c83cf4a274c37f9ca7e` |
+| `/app/dist` | 138 | `179309879c3db8a0fed681ffe2cd80208d1c5ce08b290902c56fa750a285c556` |
+
+Für den Vergleich wurden die relativen Pfade mit `/` lexikografisch sortiert und `__pycache__` ausgelassen. In den Gesamtwert gingen je Datei der UTF-8-Pfad, ein Nullbyte und der SHA-256-Wert der Datei in Binärform ein. Die Werte beziehen sich auf diesen lokalen Build. Andere Zeilenenden oder Buildwerkzeuge können andere Werte ergeben.
+
+Die separate [Windows-Vorschau](../README.md#getrennte-vorschau-unter-windows) hat einen eigenen Namen, ein eigenes Datenvolume und den lokalen Port 8188. Der Betriebstest benötigt keine Konten dieser Vorschau.
 
 ## Ergänzung vom 29. Dezember 2026
 

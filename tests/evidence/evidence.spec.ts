@@ -69,6 +69,38 @@ async function ask(page: Page, deep: boolean) {
   await expect(page.locator(".reply .researchRef")).toHaveCount(5);
 }
 
+test("T22 · die fokussierte zweite Fundstelle bleibt beim Einblenden der Antwort bedienbar", async ({
+  page,
+}) => {
+  const bad = await setup(page, 360);
+  // Focus the second occurrence as soon as it exists, before the final
+  // paragraphs have appeared. Do not repair a lost focus via locator.press.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const citation = document.querySelectorAll<HTMLButtonElement>(
+        ".reply .researchRef",
+      )[1];
+      if (!citation) return;
+      observer.disconnect();
+      citation.focus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await ask(page, true);
+  await expect(page.locator(".reply .prose")).toContainText(
+    "Für welchen Zeitraum gelten die Zahlen?",
+  );
+  const cite = page.locator(".reply .researchRef").nth(1);
+  await expect(cite).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    dialog(page).locator(".researchCitation.selected .claimFocus"),
+  ).toContainText("Der Eintritt beträgt 12,5 Euro.");
+  await page.keyboard.press("Escape");
+  await expect(cite).toBeFocused();
+  expect(bad).toEqual([]);
+});
+
 for (const width of [1366, 360]) {
   test(
     "T22 · repeated inline references and comparison by passage " + width,

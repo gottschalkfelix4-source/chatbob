@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Container version="2">
+  <Name>chatbob-browser</Name>
+  <Repository>ghcr.io/gottschalkfelix4-source/chatbob:browser-0.9.0</Repository>
+  <Registry>https://github.com/gottschalkfelix4-source/chatbob/pkgs/container/chatbob</Registry>
+  <Network>none</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/gottschalkfelix4-source/chatbob/issues</Support>
+  <Project>https://github.com/gottschalkfelix4-source/chatbob</Project>
+  <Overview>Optionaler interaktiver Browser mit eigenem, flüchtigem Chromium-Profil je Sitzung. Netzwerk none und das mitgelieferte Seccomp-Profil sind erforderlich. Nur das Volume chatbob-browser-socket mit der Web-App teilen.</Overview>
+  <Category>AI: Productivity: Status:Beta</Category>
+  <WebUI></WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.9.0/deploy/unraid/chatbob-browser.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.9.0/public/bob.png</Icon>
+  <ExtraParams>--init --user=10001:10001 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=256 --security-opt=seccomp=/boot/config/plugins/dockerMan/chatbob/browser-seccomp-0.9.0.json --log-driver=local --log-opt=max-size=10m --log-opt=max-file=3 --restart=unless-stopped --stop-timeout=20 --memory=2g --shm-size=256m --cpus=2 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777 --volume=chatbob-browser-socket:/browser-bridge:rw</ExtraParams>
+  <PostArgs/>
+  <ReadMe>https://github.com/gottschalkfelix4-source/chatbob/blob/v0.9.0/docs/UNRAID.md</ReadMe>
+  <Requires>Unraid mit Docker auf x86-64 und Unterstützung für unprivilegierte User-Namespaces</Requires>
+</Container>

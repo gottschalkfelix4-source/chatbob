@@ -65,11 +65,49 @@ Die schreibgeschützte Vorschau zeigt abgeschlossene Zeilen oder geprüfte Ände
 
 Schreibe nach dem Erstellen einer Excel-, Word- oder PowerPoint-Datei zum Beispiel „Mach die Formatierung schön“. Chatbob zeigt die neue Gestaltung als Vorschlag für die gesamte Datei. Bei einem reinen Gestaltungsauftrag darf das Modell nur ein Farbschema auswählen. Inhalte und Formeln bleiben erhalten. Die fertige Gestaltung siehst du nach der Prüfung in der Vorschau.
 
-Mit „Ändere die Menge für Papier auf 18 und mach das Layout grün“ kannst du beide Änderungen in einem Schritt anfordern. Unter **Änderungen** lässt sich die Gruppe **Formatierung** getrennt von den Werten annehmen oder abwählen. Die Gestaltung gilt für die gesamte Datei. Zur Auswahl stehen Blau, Grün, Schiefergrau, Violett, Orange, Rot und Petrol. Für einzelne Zellen und eigene Farben nutze die Werkzeuge im Editor.
+Mit „Ändere die Menge für Papier auf 18 und mach das Layout grün“ kannst du beide Änderungen in einem Schritt anfordern. Unter **Änderungen** lässt sich die Gruppe **Formatierung** getrennt von den Werten annehmen oder abwählen. Ohne Bereichsangabe gilt die Gestaltung für die gesamte Datei. Zur Auswahl stehen Blau, Grün, Schiefergrau, Violett, Orange, Rot und Petrol.
 
 Übernimm den Vorschlag mit **Annehmen** und **Version speichern**. Der nächste Folgeauftrag nutzt die gespeicherte Version. Wenn mehrere Dateien infrage kommen, öffne zuerst die gewünschte Datei. CSV und TSV können Werte speichern, aber keine Farben.
 
+### Nur eine Auswahl gestalten
+
+Markiere in Excel zum Beispiel **Planung!B3:D3**, in Word eine Textstelle oder in PowerPoint ein Textfeld. Öffne **Aktionen zur Auswahl → Gestaltung wählen**. Kontrolliere **Anwenden auf**, wähle eine Farbe und klicke **Vorschau erstellen**. Bei Auswahl einer Farbe erscheint zunächst ein Entwurf. Mit **Rückgängig** lässt sich die Gestaltung wieder entfernen. Beim Speichern zeigt der Vergleich das tatsächliche Ziel.
+
+Für einen Vorschlag im Chat wähle **Auswahl mit KI gestalten**. Ein Beispiel ist „Hebe nur die markierte Zelle in Grün hervor.“ Bei einer reinen Gestaltung bekommt das Modell für diesen Auftrag die Referenz auf die Datei und die Markierung. Frühere Nachrichten im selben Gespräch können bereits Inhalte enthalten. Chatbob erzeugt die Gestaltung lokal und prüft beim Wiederöffnen auch die benachbarten Inhalte. Wenn die Auswahl nicht unterstützt wird, bleibt die Datei unverändert.
+
+| Datei | Umfang |
+|---|---|
+| XLSX | Zusammenhängender Bereich mit bis zu 250 Zellen. Nur belegte Zellen erhalten die neue Gestaltung. Verbundene Zellen können die Bearbeitung verhindern. |
+| DOCX | Einfacher Absatz oder markierte Zeichen in einem Absatz, auch innerhalb einer Tabellenzelle. Bereits besonders formatierte oder geschützte Inhalte können die Auswahl einschränken. |
+| PPTX | Ein geeignetes Textfeld. Andere Objekte, Bilder und der Hintergrund bleiben erhalten. |
+
+**Welche Inhalte erhält das Modell?** Beim gezielten Bearbeiten sendet Chatbob aus dem aktuellen Dateistand die markierten Zellen, den ausgewählten Absatz, das gewählte Folienobjekt oder die markierten Zeichen. Beim reinen Gestalten genügen die Angaben zum Ziel. Ein Auftrag für eine ganze Datei, eine Lesefrage und der bisherige Gesprächsverlauf können weitere Inhalte enthalten. Wenn das Modell den Kontext einer Überschrift oder Nachbarzelle braucht, beziehe sie bewusst in die Anfrage ein.
+
+### Excel-Regel für einen Schwellenwert
+
+Markiere **Planung!D2:D4** und öffne **Format → Bedingte Formatierung**. Auf dem Handy findest du **Format** unter **Tabellenwerkzeuge**. Wähle **größer als**, gib **625,50** ein und wähle Grün. Im Ausgangsbeispiel trifft das auf D2 zu. Erhöhst du anschließend C3 auf 165 €, wird auch D3 mit 660 € grün.
+
+Die Trefferzahl im Dialog bezieht sich auf den geöffneten Stand. Mit **Vorschau erstellen** prüft Chatbob die Arbeitsmappe. Nach **Version speichern** enthält die XLSX eine native Regel. Du kannst im selben Dialog die Regel ändern oder entfernen. Die darunterliegende Zellgestaltung bleibt erhalten.
+
+Unterstützt werden sechs Zahlenvergleiche und vier Farben. Dezimalzahlen, Eurobeträge und Prozentangaben sind möglich. Eine Regel darf bis zu 20.000 Zellen umfassen. Pro Blatt gelten höchstens 64 Regeln und insgesamt 120.000 geprüfte Zellen. Die Bereiche neuer Regeln dürfen sich nicht überschneiden. Leere Felder und Text bleiben ausgenommen. Formelfehler und ungeprüfte Ergebnisse zählen gesondert. Komplexe Fremdregeln musst du in Excel überprüfen.
+
+**Im Chat oder per Sprache.** Markiere den Bereich und schreibe „Hebe im markierten Bereich Werte über 625,50 € grün hervor.“ Auf einem schmalen Bildschirm öffne **Aktionen zur Auswahl → Auswahl mit KI gestalten** und ersetze den vorgeschlagenen Satz. Prüfe vor dem Senden den eingeblendeten Zellbereich. Im Sprachchat kannst du den [erkannten Text vor dem Senden korrigieren](VOICE.md#den-erkannten-text-vor-dem-senden-prüfen).
+
+Pro Auftrag kannst du für die Auswahl eine neue Regel mit einem Vergleich, einer Zahl und einer Farbe anlegen. Zur Wahl stehen Grün, Blau, Orange und Rot. Fehlt die Farbe, kann das Modell eine davon vorschlagen. Chatbob prüft Zahl, Vergleich, Bereich und eine vorgegebene Farbe. Der Auftrag selbst benötigt keine Zellwerte. Frühere Nachrichten im Gespräch können bereits Inhalte enthalten. **Im Dokument ansehen** zeigt die Wirkung. **Verwerfen** lässt die bisherige Fassung bestehen. Zum Ändern oder Entfernen einer vorhandenen Regel nutze **Format → Bedingte Formatierung**.
+
+Schreibe Beträge vollständig aus, zum Beispiel **100.000** auf Deutsch oder **100,000** auf Englisch. Bei Abkürzungen wie **100k** oder einer Promilleangabe kann Chatbob keine sichere Regel erstellen. Im Vergleich steht der normalisierte Dezimalwert, für **20 %** also **0,2**.
+
+### Eine Berechnung bis zu ihren Eingaben verfolgen
+
+Wähle die Gesamtsumme oder **Bericht!B1** und öffne **Rechenweg anzeigen**. Der Weg führt über **Planung!D5** und **D3** bis zu **B3** und **C3**. Bei mehr als 20 Bezügen kannst du weiterblättern. Eine Adresse öffnet die Zelle im passenden Blatt. Über die Eingaben eines Zwischenergebnisses gelangst du eine Stufe tiefer.
+
+Bei der Rückfrage „Warum sind das 60 Euro mehr?“ zeigt **Lokal nachgerechnet** eine eigene Rechnung aus den gespeicherten Versionen. Das Modell formuliert die Antwort. Bei einer eindeutig belegten Differenz bekommt es für die enge Rückfrage die relevanten Zellen und die Rechnung. Das kann auch die Menge neben dem markierten Preis umfassen. Für eine allgemeine Frage gelten die normalen Regeln zur Auswahl von Quellen. [Beispiel mit einem lokal laufenden Modell](screens/selection/model-reply-1440.png)
+
+Im Entwurf siehst du die Unterschiede zum gespeicherten Stand. Beim Öffnen aus einer [Aufgabe](TASKS.md#eine-markierung-überwachen) vergleicht Chatbob mit der zuvor geprüften Fassung, auch wenn zwischen den beiden Läufen mehrere Versionen entstanden sind. Die Ansicht zeigt die von der lokalen Berechnung erfassten Bezüge. Bei unbekannten Formeln oder fehlenden Bezügen steht kein vollständiger Rechenweg zur Verfügung.
+
 ### In derselben Excel-Datei weiterarbeiten
+
+Bei einer Rückfrage zu einer neuen Fassung kontrolliere den Verweis auf die Datei und Version. Die [Browserprobe mit Qwen3](WORKDAY.md#rückfrage-nach-dem-manuellen-speichern) überprüfte diesen Verweis auch mit einer gleichnamigen Kopie der vorigen Version in der Bibliothek. Der „aktuelle Stand der Datei“ löst im automatischen Modus für sich keine Websuche mehr aus.
 
 Im privaten Chat mit einem Modell kannst du nach „Mach mir eine Excel-Vorlage für Kunden“ direkt „Füll die mal mit 10 Beispielkunden aus“ schreiben. Auch „Ändere die Telefonnummer vom ersten Kunden“, „Füge noch 2 Beispielkunden hinzu“ oder „Ergänze eine Spalte Ort“ beziehen sich auf die gespeicherte Arbeitsmappe.
 
@@ -155,6 +193,32 @@ Die Erkennung schlägt textlose Seiten und Seiten mit höchstens 80 Zeichen sowi
 
 Die [Testdatei](../tests/document_checks_fixtures.py) enthält einen deklarierten Makro-Inhaltstyp, eine echte OOXML-Verknüpfung auf `xl/vbaProject.bin` und einen dafür erzeugten inaktiven Compound-File-Speicher mit VBA-Verzeichniseintrag. Der Test enthält keinen ausführbaren Makrocode. Für die zurückgewiesenen Office-Proben blieben Speicher und Konvertierungsdienst unberührt. Der Test belegt die Erkennung dieser Bestandteile. Insbesondere bei historischen Binärformaten bleibt die Prüfung von Kopf- und Verzeichniseinträgen eine Vorprüfung. Die ausdrückliche Konvertierung im isolierten Worker bleibt erforderlich.
 
+## Unabhängige Prüfung der Exporte am 30. Dezember 2026
+
+Für T10 bis T12 haben zwei getrennte Prüfungen die heruntergeladenen Dateien mit anderen Programmen geöffnet. Alle Eingaben stammten aus synthetischen Konten.
+
+| Prüfobjekt | Ergebnis |
+|---|---|
+| Excel 16.0 unter Windows | Nach vollständiger Neuberechnung stimmten Planung!D5 und Bericht!B1 in allen drei Ständen mit 3.300 €, 3.360 € und 3.525 € überein. Formeln und Diagramm blieben erhalten. |
+| Zwei Arbeitsmappen mit Schwellenregel | Excel zeigte zuerst D2 und nach der Preisänderung zusätzlich D3 grün an. D4 blieb unverändert und die feste Farbe von B3 erhalten. |
+| Word 16.0 unter Windows | Im Satz war genau das Wort „Server“ hinterlegt. Bild und Tabelle blieben vorhanden. |
+| PowerPoint 16.0 unter Windows | Nur das ausgewählte Textfeld auf Folie 3 erhielt die neue Farbe. Der Text blieb editierbar, die Notizen waren weiter vorhanden. |
+| LibreOffice ohne Netzwerk | Zwölf Ausgabedateien ließen sich in PDF umwandeln. Textauszüge und gerenderte Seiten bestätigten die Summen und die Position der Farben. Der erneute Upload erzeugte eine eigene Arbeitsmappe. |
+
+Der [Windows-Test](../tests/office_desktop.py) erzeugt seine Dateien jeweils neu in einem temporären Verzeichnis. Er prüft die gespeicherten Inhalte über die [Office-Schnittstellen](../tests/office_desktop.ps1) und vergleicht die Dateien danach byteweise. Alle sieben Prüfdateien blieben unverändert. Die Tests ersetzen keine Sichtprüfung mit eigenen Vorlagen, Schriften und Druckeinstellungen.
+
+Schließe vor dem jeweiligen Windows-Test das betreffende Office-Programm. Bei einer laufenden Sitzung bricht der Test ab. Die [LibreOffice-Prüfung](../tests/independent.py) nutzt ein lokales Docker-Image. Für die separate Vorschau lässt es sich unter einem eigenen Testnamen bereitstellen.
+
+```powershell
+uv run --frozen python -m tests.office_desktop Excel
+uv run --frozen python -m tests.office_desktop Word
+uv run --frozen python -m tests.office_desktop PowerPoint
+docker image tag chatbob-vorschau-office:local chatbob-office:probe-auswahl
+$env:TEST_CHATBOB_OFFICE_IMAGE = 'chatbob-office:probe-auswahl'
+uv run --frozen python -m tests.independent
+Remove-Item Env:TEST_CHATBOB_OFFICE_IMAGE
+```
+
 ## Reproduktion
 
 Vorausgesetzt sind die installierten Projektabhängigkeiten und für die letzten beiden Prüfungen das lokale Office-Abbild, Docker sowie der Playwright-Browser Chromium. Die Kommandos laufen im Projektverzeichnis in PowerShell.
@@ -177,13 +241,17 @@ Im Word-Editor oder im Textfeld einer Folie eine Zeichenfolge markieren und **Mi
 
 Bei parallelen Eingaben **Änderungen vergleichen und zusammenführen** wählen. Prüfe bei gleicher Zielstelle die Werte beider Fenster. Ohne Entscheidung entsteht kein gemeinsamer Entwurf. Nach dem Zusammenführen ist zum Anlegen einer Version weiterhin **Speichern → Version speichern** nötig. Beim erneuten Öffnen lässt sich ein älterer Entwurf über den Hinweis auf seine frühere Basis wieder aufrufen. Bei Strukturänderungen, Wiederherstellen, Formatwechseln und nicht unterstützten Inhalten bietet sich eine separate Kopie an. Veraltete KI-Vorschläge lassen sich mit der aktuellen Datei neu planen. Diese Aktion verwirft nach Bestätigung den früheren Vorschlag und legt den neuen Bezug in die Eingabe. Sie sendet keine Nachricht.
 
-Zeilen oder Spalten lassen sich in Arbeitsmappen mit einfachen A1-Formeln, Blattverweisen, unterstützten Diagrammen, einfachen Dropdowns und numerischer bedingter Formatierung einfügen. Pro Version sind bis zu 16 Einfügungen möglich. Indirekte Bezüge, benannte Bereiche, strukturierte Tabellen, Pivotberichte, verbundene Zellen auf dem Zielblatt und komplexe Diagramme können den Vorgang blockieren. Beim Sortieren bleiben die Kopfzeile eines einfachen Autofilters und die Zuordnung der markierten Spalten erhalten. Arbeitsmappen mit Formeln oder Diagrammen lassen sich weiterhin nur in einem geeigneten Office-Programm sortieren.
+Zeilen oder Spalten lassen sich in Arbeitsmappen mit einfachen A1-Formeln, Blattverweisen, unterstützten Diagrammen, einfachen Dropdowns und numerischer bedingter Formatierung einfügen. Pro Version sind bis zu 16 Einfügungen möglich. Indirekte Bezüge, benannte Bereiche, strukturierte Tabellen, Pivotberichte, verbundene Zellen auf dem Zielblatt und komplexe Diagramme können den Vorgang blockieren. Beim Sortieren bleiben die Kopfzeile eines einfachen Autofilters und die Zuordnung der markierten Spalten erhalten. In der Beispielmappe kannst du **Planung!A2:D4** nach Spalte D sortieren. Chatbob hält die zeilenweisen Formeln, die Gesamtsumme und die zusammengehörigen Diagrammdaten konsistent. Teilbereiche und uneinheitliche Bezüge können eine Sortierung verhindern.
 
 Die Prüfungen in [Arbeitsmappe](../tests/test_sheet_structure.py), [Auswahl](../tests/test_office_selection.py), [Konflikte](../tests/test_document_merge.py) und [Live-Ansicht im Browser](../tests/liveoffice/flows.spec.ts) nutzen künstliche Dateien und Testkonten. In der Kostenmappe verschieben zwei Einfügungen die Summenzelle nach E6. Nach Ergänzung von zwei Kabeln à 10,50 € ergeben Planung und Bericht 3.321 €. Im separaten Konflikttest ergeben fünf Speicher zu je 165 € mit den übrigen ursprünglichen Posten 3.525 €.
 
 ## Entwurf beim Tippen und Verbindungsausfälle
 
 Die aktiven Textfelder für Absätze, Folienobjekte, Notizen, Quelltext, Zellen und Formeln sichern nach 380 ms Schreibpause. Bei längeren ununterbrochenen Eingaben beginnt spätestens nach 2,2 Sekunden ein Sicherungsversuch. Eine zusammenhängende Eingabe im selben Feld bildet einen Schritt für Rückgängig. Escape nimmt sie zurück. Beim Wechsel in ein anderes Feld wird die noch ausstehende Eingabe sofort verarbeitet. Eine verspätete Vorschau darf den Cursor und die neuere Eingabe nicht versetzen.
+
+**Woran du die Sicherung erkennst.** Sobald du nach einem gesicherten Stand wieder tippst, verschwindet „Entwurf gesichert“. Erst nach Bestätigung der aktuellen Fassung erscheint der Hinweis wieder. Der Entwurf lässt die Nummer der gespeicherten Dateiversion unverändert. Erst die ausdrückliche Übernahme erzeugt die neue Version.
+
+In der [Browserprüfung](../tests/liveoffice/flows.spec.ts) wurde die zweite Sicherung absichtlich angehalten. Bei Word-Text und PowerPoint-Notizen stand während dieser Zeit der erste Text auf dem Server. Der Benutzer konnte weiter tippen, ohne eine falsche Bestätigung zu sehen. Nach Freigabe enthielt der Server den vollständigen zweiten Text. Der Cursor blieb an derselben Stelle und Escape machte die Eingabe rückgängig. Alle zwölf Prüfungen zu Schreibpausen und verlorenen Speicherantworten bestanden in Chromium, Firefox und WebKit unter Windows.
 
 Bei „Offline“ oder „Nicht gesichert“ das Fenster offen lassen. Die Rückkehr der Verbindung löst eine neue Entwurfsprüfung aus. Ein expliziter Wiederholungsversuch ist ebenfalls möglich. Bei einer verlorenen Bestätigung darf Chatbob den Versionsnachweis des Servers nur für eine vollständig identische eigene Fassung übernehmen. Unterschiedliche Bearbeitungen erfordern weiterhin einen Abgleich. Temporäre Dateien bleiben bei der Bearbeitung auf das geöffnete Fenster beschränkt. Ein Seitenwechsel vor der Rückmeldung „Entwurf gesichert“ kann auf Geräten ohne zuverlässige Schließwarnung Arbeit kosten.
 

@@ -1,5 +1,6 @@
 // Local intent detection. These functions only prepare a reviewable form.
 // Never infer a write, an account, or an outside recipient from speech.
+import { mentionsCell } from "./cellReference";
 import { spokenNumbers } from "./taskSpeech";
 
 function sentence(text: string) {
@@ -19,6 +20,13 @@ const fileMention =
 const changed =
   /(?:änder|aender|aktualisier|abweichung|neue[nr]? (?:datei)?version|\bchanges?\b|updated|gewechselt)/iu;
 const explicitWatch = /^(?:überwache?|beobachte?|monitor)\b/iu;
+const selectedPart =
+  /\b(?:auswahl|markierung|selection|(?:markiert\w*|ausgewählt\w*|ausgewaehlt\w*|dies\w*|aktuell\w*) (?:zell\w*|bereich|absatz|satz|textstelle|textfeld|stelle|zeile|wert|formel|summe)|(?:selected|current|this) (?:cells?|range|paragraph|sentence|passage|text box|line|value|formula|total))\b/iu;
+
+export function selectionRequest(text: string) {
+  const phrase = withoutSourceName(sentence(text));
+  return selectedPart.test(phrase) || mentionsCell(phrase);
+}
 const notifyMe =
   /^(?:(?:gib|geb)e? mir (?:bitte )?bescheid|sag(?:e)? mir(?: bitte)?(?: bescheid)?|melde (?:dich|mir)|(?:informier|benachrichtig|erinner)e? mich|(?:mir )?(?:bitte )?bescheid geben|mich (?:bitte )?(?:benachrichtigen|informieren)|notify me|tell me)\b/iu;
 const timing =
@@ -75,7 +83,7 @@ export function watchIntent(text: string) {
     /(?:https?:\/\/|www\.|\b(?:website|webseite|websites|webseiten|webshop|internetseite|onlinepreis|url|link)\b)/iu.test(
       body,
     );
-  const target = fileMention.test(body) || external;
+  const target = fileMention.test(body) || external || selectionRequest(body);
   const notify =
     notice ||
     (/^(?:wenn|sobald|falls|bei) /iu.test(body) &&
@@ -217,6 +225,32 @@ export function matchTask(
 }
 
 type FileName = { id: string; name: string };
+
+// Only suggest the workbook from a visible "Latest version" chip when it
+// also matches the editor. An unrelated reminder needs no file dependency.
+export function reviewFile<T extends FileName>(
+  text: string,
+  opened: T | undefined,
+  latest: FileName[],
+) {
+  if (!opened || latest.length !== 1 || latest[0].id !== opened.id) return;
+  const phrase = compact(text);
+  const stem = compact(opened.name.replace(/\.[a-z\d]{1,6}$/iu, ""));
+  const review = phrase.match(
+    /\b(?:an (?:die |eine )?|zur )([\p{L}\d]*?)(?:kontrolle|überprüfung|prüfung)$/u,
+  );
+  const refers =
+    review && (!review[1] || (stem.length >= 3 && review[1] === stem));
+  if (
+    !refers &&
+    !/\b(?:diese (?:datei|tabelle|arbeitsmappe)|dieses dokument|this (?:file|spreadsheet|document|workbook)|review (?:it|this))\b/u.test(
+      phrase,
+    )
+  )
+    return;
+  if (taskSource(text, [opened], []) === opened.id) return opened;
+}
+
 export function taskSource(
   text: string,
   related: FileName[],

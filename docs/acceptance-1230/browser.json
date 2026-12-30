@@ -1,0 +1,310 @@
+{
+  "date": "2026-12-30",
+  "platform": "Windows",
+  "suites": 43,
+  "passed": 444,
+  "skipped": 0,
+  "runs": [
+    {
+      "suite": "ui",
+      "config": "playwright.config.ts",
+      "passed": 20,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "simple",
+      "config": "tests/simple.config.ts",
+      "passed": 8,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "motion",
+      "config": "tests/motion/config.ts",
+      "passed": 15,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "search",
+      "config": "tests/search.config.ts",
+      "passed": 3,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "reader",
+      "config": "tests/reader.config.ts",
+      "passed": 1,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "documents",
+      "config": "tests/test_document_checks_ui.config.ts",
+      "passed": 23,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "liveoffice",
+      "config": "tests/liveoffice/playwright.config.ts",
+      "passed": 44,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "library",
+      "config": "tests/library/config.ts",
+      "passed": 12,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "office",
+      "config": "tests/officeview/playwright.config.ts",
+      "passed": 10,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "memory",
+      "config": "tests/memory-browser/playwright.config.ts",
+      "passed": 9,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "intent",
+      "config": "tests/memory-browser/intent.config.ts",
+      "passed": 2,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "canvas",
+      "config": "tests/canvas/playwright.config.ts",
+      "passed": 6,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "settings",
+      "config": "tests/settings/playwright.config.ts",
+      "passed": 7,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "admin",
+      "config": "tests/adminreview/playwright.config.ts",
+      "passed": 8,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "providers",
+      "config": "tests/providers/playwright.config.ts",
+      "passed": 14,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "operations",
+      "config": "tests/operations/playwright.config.ts",
+      "passed": 6,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "events",
+      "config": "tests/events/playwright.config.ts",
+      "passed": 3,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "tasks",
+      "config": "tests/taskflows/playwright.config.ts",
+      "passed": 8,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "research",
+      "config": "tests/test_research_ui.config.ts",
+      "passed": 26,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "evidence",
+      "config": "tests/evidence/config.ts",
+      "passed": 9,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "web",
+      "config": "tests/websearch/playwright.config.ts",
+      "passed": 9,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "workspace",
+      "config": "tests/workspace_checks/playwright.config.ts",
+      "passed": 6,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "assistants",
+      "config": "tests/assistants/playwright.config.ts",
+      "passed": 8,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "extensions",
+      "config": "tests/extensions/playwright.config.ts",
+      "passed": 6,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "csv",
+      "config": "tests/csv_checks/playwright.config.ts",
+      "passed": 5,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "pdf",
+      "config": "tests/pdf_checks/playwright.config.ts",
+      "passed": 9,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "media",
+      "config": "tests/media/playwright.config.ts",
+      "passed": 20,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "accessibility",
+      "config": "tests/accessibility/config.ts",
+      "passed": 10,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "conversations",
+      "config": "tests/conversations/config.ts",
+      "passed": 16,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "reminders",
+      "config": "tests/reminders/config.ts",
+      "passed": 4,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "search-checks",
+      "config": "tests/search_checks/config.ts",
+      "passed": 11,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "team",
+      "config": "tests/team-browser/playwright.config.ts",
+      "passed": 4,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "voice-shots",
+      "config": "tests/voice_shots/config.ts",
+      "passed": 2,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "output",
+      "config": "tests/output/config.ts",
+      "passed": 18,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "language",
+      "config": "tests/language/config.ts",
+      "passed": 8,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "panels",
+      "config": "tests/panels/config.ts",
+      "passed": 12,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "workday",
+      "config": "tests/workday/config.ts",
+      "passed": 3,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "voice-checks",
+      "config": "tests/voice/checks.config.ts",
+      "passed": 7,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "voice",
+      "config": "tests/voice/playwright.config.ts",
+      "passed": 31,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "voice-tasks",
+      "config": "tests/voice_tasks/config.ts",
+      "passed": 9,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "realtime",
+      "config": "tests/voice/realtime.config.ts",
+      "passed": 9,
+      "skipped": 0,
+      "repeat": false
+    },
+    {
+      "suite": "av",
+      "config": "tests/av_checks/config.ts",
+      "passed": 2,
+      "skipped": 0,
+      "repeat": true
+    },
+    {
+      "suite": "load",
+      "config": "tests/load/config.ts",
+      "passed": 1,
+      "skipped": 0,
+      "repeat": false
+    }
+  ]
+}

@@ -32,6 +32,7 @@ export interface Ref {
   ext?: string;
   proposal?: string;
   gridProposal?: boolean;
+  comparedRev?: number;
 }
 export interface Item extends Obj {
   id: string;
@@ -106,6 +107,16 @@ export function decimalMark() {
   return (1.5).toLocaleString(region).includes(",") ? "," : ".";
 }
 export const t = (de: string, en: string) => (lang === "en" ? en : de);
+export function timeOfDay(v: number) {
+  try {
+    return new Date(v).toLocaleTimeString(region, {
+      timeStyle: "short",
+      timeZone: dateZone,
+    });
+  } catch {
+    return new Date(v).toLocaleTimeString(lang, { timeStyle: "short" });
+  }
+}
 export function date(v: number, zone?: string) {
   if (!v) return "–";
   try {

@@ -6,11 +6,12 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Components } from "react-markdown";
 import math from "remark-math";
 import gfm from "remark-gfm";
 import {
@@ -117,50 +118,54 @@ const Block = memo(function Block({
   evidenceOnly,
   extra = none,
 }: Props) {
+  // Keep the same component types while more Markdown is revealed. A fresh
+  // link component on every frame unmounts the focused citation button.
+  const components = useMemo<Components>(
+    () => ({
+      pre: Code,
+      table: ({ children }) => (
+        <div className="tableWrap">
+          <table>{children}</table>
+        </div>
+      ),
+      img: ({ alt }) => <em>{alt || t("Bild blockiert", "Image blocked")}</em>,
+      a: ({ href, children }) =>
+        cite &&
+        href &&
+        /^#source-[1-9]\d?$/.test(href) &&
+        String(children) === href.slice(8) ? (
+          <button
+            type="button"
+            aria-label={t("Quelle ", "Source ") + href.slice(8)}
+            className="researchRef"
+            onClick={(event) => {
+              const button = event.currentTarget;
+              const refs = button
+                .closest(".prose")
+                ?.querySelectorAll(".researchRef");
+              cite(
+                Number(href.slice(8)) - 1,
+                refs ? Array.from(refs).indexOf(button) : -1,
+              );
+            }}
+          >
+            {children}
+          </button>
+        ) : !evidenceOnly && linkAllowed(href) ? (
+          <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+            {children}
+          </a>
+        ) : (
+          <span>{children}</span>
+        ),
+    }),
+    [cite, evidenceOnly],
+  );
   return (
     <Markdown
       remarkPlugins={plugins}
       rehypePlugins={extra}
-      components={{
-        pre: Code,
-        table: ({ children }) => (
-          <div className="tableWrap">
-            <table>{children}</table>
-          </div>
-        ),
-        img: ({ alt }) => (
-          <em>{alt || t("Bild blockiert", "Image blocked")}</em>
-        ),
-        a: ({ href, children }) =>
-          cite &&
-          href &&
-          /^#source-[1-9]\d?$/.test(href) &&
-          String(children) === href.slice(8) ? (
-            <button
-              type="button"
-              aria-label={t("Quelle ", "Source ") + href.slice(8)}
-              className="researchRef"
-              onClick={(event) => {
-                const button = event.currentTarget;
-                const refs = button
-                  .closest(".prose")
-                  ?.querySelectorAll(".researchRef");
-                cite(
-                  Number(href.slice(8)) - 1,
-                  refs ? Array.from(refs).indexOf(button) : -1,
-                );
-              }}
-            >
-              {children}
-            </button>
-          ) : !evidenceOnly && linkAllowed(href) ? (
-            <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-              {children}
-            </a>
-          ) : (
-            <span>{children}</span>
-          ),
-      }}
+      components={components}
     >
       {text}
     </Markdown>

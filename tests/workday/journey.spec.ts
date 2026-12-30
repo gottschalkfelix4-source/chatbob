@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { login } from "../ui/support";
 import { addChatFiles, attachment, attachedInChat } from "../chatAttachment";
-import { isolate } from "../accessibility/support";
+import { audit, isolate } from "../accessibility/support";
 import { setup, start, status, burst, details, button } from "../voice/session";
 
 const gate = "http://127.0.0.1:18462/";
@@ -146,6 +146,39 @@ test("§01 · Vom Gespräch über die Excel-Korrektur zum einmaligen Werktagster
   await cell("D5").click();
   await expect(value).toHaveValue("=SUM(D2:D4)");
   expect((await details(p)).active).toBe(0);
+  // The keyboard may take over while voice input is paused. The visible
+  // version chip still refers to this file but the saved revision advanced.
+  const typed = p.getByLabel("Nachricht", { exact: true });
+  const question = p.getByRole("dialog", { name: "Erinnerung planen" });
+  for (const [subject, expected] of [
+    ["den Zahnarzt", ""],
+    ["die Kostenkontrolle", id],
+  ]) {
+    await typed.fill(
+      "Erinnere mich am nächsten Werktag um 9 Uhr an " + subject,
+    );
+    await typed.press("Enter");
+    const source = question.getByRole("combobox", {
+      name: "Bezugsdatei (optional)",
+      exact: true,
+    });
+    await expect(source).toHaveValue(expected);
+    if (expected) {
+      const preview = p.waitForResponse("**/api/tasks/preview");
+      await button(p, "Vorschau").click();
+      expect((await (await preview).json()).source).toMatchObject({
+        id,
+        rev: 3,
+      });
+      await source.selectOption("");
+      await expect(button(p, "Zeitplan speichern")).toHaveCount(0);
+    }
+    await question.getByRole("button", { name: "Abbrechen" }).click();
+    await expect(question).toHaveCount(0);
+    await typed.fill("");
+    expect(await json(p, "tasks")).toHaveLength(0);
+  }
+  expect((await details(p)).active).toBe(0);
   await button(p, "Weiter zuhören").click();
   await expect(status(p)).toHaveText("Höre zu");
   const third = await turn(p);
@@ -275,7 +308,16 @@ test("§01 · Vom Gespräch über die Excel-Korrektur zum einmaligen Werktagster
     return current;
   };
   expect(document(0)).toMatchObject({ id, rev: 1 });
-  expect(document(1)).toMatchObject({ id, rev: 1, anchor: "Planung!B3:C3" });
+  expect(document(1)).toMatchObject({
+    id,
+    rev: 1,
+    anchor: "Planung!B3:C3",
+    scope: "extract",
+    parts: [
+      { anchor: "Planung!B3", raw: 4 },
+      { anchor: "Planung!C3", raw: 150 },
+    ],
+  });
   expect(document(2)).toMatchObject({ id, rev: 3 });
   const data = document(2).parts;
   const field = (anchor: string) =>
@@ -310,10 +352,30 @@ test("§01 · Vom Gespräch über die Excel-Korrektur zum einmaligen Werktagster
     (await get(other, file + "/download?rev=3")).status(),
   );
   expect(await json(other, "tasks")).toHaveLength(0);
+  const editDrafts: string[] = [];
+  other.on("request", (request) => {
+    const url = decodeURIComponent(new URL(request.url()).pathname);
+    if (url.endsWith("/drafts/edit:" + id)) editDrafts.push(url);
+  });
   await button(other, "Bibliothek").click();
   await catalog.getByText("Kosten.xlsx", { exact: true }).click();
   await expect(other.locator(".docHead:visible")).toContainText("v3");
   await expect(other.locator(".docTabs")).toContainText("Hinweis.txt");
+  const shared = other.locator(".docInstance:visible");
+  await expect(shared.getByRole("alert")).toHaveCount(0);
+  await expect(shared.locator(".docFoot")).toContainText("Nur anzeigen");
+  for (const name of [
+    "Tabellen analysieren",
+    "Im Chat fragen",
+    "Mit KI bearbeiten",
+  ])
+    await expect(shared.getByRole("button", { name, exact: true })).toHaveCount(
+      0,
+    );
+  expect(editDrafts).toEqual([]);
+  expect([403, 404]).toContain(
+    (await get(other, "drafts/edit:" + id)).status(),
+  );
   await expect(
     other.locator('.workGrid:visible [data-cell="D5"]'),
   ).toContainText("3.525");
@@ -323,6 +385,30 @@ test("§01 · Vom Gespräch über die Excel-Korrektur zum einmaligen Werktagster
   await expect(
     other.locator(".docHead").getByRole("button", { name: "Herunterladen" }),
   ).toHaveCount(0);
+  await button(other, "Anhänge und Werkzeuge").click();
+  await button(other, "Aus Bibliothek").click();
+  const picker = other.getByRole("dialog").locator(".libraryEntries");
+  const viewOnly = picker.getByRole("button", { name: /Kosten\.xlsx/ });
+  await expect(viewOnly).toBeDisabled();
+  await expect(viewOnly).toContainText("Für den Chat nicht freigegeben");
+  await expect(
+    picker.getByRole("button", { name: /Hinweis\.txt/ }),
+  ).toBeEnabled();
+  const screen = other.viewportSize()!;
+  await other.setViewportSize({ width: 360, height: 800 });
+  await expect(viewOnly).toBeVisible();
+  await expect(viewOnly).toBeDisabled();
+  await expect(viewOnly).toHaveCSS("opacity", "1");
+  expect(
+    await other.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  await other.screenshot({
+    path: test.info().outputPath("view-only-picker-360.png"),
+    animations: "disabled",
+  });
+  await other.setViewportSize(screen);
+  await other.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
   await head.getByRole("button", { name: "Teilen", exact: true }).click();
   const denied = other.waitForResponse(
     (r) =>
@@ -337,6 +423,7 @@ test("§01 · Vom Gespräch über die Excel-Korrektur zum einmaligen Werktagster
   expect([403, 404]).toContain((await get(other, file + "/view")).status());
   expect(await json(other, "notifications")).toHaveLength(0);
   await denied;
+  expect(editDrafts).toEqual([]);
   await expect(
     other.locator('.docPane .workGrid [data-cell="D5"]'),
   ).toHaveCount(0);
@@ -412,4 +499,143 @@ test("Die Werktagsauswahl berücksichtigt Samstag, Zeitzone und manuelle Korrekt
   await expect(date).toHaveValue("2031-04-04T15:15");
   await dialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
   expect(await json(p, "tasks")).toHaveLength(0);
+});
+
+test("§11 · Eine Excel-Summe per Sprache prüfen und beide Versionen an derselben Zelle öffnen", async ({
+  page: p,
+  request,
+}, info) => {
+  await setup(p);
+  const file = await upload(p, "Kosten.xlsx");
+  await attachment(p, "Kosten.xlsx").click();
+  const cell = p.locator('.workGrid:visible [data-cell="D5"]');
+  await expect(cell).toContainText("3.300");
+  await cell.click();
+  await expect(p.locator(".docFoot")).toContainText("Planung!D5");
+  const before = await json(p, "tasks");
+  const dialog = p.getByRole("dialog");
+  await button(p, "Aktionen zur Auswahl").click();
+  await p.getByRole("menuitem", { name: "Auswahl überwachen" }).click();
+  await expect(dialog.getByLabel("Wiederholung")).toHaveValue("event");
+  await expect(dialog.locator(".taskSelection")).toContainText(
+    "Planung!D5 · v1",
+  );
+  await dialog.getByRole("button", { name: "Vorschau", exact: true }).click();
+  await expect(dialog).toContainText("Kosten.xlsx · v1 · Planung!D5");
+  await expect(dialog).toContainText("Jede neue Dateiversion");
+  await dialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  const input = p.getByLabel("Nachricht", { exact: true });
+  await input.fill("Beobachte die markierte Zelle C3.");
+  await input.press("Enter");
+  await expect(
+    p.getByText(/Prüfe, ob die Zelladresse zur Markierung passt/),
+  ).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await input.fill("Erinnere mich morgen um 09:00 an Zelle C drei.");
+  await input.press("Enter");
+  await expect(dialog.locator(".taskSelection")).toContainText("Planung!C3");
+  await dialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  await input.fill("Erinnere mich morgen um 9 Uhr an die markierte Zelle.");
+  await input.press("Enter");
+  await expect(dialog.getByLabel("Wiederholung")).toHaveValue("once");
+  await expect(dialog.locator(".taskSelection")).toContainText("Planung!D5");
+  await dialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  await input.fill("");
+  const initial = await (await request.get(gate + "checks")).json();
+  expect((await request.post(gate + "selection")).status()).toBe(204);
+  await start(p, "Sprachchat", "compact");
+  await burst(p);
+  await expect(dialog.getByLabel("Wiederholung")).toHaveValue("weekly");
+  await expect.poll(async () => (await details(p)).active).toBe(0);
+  await expect(
+    dialog.getByRole("checkbox", { name: /Nur bei Änderungen der Auswahl/ }),
+  ).toBeChecked();
+  const plans = p.waitForResponse("**/api/tasks/preview");
+  await dialog.getByRole("button", { name: "Vorschau", exact: true }).click();
+  const plan = await (await plans).json();
+  expect(plan.schedule).toMatchObject({
+    repeat: "weekly",
+    changesOnly: true,
+    anchor: "Planung!D5",
+    weekdays: [4],
+  });
+  expect(plan.source).toMatchObject({ id: file.slice(6), rev: 1 });
+  expect(await json(p, "tasks")).toHaveLength(before.length);
+  await expect(dialog).toContainText("Kosten.xlsx · v1 · Planung!D5");
+  await audit(p, "Zeitplan mit Auswahl");
+  await p.screenshot({ path: info.outputPath("task-selection.png") });
+  const save = p.waitForResponse("**/api/tasks/new");
+  await dialog.getByRole("button", { name: "Zeitplan speichern" }).click();
+  const saved = await (await save).json();
+  await expect(p.locator(".taskConfirmation")).toContainText("Planung!D5");
+  const run = async (base: number, target: string, value: string | number) => {
+    const r = await p.request.post("./api/" + file + "/commit", {
+      headers,
+      data: { base, changes: [{ target, value }], ack: true },
+    });
+    expect(r.status(), await r.text()).toBe(200);
+    expect((await request.post(gate + "check-selection")).status()).toBe(204);
+  };
+  await run(1, "Planung!A3", "SSD");
+  const alerts = async () =>
+    (await json(p, "notifications")).filter(
+      (n: { task: string }) => n.task === saved.id,
+    );
+  expect(await alerts()).toHaveLength(0);
+  await run(2, "Planung!C3", 165);
+  expect(await alerts()).toMatchObject([
+    { file: { anchor: "Planung!D5" }, sourceRev: 3, comparedRev: 2 },
+  ]);
+  // The reader must still get the evaluated version even after another change.
+  const update = await p.request.post("./api/" + file + "/commit", {
+    headers,
+    data: { base: 3, changes: [{ target: "Planung!B3", value: 5 }], ack: true },
+  });
+  expect(update.ok()).toBe(true);
+  await p.reload();
+  await p
+    .getByRole("button", { name: /^Benachrichtigungen/ })
+    .first()
+    .click();
+  await dialog.getByRole("button", { name: /Planung!D5 · v3/ }).click();
+  await expect(dialog.locator(".taskRunLinks").first()).toContainText(
+    "Planung!D5 · v2",
+  );
+  await expect(dialog.locator(".taskRunLinks").first()).toContainText(
+    "Planung!D5 · v3",
+  );
+  await p.screenshot({ path: info.outputPath("task-versions.png") });
+  await dialog
+    .getByRole("button", { name: "Planung!D5 · v3", exact: true })
+    .click();
+  await expect(p.locator(".docFoot")).toContainText("Planung!D5");
+  await expect(p.locator(".docHead:visible")).toContainText("v3");
+  await expect(cell).toContainText("3.360");
+  await button(p, "Zellbezüge anzeigen").click();
+  await p.getByRole("menuitem", { name: "Rechenweg anzeigen" }).click();
+  await button(p, "Mit v2 vergleichen").click();
+  const trace = p.getByRole("dialog", { name: "Rechenweg" });
+  await expect(trace.locator(".formulaRoot")).toContainText(
+    /3\.300,00\s*€ → 3\.360,00\s*€/,
+  );
+  await expect(trace.locator("li").nth(1)).toContainText(
+    /600,00\s*€ → 660,00\s*€/,
+  );
+  await p.screenshot({ path: info.outputPath("calculation-versions.png") });
+  await button(p, "Eingaben von Planung!D3").click();
+  await expect(trace.locator("li").last()).toContainText(
+    /150,00\s*€ → 165,00\s*€/,
+  );
+  await expect(trace.locator("li").first()).toContainText("4");
+  await p.setViewportSize({ width: 360, height: 800 });
+  await expect(trace).toBeInViewport();
+  expect(await trace.evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(
+    true,
+  );
+  await audit(p, "Rechenweg mit Vergleich auf 360 px");
+  await p.screenshot({ path: info.outputPath("calculation-versions-360.png") });
+  await button(p, "Planung!C3").click();
+  await expect(p.locator(".docFoot:visible")).toContainText("Planung!C3");
+  const end = await (await request.get(gate + "checks")).json();
+  expect(end.models).toEqual(initial.models);
 });

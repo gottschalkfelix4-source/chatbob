@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
   Component,
+  lazy,
+  Suspense,
   type ReactNode,
 } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -36,9 +38,14 @@ import {
   good,
 } from "./api";
 import { Brand, Busy, Issue, Field, Icon, Toasts, Modal } from "./ui";
-import { Workspace } from "./Workspace";
 import { OidcLogin, OidcFinish } from "./Oidc";
 import { SharedPage } from "./Links";
+
+// First setup, sign-in, pending accounts and public links don't need the
+// chat editor. Load its code only after boot confirms an active session.
+const Workspace = lazy(() =>
+  import("./Workspace").then((module) => ({ default: module.Workspace })),
+);
 
 function clearTabData() {
   try {
@@ -514,13 +521,15 @@ function Root() {
     );
   return (
     <>
-      <Workspace
-        key={user.id}
-        user={user}
-        boot={boot}
-        setup={setup}
-        logout={() => run(logout)}
-      />
+      <Suspense fallback={<Busy />}>
+        <Workspace
+          key={user.id}
+          user={user}
+          boot={boot}
+          setup={setup}
+          logout={() => run(logout)}
+        />
+      </Suspense>
       {confirm && <Confirm close={() => setConfirm(false)} />}
     </>
   );

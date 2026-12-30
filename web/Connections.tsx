@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type FormEvent } from "react";
 import {
   Plug,
   Plus,
@@ -18,6 +18,8 @@ import {
   Gauge,
   CloudOff,
   Settings2,
+  Mic,
+  Cpu,
 } from "lucide-react";
 import {
   type Obj,
@@ -50,6 +52,19 @@ import { earlierProbe, modelBlock, modelStatus } from "./modelReadiness";
 import { displayError } from "./errorMessages";
 import { useHub } from "./state";
 import { ProviderSetup } from "./ProviderSetup";
+import { LocalSpeech } from "./LocalSpeech";
+import {
+  initialModelKind,
+  localModelId,
+  localModelUrl,
+} from "./connectionImport";
+import {
+  localSpeech,
+  speechURL,
+  whisperURL,
+  recognizer,
+  speechTargets,
+} from "./speechProbe";
 import {
   CheckBox,
   Action,
@@ -214,9 +229,56 @@ function ProviderRoutes({ routes }: { routes: Obj }) {
           <br />
         </>
       )}
-      {routes.chat}
+      {routes.stt && routes.tts ? (
+        <>
+          {routes.stt}
+          <br />
+          {routes.tts}
+        </>
+      ) : (
+        routes.chat
+      )}
     </code>
   );
+}
+
+function textPreset(user: string) {
+  return {
+    textPreset: true,
+    name: t("Qwen3 lokal", "Local Qwen3"),
+    meta: {
+      url: localModelUrl,
+      environment: "Docker Compose",
+      protocol: "chat",
+      internal: true,
+      approved: false,
+      forwarding: false,
+      allowedModels: [localModelId],
+      restricted: true,
+      allowedUsers: [user],
+      timeout: 600,
+      idle: 180,
+      autoServices: false,
+    },
+  };
+}
+
+function speechPreset(whisper = false) {
+  const url = whisper ? whisperURL : speechURL;
+  return {
+    speechPreset: true,
+    name: whisper ? "Chatbob Whisper" : t("Chatbob Sprache", "Chatbob speech"),
+    meta: {
+      url,
+      environment: "Docker Compose",
+      protocol: "chat",
+      internal: true,
+      approved: false,
+      forwarding: false,
+      allowedModels: [recognizer(url)!.id, "espeak-ng"],
+      autoServices: true,
+    },
+  };
 }
 
 export function ConnectionForm({
@@ -243,7 +305,20 @@ export function ConnectionForm({
     autoServices: !personal && !o?.id,
     ...o?.meta,
   });
-  const f = (k: string, v: any) => set((old) => ({ ...old, [k]: v }));
+  const f = (k: string, v: any) =>
+    set((old) => ({
+      ...old,
+      [k]: v,
+      ...(["url", "protocol", "forwarding", "routes", "ca"].includes(k)
+        ? { approved: false }
+        : {}),
+    }));
+  const textSetup = !personal && o?.textPreset === true;
+  const [guided, guide] = useState(
+    !personal && (o?.speechPreset === true || textSetup),
+  );
+  const engine = recognizer(d.url);
+  const usesSpeech = !personal && !!engine && d.internal && !d.forwarding;
   const audience = (items: Obj[], ids: string[] = []) => [
     ...items,
     ...ids
@@ -261,7 +336,7 @@ export function ConnectionForm({
     const request = new AbortController();
     display(undefined);
     const timer = setTimeout(() => {
-      if (d.url)
+      if (!guided && d.url)
         call(
           "connections/preview",
           "POST",
@@ -284,7 +359,192 @@ export function ConnectionForm({
       clearTimeout(timer);
       request.abort();
     };
-  }, [d.url, d.protocol, d.routes]);
+  }, [d.url, d.protocol, d.routes, guided]);
+  const approveInternal = (
+    <>
+      {!admin?.internal && (
+        <Action
+          onRun={async () => {
+            await patch("admin/settings", { allowInternal: true });
+            await invalidate("admin/state");
+          }}
+        >
+          {t(
+            "Interne Ziele für Administratoren zulassen",
+            "Allow internal destinations for administrators",
+          )}
+        </Action>
+      )}
+      <CheckBox
+        label={t(
+          "Dieses Ziel und die aufgelösten Adressen freigeben",
+          "Approve this target and its resolved addresses",
+        )}
+        value={d.approved}
+        onChange={(v) => f("approved", v)}
+      />
+    </>
+  );
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || (guided && (!d.approved || !admin?.internal))) return;
+    if (
+      !personal &&
+      o?.id &&
+      (o.meta.restricted ||
+        o.meta.allowedGroups?.length ||
+        o.meta.allowedUsers?.length) &&
+      !d.restricted &&
+      !d.allowedGroups?.length &&
+      !d.allowedUsers?.length &&
+      !confirm(
+        t(
+          "Damit entfällt die letzte Zugangsbeschränkung der Verbindung. Alle mit passenden Modell- oder Dienstrechten können dieses Ziel nutzen. Fortfahren?",
+          "This removes the last connection restriction. Everyone with matching model or service permissions may use this destination. Continue?",
+        ),
+      )
+    )
+      return;
+    wait(true);
+    err("");
+    try {
+      const r = await put("connections/" + (o?.id || "new"), {
+        ...d,
+        expectedRev: o?.id ? o.rev : undefined,
+      });
+      await invalidate("connections", "catalog", "admin/state");
+      // Saving returns the id and revision only. Keep the two initialization
+      // decisions without passing credentials or the form to the probe.
+      after(
+        {
+          ...r,
+          speechOnly: usesSpeech && d.protocol === "chat",
+          bundledText:
+            textSetup &&
+            d.url === localModelUrl &&
+            d.internal &&
+            !d.forwarding &&
+            d.protocol === "chat",
+        },
+        !!(discover && d.active && r.canProbe !== false),
+      );
+    } catch (x) {
+      err((x as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  if (guided)
+    return (
+      <Modal
+        title={
+          textSetup
+            ? t("Lokales Textmodell", "Local text model")
+            : d.url === whisperURL
+              ? t("Lokale Sprache mit Whisper", "Local speech with Whisper")
+              : t("Lokale Sprache", "Local speech")
+        }
+        close={close}
+      >
+        <form className="stack" onSubmit={save}>
+          {textSetup ? (
+            <>
+              <p>
+                {t(
+                  "Qwen3 4B läuft im optionalen CPU-Dienst der Vorschau. Die Prüfung ruft seine Modellliste ab und sendet keine Chatnachricht.",
+                  "Qwen3 4B runs in the optional CPU service of the preview. The check requests its model list without sending a chat message.",
+                )}
+              </p>
+              <div className="stack tight block">
+                <strong>
+                  {t("Internes Netzwerkziel", "Internal network destination")}
+                </strong>
+                <code>{localModelUrl}</code>
+                <small>
+                  {t(
+                    "8.192 Tokens Kontext · bis zu 1.024 Ausgabetokens · 10 Minuten je Auftrag",
+                    "8,192 context tokens · up to 1,024 output tokens · 10 minutes per request",
+                  )}
+                </small>
+                {approveInternal}
+              </div>
+              <small>
+                {t(
+                  "Zunächst kannst nur du dieses Modell nutzen. Über „Erweitert“ kannst du die Verbindung für weitere Konten oder Gruppen freigeben.",
+                  "Only you can use this model at first. Use Advanced to allow other accounts or groups to use the connection.",
+                )}
+              </small>
+            </>
+          ) : (
+            <>
+              <p>
+                {t(
+                  "Starte zuerst den Sprachdienst in Docker Compose. Für Chatantworten brauchst du zusätzlich ein Textmodell.",
+                  "Start the Docker Compose speech service first. Chat replies also require a text model.",
+                )}
+              </p>
+              <div className="stack tight">
+                {(["stt", "tts"] as const).map((kind) => (
+                  <div key={kind}>
+                    <strong>{serviceLabels()[kind]}</strong>
+                    <div>
+                      {admin?.services?.[kind]
+                        ? t(
+                            "Bestehende Zuordnung bleibt erhalten",
+                            "Existing assignment will be kept",
+                          )
+                        : kind === "stt"
+                          ? engine?.name + " · " + engine?.id
+                          : "eSpeak NG · espeak-ng"}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="stack tight block">
+                <strong>
+                  {t("Internes Netzwerkziel", "Internal network destination")}
+                </strong>
+                <code>{d.url}</code>
+                <small>
+                  {t(
+                    "Chatbob ruft nur die Modellliste ab und belegt freie Sprachdienste. Die Prüfung sendet keine Aufnahme und keinen API-Schlüssel.",
+                    "Chatbob requests the model list and fills unused speech services. The check sends no recording or API key.",
+                  )}
+                </small>
+                {approveInternal}
+              </div>
+              <small>
+                {t(
+                  "Konten mit Sprachrechten können zugeordnete Dienste nutzen. Für einzelne Konten oder Gruppen öffne die erweiterten Einstellungen.",
+                  "Anyone with speech permissions can use assigned services. Use advanced settings to restrict accounts or groups.",
+                )}
+              </small>
+            </>
+          )}
+          {error && <Issue error={error} />}
+          <div className="formbuttons">
+            <button
+              type="button"
+              className="quiet"
+              disabled={busy}
+              onClick={() => {
+                f("approved", false);
+                guide(false);
+              }}
+            >
+              {t("Erweitert", "Advanced")}
+            </button>
+            <button
+              type="submit"
+              className="primary"
+              disabled={busy || !admin?.internal || !d.approved}
+            >
+              {t("Speichern und prüfen", "Save and check")}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    );
   return (
     <Modal
       title={
@@ -295,44 +555,16 @@ export function ConnectionForm({
       close={close}
       size="medium"
     >
-      <form
-        className="stack"
-        autoComplete="off"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (
-            !personal &&
-            o?.id &&
-            (o.meta.restricted ||
-              o.meta.allowedGroups?.length ||
-              o.meta.allowedUsers?.length) &&
-            !d.restricted &&
-            !d.allowedGroups?.length &&
-            !d.allowedUsers?.length &&
-            !confirm(
-              t(
-                "Damit entfällt die letzte Zugangsbeschränkung der Verbindung. Alle mit passenden Modell- oder Dienstrechten können dieses Ziel nutzen. Fortfahren?",
-                "This removes the last connection restriction. Everyone with matching model or service permissions may use this destination. Continue?",
-              ),
-            )
-          )
-            return;
-          wait(true);
-          err("");
-          try {
-            const r = await put("connections/" + (o?.id || "new"), {
-              ...d,
-              expectedRev: o?.id ? o.rev : undefined,
-            });
-            await invalidate("connections", "catalog", "admin/state");
-            after(r, !!(discover && d.active && r.canProbe !== false));
-          } catch (x) {
-            err((x as Error).message);
-          } finally {
-            wait(false);
-          }
-        }}
-      >
+      <form className="stack" autoComplete="off" onSubmit={save}>
+        {usesSpeech && (
+          <small>
+            {engine?.name}
+            {t(
+              " erkennt Sprache, eSpeak NG liest vor. Die automatische Zuordnung ergänzt nur freie Dienste. Für Chatantworten brauchst du zusätzlich ein Textmodell.",
+              " transcribes speech and eSpeak NG reads text aloud. Automatic assignment only fills unused services. Chat replies also require a text model.",
+            )}
+          </small>
+        )}
         <div className="cols">
           <Field label={t("Name", "Name")}>
             <input
@@ -433,27 +665,7 @@ export function ConnectionForm({
                   value={d.forwarding}
                   onChange={(v) => f("forwarding", v)}
                 />
-                {!admin?.internal && (
-                  <Action
-                    onRun={async () => {
-                      await patch("admin/settings", { allowInternal: true });
-                      await invalidate("admin/state");
-                    }}
-                  >
-                    {t(
-                      "Interne Ziele für Administratoren zulassen",
-                      "Allow internal destinations for administrators",
-                    )}
-                  </Action>
-                )}
-                <CheckBox
-                  label={t(
-                    "Dieses Ziel und die aufgelösten Adressen freigeben",
-                    "Approve this target and its resolved addresses",
-                  )}
-                  value={d.approved}
-                  onChange={(v) => f("approved", v)}
-                />
+                {approveInternal}
               </div>
             )}
           </>
@@ -628,7 +840,10 @@ export function ConnectionForm({
           <button type="button" onClick={close}>
             {t("Abbrechen", "Cancel")}
           </button>
-          <button disabled={busy} className="primary">
+          <button
+            disabled={busy || (usesSpeech && (!admin?.internal || !d.approved))}
+            className="primary"
+          >
             {t("Verbindung speichern", "Save connection")}
           </button>
         </div>
@@ -914,16 +1129,22 @@ export function Connections({
     (o: Obj) => !!o.meta.personal === personal,
   ) as Obj[];
   const co = items.find((c) => c.id === selected);
+  const speechOnly = co && localSpeech(co);
+  const targets = co && h.can("voice") && speechTargets(co, h.catalog.services);
   async function importChat(
     connection: string,
     exact: string,
     catalogAt: number,
+    local = false,
   ) {
     await put("models/new", {
-      name: Array.from(exact).slice(0, 150).join(""),
+      name: local
+        ? t("Qwen3 4B lokal", "Local Qwen3 4B")
+        : Array.from(exact).slice(0, 150).join(""),
       exact,
       connection,
-      manualLimits: [],
+      manualLimits: local ? ["context", "output"] : [],
+      ...(local ? { context: 8192, output: 1024 } : {}),
       catalogAt,
     });
   }
@@ -943,11 +1164,14 @@ export function Connections({
       });
       set({ id: o.id, ...res });
       probe(undefined);
-      if (initial && res.ok) {
-        for (const m of res.models
-          .filter((m: Obj) => m.kind === "chat" && !m.kindConflict)
-          .slice(0, 32)) {
-          await importChat(o.id, m.id, res.at);
+      if (initial && res.ok && !o.speechOnly) {
+        const bundled = !!(admin?.bundledText && o.bundledText);
+        let count = 0;
+        for (const m of res.models) {
+          const kind = initialModelKind(m, bundled);
+          if (!kind) continue;
+          await importChat(o.id, m.id, res.at, kind === "bundled");
+          if (++count === 32) break;
         }
       }
     } finally {
@@ -995,7 +1219,7 @@ export function Connections({
       {!personal && permissions && (
         <ProviderSetup
           initial={setup}
-          items={items}
+          items={items.filter((o) => !localSpeech(o) || o.models.length)}
           groups={admin?.groups || []}
           selected={selected}
           busy={looking}
@@ -1018,10 +1242,36 @@ export function Connections({
           onChange={search}
           placeholder={t("Verbindungen durchsuchen", "Search connections")}
         />
-        <button className="primary" onClick={() => edit({})}>
-          <Plus />
-          {t("Verbindung", "Connection")}
-        </button>
+        <div className="row wrap">
+          {!personal &&
+            admin?.bundledText &&
+            !items.some((o) => o.meta.url === localModelUrl) && (
+              <button type="button" onClick={() => edit(textPreset(h.user.id))}>
+                <Cpu />
+                {t("Lokales Textmodell", "Local text model")}
+              </button>
+            )}
+          {!personal &&
+            admin &&
+            !items.some((o) => o.meta.url === speechURL) && (
+              <button type="button" onClick={() => edit(speechPreset())}>
+                <Mic />
+                {t("Lokale Sprache", "Local speech")}
+              </button>
+            )}
+          {!personal &&
+            admin?.bundledWhisper &&
+            !items.some((o) => o.meta.url === whisperURL) && (
+              <button type="button" onClick={() => edit(speechPreset(true))}>
+                <Mic />
+                {t("Lokale Sprache mit Whisper", "Local speech with Whisper")}
+              </button>
+            )}
+          <button className="primary" onClick={() => edit({})}>
+            <Plus />
+            {t("Verbindung", "Connection")}
+          </button>
+        </div>
       </div>
       {!items.length && (
         <Empty icon={Plug} title={t("Noch kein Anbieter", "No providers yet")}>
@@ -1181,13 +1431,31 @@ export function Connections({
                 <RefreshCw />
                 {t("Modellliste prüfen", "Check model list")}
               </Action>
-              <button onClick={() => add({})}>
-                <Plus />
-                {t("Modell hinzufügen", "Add model")}
-              </button>
+              {targets && (
+                <LocalSpeech key={co.id + ":" + co.rev} targets={targets} />
+              )}
+              {!speechOnly && (
+                <button onClick={() => add({})}>
+                  <Plus />
+                  {t("Modell hinzufügen", "Add model")}
+                </button>
+              )}
             </div>
           </div>
           <ProviderRoutes routes={co.effective} />
+          {speechOnly &&
+            !targets &&
+            co.meta.active &&
+            co.canProbe &&
+            h.can("voice") && (
+              <small>
+                {t(
+                  "Für eine gemeinsame Hörprobe ordne unter Dienste beide Modelle dieser Verbindung zu. Bestehende Ziele bleiben erhalten.",
+                  "For a combined test, assign both models to this connection under Services. Existing assignments are kept.",
+                )}{" "}
+                {recognizer(co.meta.url)?.id} · espeak-ng
+              </small>
+            )}
           {co.meta.active && co.canProbe === false && (
             <small>
               {t(
@@ -1197,6 +1465,7 @@ export function Connections({
             </small>
           )}
           {co.meta.tests?.models?.ok === false &&
+            !speechOnly &&
             co.meta.active &&
             co.canProbe !== false && (
               <small>
@@ -1252,6 +1521,40 @@ export function Connections({
                     t("Modelle gefunden", "models found")}
               </p>
             ))}
+          {report?.id === co.id &&
+            report?.ok &&
+            report.assigned &&
+            Object.keys(report.assigned).length > 0 && (
+              <small role="status">
+                {t("Unter Dienste zugeordnet", "Assigned under Services")} ·{" "}
+                {Object.entries(report.assigned)
+                  .map(
+                    ([kind, model]) =>
+                      ((serviceLabels() as Obj)[kind] || kind) +
+                      " (" +
+                      model +
+                      ")",
+                  )
+                  .join(", ")}
+              </small>
+            )}
+          {report?.id === co.id &&
+            report?.ok &&
+            speechOnly &&
+            report.models &&
+            ["stt", "tts"].some(
+              (kind) =>
+                !report.models.some(
+                  (m: Obj) => m.kind === kind && !m.kindConflict,
+                ),
+            ) && (
+              <small>
+                {t(
+                  "Die Modellliste weist die Sprachdienste nicht eindeutig aus. Prüfe Erkennung und Ausgabe unter Dienste und aktualisiere bei Bedarf das Sprachimage.",
+                  "The model list does not identify both speech services. Check recognition and playback under Services and update the speech image if needed.",
+                )}
+              </small>
+            )}
           {report?.id === co.id && report?.usage && (
             <small>
               {report.usage.sent === false

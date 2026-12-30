@@ -99,14 +99,40 @@ export default function DocumentSources({
         >
           <Calculator aria-hidden="true" />
           <span>
+            <small>{t("Lokal nachgerechnet", "Verified locally")}</small>
             <strong>{value(delta.difference, true, true)}</strong>
-            <span>
-              {value(delta.constant, delta.unitOnFactor)} × (
-              {value(delta.new, !delta.unitOnFactor)} −{" "}
-              {value(delta.old, !delta.unitOnFactor)})
-            </span>
+            {delta.lines ? (
+              <span>
+                {delta.lines.length === 1
+                  ? t("1 geänderte Position", "1 changed item")
+                  : delta.lines.length +
+                    t(" geänderte Positionen", " changed items")}
+              </span>
+            ) : (
+              <span>
+                {value(delta.constant, delta.unitOnFactor)} × (
+                {value(delta.new, !delta.unitOnFactor)} −{" "}
+                {value(delta.old, !delta.unitOnFactor)})
+              </span>
+            )}
+            {delta.equation && delta.unit && (
+              <span className="differenceInputs">
+                {delta.unitOnFactor
+                  ? t("Menge", "Quantity")
+                  : t("Einzelpreis", "Unit price")}{" "}
+                {value(delta.old, !delta.unitOnFactor)} →{" "}
+                {value(delta.new, !delta.unitOnFactor)}
+                {" · "}
+                {delta.unitOnFactor
+                  ? t("Einzelpreis", "Unit price")
+                  : t("Menge", "Quantity")}{" "}
+                {value(delta.constant, delta.unitOnFactor)}
+                {t(" (unverändert)", " (unchanged)")}
+              </span>
+            )}
             <small>
-              {value(delta.before, true)} → {value(delta.after, true)}
+              {t("Summe", "Total")} {value(delta.before, true)} →{" "}
+              {value(delta.after, true)}
             </small>
             <small>
               {file.name} · v{file.comparedTo} → v{file.rev} · {delta.total}
@@ -114,6 +140,36 @@ export default function DocumentSources({
           </span>
           <ArrowUpRight aria-hidden="true" />
         </button>
+      )}
+      {delta?.lines && (
+        <details className="sourceProducts">
+          <summary>{t("Rechnung je Position", "Calculation by item")}</summary>
+          {delta.lines.map((line: Obj) => (
+            <section key={line.product}>
+              <div>
+                {button(line.product, true)}
+                <strong>{value(line.difference, true, true)}</strong>
+              </div>
+              <span>
+                v{file.comparedTo} ·{" "}
+                {line.inputs
+                  .map((part: Obj) => value(part.old, part.money))
+                  .join(" × ")}{" "}
+                = {value(line.before, true)}
+              </span>
+              <span>
+                v{file.rev} ·{" "}
+                {line.inputs
+                  .map((part: Obj) => value(part.new, part.money))
+                  .join(" × ")}{" "}
+                = {value(line.after, true)}
+              </span>
+              <div>
+                {line.inputs.map((part: Obj) => button(part.target, true))}
+              </div>
+            </section>
+          ))}
+        </details>
       )}
       {calc && (
         <button

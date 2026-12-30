@@ -27,3 +27,34 @@
 .wordPage.printColors .paragraph.selected {
   outline: 2px solid var(--accent);
 }
+.officeColors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  margin: 0;
+}
+.officeColors legend {
+  padding: 0 0 6px;
+  font-weight: 600;
+}
+.officeColors label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.officeColors label:is(:hover, :focus-within, :has(:checked)) {
+  background-color: var(--soft);
+}
+.officeColors label span {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}

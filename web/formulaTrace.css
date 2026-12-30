@@ -1,0 +1,66 @@
+.formulaTrace {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.formulaTrace :is(.formulaPath, .formulaPage, .formulaRoot > div, li > div) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 12px;
+}
+.formulaTrace :is(p, h4, ol) {
+  margin: 0;
+}
+.formulaTrace ol {
+  list-style: none;
+  padding: 0;
+}
+.formulaTrace li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 4px;
+}
+.formulaTrace .formulaRoot {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--soft);
+}
+.formulaTrace .formulaRoot strong {
+  font-size: 1.12rem;
+}
+.formulaTrace :is(button, code) {
+  white-space: normal;
+  max-width: 100%;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.formulaTrace button.quiet {
+  color: var(--accent);
+  justify-self: start;
+  padding-inline: 5px;
+  margin-inline-start: -5px;
+}
+.formulaTrace .traceFurther {
+  font-size: 0.875rem;
+}
+.formulaTrace code {
+  display: block;
+  background-color: transparent;
+  padding: 0;
+  font-size: 0.9rem;
+  color: inherit;
+}
+.formulaTrace :is(.formulaPrior, small, .formulaPath span, p) {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.formulaTrace .formulaPage > div {
+  display: flex;
+  gap: 4px;
+}

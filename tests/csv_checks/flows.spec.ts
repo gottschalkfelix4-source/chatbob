@@ -231,7 +231,33 @@ for (const width of [360, 1366]) {
       await expect(p.locator(".csvTotal")).toContainText("6,45");
       await p.getByLabel("Diagrammtyp").selectOption("pie");
       await save(p, "XLSX", "tsv-" + width);
+      // Move to the address field in the same turn in which the dialog leaves
+      // the DOM. A delayed focus restoration must not undo the next action.
+      if (width === 1366)
+        await address.evaluate((field) => {
+          const dialog = document.querySelector('[role="dialog"]')!;
+          const observer = new MutationObserver(() => {
+            if (dialog.isConnected) return;
+            observer.disconnect();
+            field.focus();
+            window.setTimeout(
+              () =>
+                field.setAttribute(
+                  "data-focus-after-close",
+                  String(document.activeElement === field),
+                ),
+              0,
+            );
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+        });
       await p.keyboard.press("Escape");
+      if (width === 1366) {
+        await expect(address).toHaveAttribute("data-focus-after-close", "true");
+        await expect(address).toBeFocused();
+      } else {
+        await expect(summary(p)).toBeFocused();
+      }
       await address.fill("A1");
       await address.press("Enter");
       const edit = p.getByLabel("Formelzeile", { exact: true });

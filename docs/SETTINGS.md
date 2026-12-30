@@ -13,7 +13,7 @@ Die **Verwaltung** hat eine eigene Suche. Nur die für das Konto verfügbaren Be
 | Profil | Anzeigename, Darstellung, Sprache der Bedienoberfläche, Zahlen- und Datumsformat, Zeitzone, Wochenbeginn, Einheiten, Begrüßung und Eingabeverhalten. Die Vorschau zeigt Zahlen und Ortszeit. |
 | Antworten | Standardmodell, Antwortmodus, Websuche, Modellparameter, bevorzugte Antwortsprache und persönliche Anweisungen. |
 | Benachrichtigungen | Zustellwege für Aufgaben. Über **Zustellwege** kannst du Browser-Push und E-Mail prüfen und trennen. Einzelne Aufgaben behalten ihren eigenen Kanal. |
-| Sprache | Mikrofon, Erkennungssprache, Stimme und Aufnahmeeinstellungen. Die Mikrofonwahl bleibt pro Konto in diesem Browser. Das Öffnen des Bereichs startet keine Aufnahme. |
+| Sprache | Mikrofon, Erkennungssprache, Stimme und Aufnahmeeinstellungen. Mit [Sprachtext vor dem Senden prüfen](VOICE.md#den-erkannten-text-vor-dem-senden-prüfen) kannst du im klassischen Sprachchat Zahlen und Namen berichtigen. Die Option gilt für dein Konto, die Mikrofonwahl bleibt in diesem Browser. Das Öffnen des Bereichs startet keine Aufnahme. |
 | Gedächtnis | Neue Erinnerungen, Verwendung für Antworten und persönliche Verlaufssuche lassen sich getrennt steuern. Änderungen dort werden direkt übernommen. |
 | Verbindungen | Eigene Endpunkte und zugehörige Modelle, sofern die Verwaltung das Recht erteilt hat. |
 | Sicherheit | Geräte und Sitzungen, Passwort, zweiter Faktor, gegebenenfalls zentrale Anmeldung und persönliche API-Schlüssel. |

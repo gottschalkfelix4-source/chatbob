@@ -26,7 +26,11 @@ elif program=="curl":
     dest=Path(args[args.index("--output")+1])
     asset=dest.name
     assert "--proto" in args and args[args.index("--proto")+1]=="=https"
-    if asset.endswith(".xml"):
+    if asset in {"browser-seccomp.json","chatbob-browser.xml"}:
+        assert args[-1]==f"https://github.com/gottschalkfelix4-source/chatbob/releases/download/v{version}/"+asset
+        original=Path("/fixture", asset) if asset.endswith("xml") else Path("/browser-seccomp.json")
+        dest.write_bytes(b"changed" if case=="bad-"+asset else original.read_bytes())
+    elif asset.endswith(".xml"):
         assert args[-1]==f"https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v{version}/deploy/unraid/"+asset
         data=Path("/fixture", asset).read_bytes()
         dest.write_bytes(data)
@@ -67,6 +71,15 @@ elif program=="docker":
         path=Path(args[-1])
         assert path.read_text()==path.name
     elif cmd=="image": print("linux/amd64")
+    elif cmd=="run":
+        assert args[-2:]==[f"ghcr.io/gottschalkfelix4-source/chatbob:browser-{version}", "check"]
+        assert {"--pull=never","--network=none","--rm","--init","--user=10001:10001","--read-only",
+                "--cap-drop=ALL","--security-opt=no-new-privileges:true"} <= set(args)
+        assert not any(a.startswith(("--volume","-v","--mount","--privileged","--publish")) for a in args)
+        seccomp=next(a.split("=",2)[2] for a in args if a.startswith("--security-opt=seccomp="))
+        assert Path(seccomp).read_bytes()==Path("/browser-seccomp.json").read_bytes()
+        if case=="no-sandbox": raise SystemExit(1)
+        print("Sandboxed Chromium is ready.")
     elif cmd=="create":
         name=args[args.index("--name")+1]
         assert args[-1]==f"ghcr.io/gottschalkfelix4-source/{name}:{version}"
@@ -236,6 +249,68 @@ def scenario(case):
             assert not (work / "nonce").exists()
 
 
+def browser_scenario(case):
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        base = work / "dockerMan"
+        base.mkdir()
+        version = os.environ["EXPECTED_VERSION"]
+        xml = base / "templates-user" / "my-chatbob-browser.xml"
+        profile = base / "chatbob" / f"browser-seccomp-{version}.json"
+        script = work / "prepare-browser.sh"
+        script.write_text(
+            (FIXTURE / script.name).read_text().replace("/boot/config/plugins/dockerMan", str(base))
+        )
+        for name in ("docker", "curl"):
+            cmd = work / name
+            cmd.write_text(STUB)
+            cmd.chmod(0o700)
+        env = {
+            "PATH": f"{work}:/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(work),
+            "CASE": case,
+            "EXPECTED_VERSION": version,
+        }
+        command = ["bash", str(script)]
+        if case == "offline":
+            (work / "browser-seccomp.json").write_bytes(Path("/browser-seccomp.json").read_bytes())
+            (work / "chatbob-browser.xml").write_bytes((FIXTURE / "chatbob-browser.xml").read_bytes())
+            command.append("--offline")
+        if case == "existing":
+            xml.parent.mkdir()
+            xml.write_text("custom")
+        if case == "changed":
+            profile.parent.mkdir()
+            profile.write_text("custom")
+        if case == "link":
+            xml.parent.symlink_to(work)
+        if case == "remote_env":
+            env["DOCKER_HOST"] = "ssh://invalid"
+        for _ in range(2 if case == "success" else 1):
+            proc = subprocess.run(command, env=env, text=True, capture_output=True, timeout=20, check=False)
+            success = case in {"success", "offline"}
+            assert (proc.returncode == 0) == success, (case, proc.stdout, proc.stderr)
+            if success:
+                assert "Sandboxed Chromium is ready." in proc.stdout
+                assert xml.read_bytes() == (FIXTURE / "chatbob-browser.xml").read_bytes()
+                assert profile.read_bytes() == Path("/browser-seccomp.json").read_bytes()
+            elif case == "existing":
+                assert xml.read_text() == "custom"
+            elif case == "changed":
+                assert profile.read_text() == "custom" and not xml.exists()
+            else:
+                assert not xml.exists() and not profile.exists()
+        actions = work / "actions"
+        calls = [json.loads(line) for line in actions.read_text().splitlines()] if actions.exists() else []
+        assert all(
+            row[1] in ("context", "info", "pull", "image", "run") for row in calls if row[0] == "docker"
+        )
+        if case in {"offline", "remote", "remote_env", "arm", "link"}:
+            assert all(row[0] != "curl" and row[1] != "pull" for row in calls)
+        if case.startswith("bad-"):
+            assert all(row[1] not in ("pull", "run") for row in calls)
+
+
 def sandbox():
     assert Path("/.dockerenv").exists() and not Path("/var/run/docker.sock").exists()
     assert [d.name for d in Path("/sys/class/net").iterdir()] == ["lo"]
@@ -265,13 +340,29 @@ def sandbox():
     ]
     for case in cases:
         scenario(case)
+    browser_cases = [
+        "success",
+        "offline",
+        "no-sandbox",
+        "arm",
+        "remote",
+        "remote_env",
+        "existing",
+        "changed",
+        "link",
+        "bad-chatbob-browser.xml",
+        "bad-browser-seccomp.json",
+    ]
+    for case in browser_cases:
+        browser_scenario(case)
     print(
         json.dumps(
             {
                 "isolatedLinux": True,
                 "network": "none",
                 "docker": "stub",
-                "passed": len(cases),
+                "passed": len(cases) + len(browser_cases),
+                "browser": browser_cases,
                 "cases": cases,
             }
         )
@@ -312,6 +403,8 @@ def host():
             f"type=bind,source={root / 'deploy' / 'unraid'},target=/fixture,readonly",
             "--mount",
             f"type=bind,source={here},target=/proof.py,readonly",
+            "--mount",
+            f"type=bind,source={root / 'deploy' / 'browser-seccomp.json'},target=/browser-seccomp.json,readonly",
             BASE,
             "python",
             "-I",

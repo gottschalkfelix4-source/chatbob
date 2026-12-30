@@ -51,6 +51,29 @@ class Workshop(Speech):
         self.wfile.flush()
 
     def do_POST(self):
+        if self.path == "/selection":
+            self.server.script = iter(
+                [
+                    "Prüfe jeden Freitag um neun Uhr, ob sich die markierte Zelle geändert hat. Melde dich nur bei Änderungen."
+                ]
+            )
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/check-selection":
+            from server.db import db
+            from server.tasks import tick
+
+            with db() as c:
+                [row] = c.all("""SELECT next FROM tasks WHERE state='active'
+                    AND json_extract(schedule,'$.anchor')='Planung!D5'
+                    AND json_extract(schedule,'$.repeat')='weekly'
+                    AND json_extract(schedule,'$.channel')='internal'""")
+            tick(row["next"])
+            tick(row["next"])
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path == "/due":
             # Trigger only the once-only internal job in this disposable database.
             # The production scheduler and the system clock are untouched.

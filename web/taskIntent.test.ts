@@ -1,13 +1,52 @@
 import { describe, it, expect } from "vitest";
-import { watchIntent, taskSource, matchTask, taskChange } from "./taskIntent";
+import {
+  reviewFile,
+  selectionRequest,
+  watchIntent,
+  taskSource,
+  matchTask,
+  taskChange,
+} from "./taskIntent";
 import { isTaskRequest, movedStart, parseTask } from "./taskSchedule";
 const tz = "Europe/Berlin";
 const now = new Date("2027-01-03T08:30:00Z");
 const parse = (text: string) => parseTask(text, tz, now);
 const report = { id: "report", name: "Kosten.xlsx" };
 const roster = { id: "staff", name: "Personalplanung.xlsx" };
+describe("Dateibezug nach dem Wechsel vom Sprachchat zur Tastatur", () => {
+  const review =
+    "Erinnere mich am nächsten Werktag um 9 Uhr an die Kostenkontrolle.";
+  it("verwendet den aktuellen Stand der geöffneten Bezugsdatei", () => {
+    const saved = { ...report, rev: 3 };
+    for (const text of [
+      review,
+      "Erinnere mich morgen an die Kontrolle",
+      "Erinnere mich morgen an diese Tabelle",
+      "Remind me to review this workbook",
+    ])
+      expect(reviewFile(text, saved, [report])).toBe(saved);
+  });
+  it("übernimmt keine mehrdeutige, entfernte oder geschlossene Datei", () => {
+    expect(reviewFile(review, report, [report, roster])).toBeUndefined();
+    expect(reviewFile(review, report, [])).toBeUndefined();
+    expect(reviewFile(review, undefined, [report])).toBeUndefined();
+    expect(reviewFile(review, roster, [report])).toBeUndefined();
+    expect(reviewFile(review, roster, [roster])).toBeUndefined();
+  });
+  it.each([
+    "Erinnere mich morgen an den Zahnarzt",
+    "Erinnere mich morgen an die Fahrkartenkontrolle",
+    "Erinnere mich morgen an die Kontrolle beim Arzt",
+    "Erinnere mich morgen an Personalplanung.xlsx und an die Kontrolle",
+    "Erinnere mich bei https://example.invalid an die Kontrolle",
+  ])("verknüpft keine fremde Aufgabe: %s", (text) => {
+    expect(reviewFile(text, report, [report])).toBeUndefined();
+  });
+});
 describe("Änderungen an einer Bezugsdatei", () => {
   it.each([
+    "Prüfe jeden Freitag um neun Uhr, ob sich die markierte Zelle geändert hat. Melde dich nur bei Änderungen.",
+    "Prüfe jeden Freitag um 9 Uhr, ob sich die markierten Zellen geändert haben und melde dich nur bei Änderungen.",
     "Prüfe jeden Freitag, ob sich die Quelle geändert hat, und melde dich nur bei Änderungen",
     "Kontrolliere freitags um neun die Datei und informiere mich nur, wenn sich etwas ändert",
     "Beobachte „Kosten.xlsx“ jeden Freitag um 9 Uhr auf Änderungen",
@@ -26,6 +65,35 @@ describe("Änderungen an einer Bezugsdatei", () => {
         weekdays: [4],
       },
     });
+  });
+  it.each([
+    "Beobachte die Auswahl",
+    "Benachrichtige mich, sobald sich dieser Absatz ändert",
+    "Monitor the selected range",
+    "Beobachte Zelle B3",
+    "Überwache D5",
+    "Monitor cell B twelve",
+    "Beobachte Zellbereich B zwei bis D vier",
+  ])("plant nur für eine markierte Stelle: %s", (text) => {
+    expect(selectionRequest(text)).toBe(true);
+    expect(isTaskRequest(text)).toBe(true);
+    expect(parse(text)).toMatchObject({
+      invalid: false,
+      schedule: { repeat: "event" },
+    });
+    expect(taskSource(text, [report], [])).toBe(report.id);
+  });
+  it("erkennt eine gleichnamige Datei und eine sofortige Nachfrage", () => {
+    expect(selectionRequest("Überwache Auswahl.xlsx")).toBe(false);
+    expect(
+      isTaskRequest("Prüfe, ob sich die markierte Zelle geändert hat."),
+    ).toBe(false);
+    expect(isTaskRequest("Warum hat sich die markierte Zelle geändert?")).toBe(
+      false,
+    );
+    expect(
+      taskSource("Beobachte die Auswahl", [report, roster], []),
+    ).toBeUndefined();
   });
   it("kennzeichnet 9 Uhr ausschließlich als Vorschlag", () => {
     expect(

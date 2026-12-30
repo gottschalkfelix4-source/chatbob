@@ -117,7 +117,7 @@ def _update_styles(row, op, attrs):
 
 
 def document(before, after, ops):
-    ops = verified_ops(after, ops)
+    ops = verified_ops(before, after, ops)
     expected = {b["id"]: dict(b) for b in before["blocks"]}
     changed = defaultdict(set)
     marks = {}
@@ -208,7 +208,7 @@ def document(before, after, ops):
 
 
 def slides(before, after, ops):
-    ops = verified_ops(after, ops)
+    ops = verified_ops(before, after, ops)
     check(
         before["width"] == after["width"] and before["height"] == after["height"],
         "Foliengröße verändert",
@@ -324,12 +324,60 @@ def slides(before, after, ops):
 
 
 def workbook(before, after, ops):
-    from .sheet_design import split_sheet_design
+    from .document_sources import selection_cells
+    from .sheet_design import PALETTES, WHITE, design_scope, split_sheet_design
     from .sheet_structure import Insertion, validate_formulas
     from .table_growth import expected_growth, longer_reference
 
-    ops, design = split_sheet_design(ops)
+    edits, design = split_sheet_design(ops)
+    scope = design_scope(ops)
+    ops = edits
     names = [s["name"] for s in before["sheets"]]
+    if scope:
+        selected = set(selection_cells(scope, set(names), edit=True))
+        painted = False
+        for original, updated in zip(before["sheets"], after["sheets"], strict=True):
+            check(
+                all(
+                    original.get(k) == updated.get(k)
+                    for k in ("tabColor", "gridLines", "widths", "heights", "filter", "freeze", "merged")
+                ),
+                "Blattlayout außerhalb der Auswahl verändert",
+                409,
+            )
+            for address in original["cells"].keys() | updated["cells"].keys():
+                old = original["cells"].get(address, {})
+                cell = updated["cells"].get(address, {})
+                target = updated["name"] + "!" + address
+                if target in selected and cell.get("raw") is not None:
+                    check(
+                        cell.get("ink") == WHITE
+                        and cell.get("fill") == PALETTES[design].header
+                        and cell["bold"],
+                        "Formatierung der Auswahl konnte nicht bestätigt werden",
+                        409,
+                    )
+                    painted = True
+                elif target not in selected:
+                    check(
+                        all(
+                            old.get(k) == cell.get(k)
+                            for k in (
+                                "raw",
+                                "format",
+                                "ink",
+                                "fill",
+                                "bold",
+                                "size",
+                                "align",
+                                "wrap",
+                                "type",
+                            )
+                        ),
+                        "Zelle außerhalb der Auswahl verändert",
+                        409,
+                    )
+        check(painted, "Markierte Zellen konnten nicht gestaltet werden", 409)
     names.extend(op["value"] for op in ops if op.get("op") == "addSheet")
     check(names == [s["name"] for s in after["sheets"]], "Blattname oder Reihenfolge verändert", 409)
     validate_formulas(before, after, ops)
@@ -390,6 +438,8 @@ def verify_cells(planned, saved):
     """Compare the workbook in memory with the actual bytes read back from disk."""
     from openpyxl.cell.cell import MergedCell
 
+    from .sheet_rules import rules_signature
+
     def metadata(s):
         return (
             s.title,
@@ -401,9 +451,7 @@ def verify_cells(planned, saved):
             sorted(
                 (str(d.sqref), d.type, d.formula1, d.formula2) for d in s.data_validations.dataValidation
             ),
-            sorted(
-                (str(rule.sqref), len(s.conditional_formatting[rule])) for rule in s.conditional_formatting
-            ),
+            rules_signature(s),
             len(s._images),
             len(s._charts),
         )

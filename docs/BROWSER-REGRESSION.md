@@ -1,4 +1,18 @@
-# Browserprüfungen in Chatbob 0.8.0
+# Browserprüfungen in Chatbob
+
+## Arbeitsstand vom 30. Dezember 2026
+
+Die [Zusammenfassung nach Konfiguration](acceptance-1230/browser.json) zählt pro Test genau einen erfolgreichen Durchlauf. In 43 Konfigurationen bestanden 444 Fälle, ohne übersprungene Tests. Einzelne Prüfungen liefen mit Chromium, Firefox und WebKit, andere mit dem Browser der jeweiligen Konfiguration. Der Test in Windows-WebKit liefert keine Aussage zu Safari auf einem iPhone. Im Testbrowser fehlte der Mikrofonzugriff.
+
+Sieben Konfigurationen tragen die Kennzeichnung `repeat`. Bei der Wiederholung standen zuvor belegte lokale Testports wieder zur Verfügung. Außerdem gab es unter Windows einzelne Prozessabbrüche mit dem Rückgabewert 3221226505. Der Code allein belegt keine Ursache. Für den separaten Lauf von [tests/preview_model.mjs](../tests/preview_model.mjs) funktionierte Node 24.15.0 mit `--no-maglev` für Tastatur und Sprache. Für die zusätzliche Sprachprobe mit [Whisper und Vosk](VOICE-CHECKS.md#vergleich-der-lokalen-erkennung) kamen die synthetischen Aufnahmen über einen virtuellen Eingang in Chromium. Die [Teststrecke für einen Arbeitstag](WORKDAY.md) bestand einschließlich des Wechsels von der Sprachsteuerung zur getippten Erinnerung in Chromium und Firefox.
+
+Die jüngsten Änderungen führten zu weiteren gezielten Läufen. Die [Sprachprüfung](../tests/voice/transcript.spec.ts) fing einen Auftrag für „alle Preise“ bei markierter Einzelzelle ab. Die [Websuche](../tests/websearch/flows.spec.ts) unterschied eine Frage zur aktuellen Datei von einer ausdrücklich gewünschten Internetsuche. Ein Lauf der integrierten Sprachprüfung scheiterte am Namen des lokalen Testimages für OCR. Mit demselben Image unter dem zugelassenen Namen `chatbob-office:test-1230-latest-final` bestanden alle sieben Fälle. Die Matrix zählt jeden Fall einmal.
+
+Die [Live-Office-Prüfung](../tests/liveoffice/flows.spec.ts) wurde zusätzlich komplett in allen drei Browsern wiederholt. Im ersten Versuch störten sich zwei Tests mit demselben Dateinamen. Browser, Wiederholungsnummer und Versuch unterscheiden nun die Testdateien. Im gemeinsamen Lauf bestanden danach alle 132 Fälle. Die 44 Fälle der Matrix sind darin enthalten. Die [Tests zu Dokumententwürfen](DOCUMENT-CHECKS.md#entwurf-beim-tippen-und-verbindungsausfälle) prüften auch einen verlorenen Serverbescheid und das Weiterschreiben während der automatischen Sicherung.
+
+Die Testserver für [Bedienung](../tests/accessibility/site.mjs) und [Sprachmessung](../tests/voice/checks_ui.mjs) verwenden den [gebauten Webclient](../tests/serve_ui.mjs) über Vite Preview. Die Tests für den Fokus der Quellenangaben und die Rückkehr aus dem Tabellenexport prüfen die Bedienung direkt über die Tastatur. Die Sprachmessung verwendet virtuelle Tonquellen. Die Geräteabnahme bleibt offen.
+
+Die nachfolgenden Befehle nennen die Voraussetzungen und die ausführbaren Gruppen. Weitere Ergebnisse für frühere Versionen sind historische Prüfungen.
 
 ## Gemeinsamer Teststarter
 

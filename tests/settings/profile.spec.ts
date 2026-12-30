@@ -209,6 +209,21 @@ test("keyboard and English labels, no microphone activation", async ({
   await page.getByRole("searchbox").press("Enter");
   await expect(value(page, "speechLang")).toBeFocused();
   await expect(value(page, "voicePreview")).not.toBeChecked();
+  await expect(value(page, "voiceReview")).not.toBeChecked();
+  await click(page, "Search settings");
+  await page.getByRole("searchbox").fill("review transcript");
+  await page.getByRole("searchbox").press("Enter");
+  const review = value(page, "voiceReview");
+  await expect(review).toBeFocused();
+  await review.press("Space");
+  await expect(review).toBeChecked();
+  const update = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().endsWith("/api/profile"),
+  );
+  await click(page, "Save");
+  expect((await update).ok()).toBe(true);
+  expect((await prefs(page)).voiceReview).toBe(true);
+  await expect(value(page, "voicePreview")).not.toBeChecked();
   const status = await page.evaluate(
     async () =>
       (

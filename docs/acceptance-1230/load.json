@@ -1,0 +1,71 @@
+{
+  "utc": "2026-12-30T10:21:21.098Z",
+  "browser": "161.0.8219.4",
+  "viewport": [
+    1366,
+    768
+  ],
+  "accounts": 2,
+  "parallel": 8,
+  "rounds": 3,
+  "stops": 20,
+  "providerPeak": 1,
+  "providerActive": 0,
+  "calls": 44,
+  "baselineMiB": 134.3,
+  "peakMiB": 201.2,
+  "historyPerAccount": 1200,
+  "providerPer9CharsMs": 8,
+  "workbooks": 2,
+  "errors": [],
+  "latencyMs": {
+    "historyPage": {
+      "n": 30,
+      "p50": 152,
+      "p95": 306.2,
+      "max": 391
+    },
+    "officePreview": {
+      "n": 24,
+      "p50": 251.3,
+      "p95": 390,
+      "max": 412.7
+    },
+    "feedback": {
+      "n": 24,
+      "p50": 27.1,
+      "p95": 29.7,
+      "max": 31.4
+    },
+    "accepted": {
+      "n": 24,
+      "p50": 830.4,
+      "p95": 1053,
+      "max": 1127.9
+    },
+    "visibleText": {
+      "n": 24,
+      "p50": 1544.2,
+      "p95": 2362.7,
+      "max": 2474.5
+    },
+    "queue": {
+      "n": 24,
+      "p50": 952,
+      "p95": 1986,
+      "max": 2031
+    },
+    "providerFirst": {
+      "n": 24,
+      "p50": 36,
+      "p95": 99,
+      "max": 102
+    },
+    "visibleStop": {
+      "n": 20,
+      "p50": 74.2,
+      "p95": 92.7,
+      "max": 194
+    }
+  }
+}

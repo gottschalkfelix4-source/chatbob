@@ -72,6 +72,7 @@ type Props = {
   busy: boolean;
   answer?: Msg;
   pending: boolean;
+  editTarget: (value: string) => Ref | undefined;
   speak: (s: string) => Promise<void>;
   stop: () => void;
 };
@@ -95,6 +96,7 @@ type Session = {
   preview: boolean;
   review: boolean;
   personalReview?: string;
+  transcript?: { context: string; selection?: string; refs: Source[] };
   useDefault: boolean;
   limit?: MicrophoneLimit;
   gate: AudioGate;
@@ -159,6 +161,7 @@ function destination(h: Hub, mode: string) {
     h.user.id,
     h.local,
     mode !== "read" && stt,
+    mode === "talk" && h.user.prefs.voiceReview === true,
     mode !== "dictate" && tts,
     mode === "talk" &&
       models.map((m) => [m.id, m.rev, m.connectionRev, m.target, m.external]),
@@ -217,8 +220,15 @@ function reviewContext(h: Hub, props: Props) {
     inputContext(h),
     h.doc?.id,
     h.doc?.rev,
-    props.attachments?.map((f) => [f.id, f.rev]),
+    h.doc?.anchor,
+    h.doc?.proposal,
+    props.attachments?.map((f) => [f.id, f.rev, f.anchor]),
   ]);
+}
+
+function transcriptEdit(props: Props, value: string) {
+  const text = value.trim();
+  return text && !voiceCommand(text) ? props.editTarget(text) : undefined;
 }
 
 export default function Voice(props: Props) {
@@ -233,6 +243,8 @@ export default function Voice(props: Props) {
   const [input, hearing] = useState<
     "idle" | "recording" | "partial" | "recognizing"
   >("idle");
+  const [transcript, revise] = useState("");
+  const [reviewEdit, previewEdit] = useState<Ref>();
   const [cut, interrupted] = useState(false);
   const [muted, mute] = useState(false),
     [speaker, sound] = useState(true),
@@ -331,6 +343,8 @@ export default function Voice(props: Props) {
     status("");
     sub("");
     record([]);
+    revise("");
+    previewEdit(undefined);
     interrupted(false);
     hearing("idle");
     err("");
@@ -479,6 +493,13 @@ export default function Voice(props: Props) {
     }
     // The compact layout can hide the entire chat without unmounting it.
     if (document.querySelector(".chatPane[hidden]")) {
+      end();
+      return;
+    }
+    if (
+      s.transcript &&
+      (props.pending || s.transcript.context !== reviewContext(h, props))
+    ) {
       end();
       return;
     }
@@ -724,6 +745,88 @@ export default function Voice(props: Props) {
     respond(s, s.turn, m.text, m.state === "done");
   }, [props.answer?.text, props.answer?.state, props.answer?.id]);
 
+  async function dispatchSpoken(s: Session, text: string, refs: Source[]) {
+    const { props, h } = latest.current;
+    const command = voiceCommand(text);
+    if (command) {
+      const file =
+        command.kind === "open" &&
+        visibleFile(command.name, props.attachments || [], h.docs);
+      // Opening a different file changes the context of the next question.
+      // Stop capture first. Neither command authorizes an upload or a write.
+      end();
+      if (command.kind === "draft") {
+        if (h.can("office"))
+          h.open("newFile", {
+            lang: "docx",
+            title: command.title || t("Entwurf", "Draft"),
+          });
+        else
+          notify(
+            t(
+              "Keine Berechtigung für neue Dokumente.",
+              "You cannot create documents.",
+            ),
+          );
+      } else if (file) h.show(file);
+      else
+        notify(
+          t(
+            "Nenne eine angehängte oder geöffnete Datei eindeutig.",
+            "Use the exact name of an attached or open file.",
+          ),
+        );
+      return;
+    }
+    s.pendingRefs = refs;
+    await props.speak(text);
+  }
+
+  async function decideTranscript(s: Session, value?: string) {
+    const check = s.transcript;
+    const { props, h } = latest.current;
+    const text = value?.trim();
+    if (!check || props.pending || !valid(s) || (value !== undefined && !text))
+      return;
+    const target = text ? transcriptEdit(props, text) : undefined;
+    if (
+      check.context !== reviewContext(h, props) ||
+      check.selection !== officeSelection(h.doc)?.anchor ||
+      (text &&
+        (target?.id !== reviewEdit?.id ||
+          target?.rev !== reviewEdit?.rev ||
+          target?.anchor !== reviewEdit?.anchor))
+    ) {
+      end();
+      notify(
+        t(
+          "Auswahl oder Gespräch geändert. Sprachtext verworfen.",
+          "Selection or conversation changed. Transcript discarded.",
+        ),
+      );
+      return;
+    }
+    if (!s.limit?.activity(true)) return;
+    s.transcript = undefined;
+    revise("");
+    previewEdit(undefined);
+    s.review = false;
+    s.processing = !!text;
+    status(text ? "process" : "listen");
+    if (!text) return;
+    sub(text.slice(-4000));
+    try {
+      await dispatchSpoken(s, text, check.refs);
+    } catch (e) {
+      if (valid(s)) lost(s, (e as Error).message);
+    } finally {
+      if (current.current === s) {
+        s.processing = false;
+        if (!s.turn && !s.review) status("listen");
+      }
+    }
+  }
+
   function sameInput(s: Session) {
     const { props, h } = latest.current;
     if (
@@ -817,39 +920,29 @@ export default function Voice(props: Props) {
           );
         return;
       }
-      const command = voiceCommand(text);
-      if (command) {
-        const file =
-          command.kind === "open" &&
-          visibleFile(command.name, props.attachments || [], h.docs);
-        // Opening a different file changes the context of the next question.
-        // Stop capture first. Neither command authorizes an upload or a write.
-        end();
-        if (command.kind === "draft") {
-          if (h.can("office"))
-            h.open("newFile", {
-              lang: "docx",
-              title: command.title || t("Entwurf", "Draft"),
-            });
-          else
-            notify(
-              t(
-                "Keine Berechtigung für neue Dokumente.",
-                "You cannot create documents.",
-              ),
-            );
-        } else if (file) h.show(file);
-        else
-          notify(
-            t(
-              "Nenne eine angehängte oder geöffnete Datei eindeutig.",
-              "Use the exact name of an attached or open file.",
-            ),
-          );
+      const target = transcriptEdit(props, text);
+      const picked =
+        target && target.id === h.doc?.id ? officeSelection(h.doc) : undefined;
+      // Do not silently widen a picked cell or switch to another address when
+      // a speech engine drops, joins or duplicates a word.
+      if (
+        h.user.prefs.voiceReview === true ||
+        (picked?.picked && target?.anchor !== picked.anchor)
+      ) {
+        s.transcript = {
+          context: reviewContext(h, props),
+          selection: s.selection,
+          refs: s.scope.refs,
+        };
+        s.review = true;
+        resetInput(s);
+        sub("");
+        revise(text);
+        previewEdit(target);
+        status("approval");
         return;
       }
-      s.pendingRefs = s.scope.refs;
-      await props.speak(text);
+      await dispatchSpoken(s, text, s.scope.refs);
       if (valid(s) && s.stt === ctrl && !s.turn && !s.review) status("listen");
     } catch (e) {
       if (!partial && !ctrl.signal.aborted && s.stt === ctrl)
@@ -1211,15 +1304,17 @@ export default function Voice(props: Props) {
         <div className="voiceState row">
           {!full && orb}
           <strong role="status">
-            {approval
-              ? s.personalReview && !props.pending
-                ? t("Mikrofon aus", "Microphone off")
-                : labels.approval
-              : paused
-                ? t("Pausiert", "Paused")
-                : muted
-                  ? t("Stumm", "Muted")
-                  : labels[state]}
+            {s.transcript
+              ? t("Aufnahme pausiert", "Recording paused")
+              : approval
+                ? s.personalReview && !props.pending
+                  ? t("Mikrofon aus", "Microphone off")
+                  : labels.approval
+                : paused
+                  ? t("Pausiert", "Paused")
+                  : muted
+                    ? t("Stumm", "Muted")
+                    : labels[state]}
           </strong>
           {mic && (
             <meter
@@ -1249,6 +1344,7 @@ export default function Voice(props: Props) {
                   : t("Mikrofon stummschalten", "Mute microphone")
               }
               aria-pressed={muted}
+              disabled={!!s.transcript}
               onClick={() => muteMic(s)}
             >
               {muted ? <MicOff /> : <Mic />}
@@ -1314,7 +1410,7 @@ export default function Voice(props: Props) {
           )}
         </small>
       )}
-      {full && (
+      {full && !s.transcript && (
         <VoiceFocus
           orb={orb}
           mode={s.mode}
@@ -1345,70 +1441,132 @@ export default function Voice(props: Props) {
         />
       )}
       <VoiceTimeout seconds={seconds} limit={s.limit} />
-      {(s.personalReview ||
-        (mic && (s.manual || s.review || (!full && caption)))) && (
-        <div className="row wrap voiceEntry">
-          {s.manual && !s.review && (
-            <button
-              className="talkKey grow"
-              type="button"
-              disabled={muted || props.pending || s.processing}
-              onPointerDown={(e) => {
-                if (e.isPrimary && e.button === 0) {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  pushStart(s);
-                }
+      {s.transcript && (
+        <div className="transcriptReview stack tight">
+          <label>
+            <strong>{t("Erkannten Text prüfen", "Review transcript")}</strong>
+            <textarea
+              autoFocus
+              value={transcript}
+              rows={full ? 4 : 2}
+              onChange={(e) => {
+                revise(e.target.value);
+                previewEdit(transcriptEdit(props, e.target.value));
               }}
-              onPointerUp={() => pushEnd(s)}
-              onContextMenu={(e) => e.preventDefault()}
-              onPointerCancel={() => abortPress(s)}
-              onLostPointerCapture={() => abortPress(s)}
-              onKeyDown={(e) => {
-                if (e.key === " " || e.key === "Enter") {
-                  e.preventDefault();
-                  if (!e.repeat) pushStart(s);
-                }
-              }}
-              onKeyUp={(e) => {
-                if (e.key === " " || e.key === "Enter") pushEnd(s);
-              }}
-              onBlur={() => abortPress(s)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          {reviewEdit ? (
+            <small
+              aria-live="polite"
+              aria-atomic="true"
+              className="transcriptTarget"
             >
-              {t("Zum Sprechen halten", "Hold to speak")}
+              <strong>{t("Änderungsziel", "Edit target")}</strong>{" "}
+              <bdi>{reviewEdit.name}</bdi> · v{reviewEdit.rev} ·{" "}
+              {reviewEdit.anchor ||
+                t(
+                  "Nicht auf eine Auswahl begrenzt",
+                  "Not limited to a selection",
+                )}
+            </small>
+          ) : h.doc ? (
+            <small>
+              {t("Geöffnet", "Open")} · <bdi>{h.doc.name}</bdi> · v{h.doc.rev}
+              {s.transcript.selection && " · " + s.transcript.selection}
+            </small>
+          ) : null}
+          <small>
+            {t(
+              "Der Sprachdienst hat den Ton verarbeitet. Prüfe den Text, bevor du ihn bestätigst.",
+              "The speech service has processed the audio. Check the text before confirming.",
+            )}
+          </small>
+          <div className="row wrap">
+            <button
+              type="button"
+              className="primary"
+              disabled={!transcript.trim() || props.pending}
+              onClick={() => void decideTranscript(s, transcript)}
+            >
+              {t("Text bestätigen", "Confirm transcript")}
             </button>
-          )}
-          {s.review && (
             <button
               type="button"
               disabled={props.pending}
-              onClick={() => {
-                if (s.personalReview) {
-                  void start(s.mode, undefined, s.useDefault, s);
-                  return;
-                }
-                if (!s.limit?.activity(true)) return;
-                s.review = false;
-                status("listen");
-                sub("");
-              }}
+              onClick={() => void decideTranscript(s)}
             >
-              {t("Weiter zuhören", "Resume listening")}
+              {t("Neu sprechen", "Try speaking again")}
             </button>
-          )}
-          {!full && caption && (
-            <p className="voiceCaption grow" aria-live="off">
-              <small>
-                {speaking
-                  ? t("Antwort", "Reply")
-                  : input === "partial"
-                    ? t("Du · vorläufig", "You · interim")
-                    : t("Du", "You")}
-              </small>{" "}
-              {caption.slice(-280)}
-            </p>
-          )}
+          </div>
         </div>
       )}
+      {!s.transcript &&
+        (s.personalReview ||
+          (mic && (s.manual || s.review || (!full && caption)))) && (
+          <div className="row wrap voiceEntry">
+            {s.manual && !s.review && (
+              <button
+                className="talkKey grow"
+                type="button"
+                disabled={muted || props.pending || s.processing}
+                onPointerDown={(e) => {
+                  if (e.isPrimary && e.button === 0) {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    pushStart(s);
+                  }
+                }}
+                onPointerUp={() => pushEnd(s)}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerCancel={() => abortPress(s)}
+                onLostPointerCapture={() => abortPress(s)}
+                onKeyDown={(e) => {
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    if (!e.repeat) pushStart(s);
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === " " || e.key === "Enter") pushEnd(s);
+                }}
+                onBlur={() => abortPress(s)}
+              >
+                {t("Zum Sprechen halten", "Hold to speak")}
+              </button>
+            )}
+            {s.review && (
+              <button
+                type="button"
+                disabled={props.pending}
+                onClick={() => {
+                  if (s.personalReview) {
+                    void start(s.mode, undefined, s.useDefault, s);
+                    return;
+                  }
+                  if (!s.limit?.activity(true)) return;
+                  s.review = false;
+                  status("listen");
+                  sub("");
+                }}
+              >
+                {t("Weiter zuhören", "Resume listening")}
+              </button>
+            )}
+            {!full && caption && (
+              <p className="voiceCaption grow" aria-live="off">
+                <small>
+                  {speaking
+                    ? t("Antwort", "Reply")
+                    : input === "partial"
+                      ? t("Du · vorläufig", "You · interim")
+                      : t("Du", "You")}
+                </small>{" "}
+                {caption.slice(-280)}
+              </p>
+            )}
+          </div>
+        )}
       {!full && !mic && caption && <p className="voiceCaption">{caption}</p>}
       {mic && s.mode === "talk" && !allowedTts && (
         <small>

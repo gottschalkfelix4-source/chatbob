@@ -10,6 +10,21 @@ def user(client):
     return ok(client.get("/api/boot"))["user"]
 
 
+def test_voice_review_is_private_explicit_and_resettable_without_affecting_partial_recordings():
+    admin = start()
+    _, a = account(admin, "Eva")
+    _, b = account(admin, "Ida")
+    assert "voiceReview" not in user(a)["prefs"]
+    for bad in ["true", 1, None, {}]:
+        assert a.patch("/api/profile", json={"voiceReview": bad}).status_code == 422
+    ok(a.patch("/api/profile", json={"voiceReview": True, "voicePreview": False}))
+    assert user(a)["prefs"] == {"voiceReview": True, "voicePreview": False}
+    assert "voiceReview" not in user(b)["prefs"]
+    assert "voiceReview" not in user(admin)["prefs"]
+    ok(a.patch("/api/profile", json={"reset": ["voiceReview"], "expected": {"voiceReview": True}}))
+    assert user(a)["prefs"] == {"voicePreview": False}
+
+
 @pytest.mark.parametrize("units", ["metric", "imperial"])
 def test_reset_drops_the_unit_preference_from_the_next_plan(units):
     a = start()

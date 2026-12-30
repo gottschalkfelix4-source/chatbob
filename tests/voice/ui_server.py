@@ -8,14 +8,24 @@ import uvicorn
 from server.db import migrate
 from server.main import app
 from tests.gateway import gateway
-from tests.helpers import ok, provider, start
+from tests.helpers import account, ok, provider, start
 
 from .gateway import pcm, speech_server
 
 
 def seed(chat, voice):
     with start() as a:
-        _, mid = provider(a, chat, manual={"context": 32768, "output": 1024})
+        group = ok(
+            a.post(
+                "/api/admin/groups",
+                json={
+                    "name": "Sprachprüfung",
+                    "priority": 10,
+                    "rights": ["chat", "voice", "upload", "office", "tasks"],
+                },
+            )
+        )["id"]
+        _, mid = provider(a, chat, groups=[group], manual={"context": 32768, "output": 1024})
         ok(a.patch("/api/admin/settings", json={"allowInternal": True}))
         co = ok(
             a.put(
@@ -32,6 +42,23 @@ def seed(chat, voice):
         )["id"]
         for kind, name in (("stt", "vosk-small"), ("tts", "espeak-ng")):
             ok(a.put("/api/services/" + kind, json={"connection": co, "model": name, "voice": "de"}))
+        # A workbook attached to a draft is intentionally restored on login.
+        # Keep the transcript tests' drafts out of the admin's microphone tests.
+        for name in ("Mara", "Emil", "Klara"):
+            _, member = account(a, name, [group])
+            with member:
+                ok(
+                    member.patch(
+                        "/api/profile",
+                        json={
+                            "model": mid,
+                            "theme": "dark",
+                            "speechLang": "de",
+                            "silence": 750 if os.getenv("CHATBOB_LOCAL_VOICE_TEST") == "1" else 300,
+                            "threshold": 0.02,
+                        },
+                    )
+                )
         ok(
             a.patch(
                 "/api/profile",

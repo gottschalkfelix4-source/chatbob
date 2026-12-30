@@ -1,5 +1,6 @@
 """Instance administration. Revalidate the session in the same transaction as each decision."""
 
+import os
 import re
 import secrets
 from collections import deque
@@ -258,6 +259,8 @@ def state(p: User):
             "builtinSearch": c.setting("builtinSearch", True) and "search" not in c.setting("services", {}),
             "defaultRights": GENERAL,
             "internal": c.setting("allowInternal", False),
+            "bundledText": os.environ.get("CHATBOB_BUNDLED_TEXT") == "1",
+            "bundledWhisper": os.environ.get("CHATBOB_BUNDLED_WHISPER") == "1",
             "allowCode": c.setting("allowCode", False),
             "allowPublic": c.setting("allowPublic", False),
             "canPublish": bool(address()),

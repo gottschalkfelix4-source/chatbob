@@ -25,6 +25,73 @@ Das Szenario deckte auch einen Entwurfsverlust auf. Der bisherige Zeitfilter nac
 - Tesseract liest das synthetische PNG über den [isolierten OCR-Worker](../tests/document_checks_worker.py). Der [Textadapter](../tests/voice/checks_gateway.py) prüft die übergebenen Werte und erzeugt deterministische Antworten. Pro Sprachfrage werden nacheinander genau eine Transkription, eine Chatantwort und eine Sprachausgabe angefordert. Die gemessene höchste Zahl gleichzeitiger Modellanfragen betrug eins.
 - Ein externer KI-Anbieter, eine native Push-Zustellung, ein echtes Betriebssystembanner und mobile Berechtigungsdialoge sind hier nicht beteiligt.
 
+### Lokaler Stand nach 0.8.1 · 30. Dezember
+
+Beim [gemeinsamen Browsertest mit einem lokalen Textmodell](LOKALES-MODELL.md#wiederholbare-browserprobe-mit-testdaten) erzeugte eSpeak NG den Ton. Die App nahm ihn über einen virtuellen Eingang auf und schickte ihn an den lokalen Vosk-Dienst. „Speicherpreis“ wurde zu „streicher preis“, „Lass alle Formeln stehen“ zu „lassalle vorne stehen“. Bei der Rückfrage fehlte der Betrag von 60 Euro. In beiden Fällen pausierte der Eingang. Bis zur Textbestätigung ging kein neuer Auftrag an Qwen3. Der Test ersetzte den erkannten Satz im Prüffeld durch den Ausgangstext. Erst nach Bestätigung erreichte dieser Text das Modell. Die zweite Freigabe zur Dateiänderung blieb separat erforderlich.
+
+[Fehlerhafte Erkennung](screens/selection/model-voice-raw.png) · [Vor dem Senden korrigiert](screens/selection/model-voice-checked.png) · [Antwort mit Rechnung](screens/selection/model-voice-reply.png)
+
+Bei Zahlendiktaten, Eigennamen und Änderungsaufträgen empfiehlt sich **Sprachtext vor dem Senden prüfen**. Zwei korrigierte Aufnahmen sind eine konkrete Fehlerbeobachtung. Sie erlauben keine Aussage über die durchschnittliche Erkennungsqualität bei Menschen.
+
+Die [Browserprüfung mit einer bewusst gesetzten Auswahl](../tests/voice/transcript.spec.ts) verwendete den erkannten Satz „Erhöhe alle Preise um zehn Prozent.“ Bei markiertem C3 und ausgeschalteter allgemeiner Textprüfung [pausierte die Aufnahme](screens/selection/voice-unbound.png). Bis zum Bestätigen gab es keinen Chat-Aufruf. Beim Korrigieren wechselte die Anzeige vom unbeschränkten Änderungsauftrag zu **Planung!C3**.
+
+### Vergleich der lokalen Erkennung
+
+Am 30. Dezember 2026 sprachen **Microsoft Hedda Desktop**, **Microsoft Katja** und **Microsoft Stefan** jeweils neun deutsche Sätze. Beide Erkenner bekamen dieselben 27 synthetischen WAV-Aufnahmen direkt im Arbeitsspeicher. [Einzelne Sätze, Transkripte und Zeiten](acceptance-1230/speech-comparison.json)
+
+| Erkennung | Ganze Sätze nach Normalisierung identisch | Median | p95 |
+|---|---:|---:|---:|
+| Vosk Small | 19 von 27 | 533,1 ms | 997,1 ms |
+| Whisper Small Q5_1 | 26 von 27 | 1.994,7 ms | 3.221,9 ms |
+
+Der [Vergleich](../tests/voice/compare_windows.py) berücksichtigt die Buchstaben und Zahlen des ganzen Satzes. Er vereinheitlicht Großschreibung, Zeichen für Prozent und Euro sowie sieben im Test vorkommende Zahlen. Satzzeichen und Wortabstände entfallen. So gelten „Speicher Preis“ und „Speicherpreis“ als gleich. Bei „Erhöre“ anstelle von „Erhöhe“ mit der Stimme Stefan zählt der Satz als Abweichung. Die Werte beschreiben diese Beispiele. Echte Stimmen, Raumhall, Nebengeräusche und Dialekte wurden nicht gemessen.
+
+Die Zeit beginnt mit dem Aufruf der Transkription im laufenden Dienst und endet beim Ergebnis. Bei Whisper schließt sie den Start des Kommandozeilenprogramms ein. Sprachsynthese, Containerstart und Chatantwort liegen außerhalb der Messung. Die Container liefen nacheinander mit bis zu drei CPU-Kernen, 2.200 MiB Speicher, schreibgeschütztem Dateisystem und ohne Netzwerk.
+
+Für eine Wiederholung unter Windows zuerst die [Whisper-Variante](VOICE.md#whisper-als-zweite-lokale-erkennung) bauen. PowerShell 7, die genannten installierten Stimmen und eine neue Zieldatei werden benötigt. Bei anderen Stimmen die Namen entsprechend ändern.
+
+```powershell
+uv run --frozen python tests/voice/compare_windows.py `
+    --image chatbob-vorschau-whisper:local `
+    --voice 'Microsoft Hedda Desktop' --voice 'Microsoft Katja' --voice 'Microsoft Stefan' `
+    --report .local/vergleich-1.json
+```
+
+Im [Browsertest mit Qwen3](LOKALES-MODELL.md#wiederholbare-browserprobe-mit-testdaten) blieben Preisauftrag und Rückfrage mit der Stimme Hedda sowohl bei Vosk als auch bei Whisper bis zur Bestätigung unverändert. Vosk lieferte „erhöhen nur den speicher preis um zehn prozent laß alle formeln stehen“. Der Satz enthält keine Interpunktion. Die App bezog „alle“ auf die Formeln und übergab für die Änderung allein C3. Die Rückfrage bezog sich auf die vier Zellen der geprüften Rechnung. [Erkannter Auftrag mit Whisper](screens/selection/whisper-first.png) · [Rückfrage](screens/selection/whisper-second.png) · [Rechnung](screens/selection/whisper-reply.png)
+
+Im erweiterten Lauf erkannte Vosk bei beiden Preisaufträgen „lassalle alle formeln stehen“. Beim ersten Versuch hatte diese Wortdopplung den Dateiausschnitt von einer auf 21 Zellen vergrößert. Die Prüfung des Ausgangswerts stoppte den falschen Entwurf vor dem Speichern. Nach der Korrektur der Bereichserkennung enthielten beide Vorschläge genau C3. Die Rückfrage verwendete vier Zellen. Die allgemeine Frage zur neuen Fassung bezog sich auf alle 21 Zellen des Beispiels. [Ergebnisse mit Qwen3](WORKDAY.md#rückfrage-nach-dem-manuellen-speichern)
+
+Bei sehr kurzen deutschen Beispielen erkannte die automatische Sprachwahl teils eine andere Sprache. Mit **Deutsch** und einer **Pause bis Satzende von 1.200 ms** blieben die beiden Sätze des Auftrags zusammen. Bei der vorherigen Einstellung von 750 ms konnte die rund 900 ms lange Pause der synthetischen Stimme den Auftrag teilen.
+
+Der [separate Diensttest](../tests/voice/whisper_probe.py) prüft Deutsch, Englisch, eine automatische Spracherkennung und Stille sowie die Ablehnung eines falschen Modellnamens, einer ungültigen Sprache und beschädigter oder zu langer WAV-Daten. Er läuft in einem getrennten lokalen Whisper-Testcontainer.
+
+### Messungen zur Unterbrechung
+
+Die [Einzelmessungen und Zusammenfassung](acceptance-1230/speech.json) enthalten nur die Messwerte für synthetische Audiosignale.
+
+Der Durchlauf mit `CHATBOB_VOICE_SERIES=20` und `VOICE_CHECKS_VARIETY=1` wechselte zwischen zehn Rückfragen mit drei synthetischen Stimmen. Der Browser verwendete die normale Aufnahmekette. Die virtuelle Audioausgabe blieb ohne Verbindung zu einem Lautsprecher. Die Werte sind Millisekunden. Bei 20 Messungen entspricht p95 dem zweithöchsten Messwert.
+
+| Abschnitt | n | Median | p95 | Maximum |
+|---|---:|---:|---:|---:|
+| Erstes Eingangssignal bis zum lokalen Pausieren | 20 | 148,2 | 224,4 | 300,3 |
+| Pausieren bis zur Stille | 20 | 3,6 | 5,9 | 6,9 |
+| Erstes Eingangssignal bis zur Stille | 20 | 152,1 | 226,6 | 302,8 |
+| Erstes Eingangssignal bis zum Verwerfen der Restantwort | 20 | 399,1 | 747,8 | 1.033,2 |
+| Spracherkennung mit Containerstart | 21 | 1.847,9 | 2.230,9 | 2.402,3 |
+| Sprachausgabe mit Containerstart | 21 | 787,1 | 903,3 | 1.173,8 |
+
+Die Ausgabe verstummte im 95. Perzentil innerhalb der geforderten 300 ms. Ein einzelner Versuch lag darüber. Die Zeit bis zum Verwerfen enthält die zusätzliche Prüfung, ob tatsächlich weitergesprochen wurde. Währenddessen ist die Ausgabe bereits stumm. Diese Prüfung umfasst die lokale OCR, einen fortgesetzten Gesprächszweig mit einer XLSX-Datei und einen kontrollierten Textanbieter.
+
+Bei einer [zweiten Reihe mit der gebauten Weboberfläche](acceptance-1230/speech-production.json) pausierte die Ausgabe im p95 nach 243,2 ms. Am virtuellen Ausgang war nach 250,9 ms Stille, der langsamste Versuch brauchte 258,0 ms. Der Browser verwarf die verbleibende Ausgabe im p95 nach 842,3 ms. Parallel liefen weitere Browserprüfungen. Einschließlich des Containerstarts brauchten die 21 Erkennungsaufrufe im p95 6.000,5 ms und die 21 Ausgaben 2.763,9 ms. Beide Reihen messen die Unterbrechung getrennt von der Wartezeit auf die nächste Antwort.
+
+**Satzende und Unterbrechung.** Bei Stille kann Firefox dem Aufnahmeprozessor ganze Blöcke ohne Eingangskanal übergeben. Dann zählt die Dauer des stummen Blocks weiter. Es wird kein vorheriger Ton wiederholt. Die [vier Tests des Prozessors](../web/capture.test.ts) prüfen 16, 44,1 und 48 kHz sowie einen angefangenen Block. Der [Firefox-Ablauf](WORKDAY.md) erreichte mit dem virtuellen Eingang wieder die Zelländerung und die Erinnerung. Der WebKit-Build auf diesem Windows-Rechner bot die dafür benötigte Aufnahmefunktion nicht an.
+
+Nach der Änderung lief die [dritte Messreihe](acceptance-1230/speech-capture.json) wieder in Chromium. Bei 20 Unterbrechungen lagen die Zeiten vom ersten Signal bis zur Stille im Median bei 151,1 ms, im p95 bei 206,2 ms und höchstens bei 237,1 ms. Die Bestätigung der Unterbrechung benötigte im p95 748,7 ms. Für die Erkennung und die Ausgabe einschließlich Containerstart ergaben sich bei je 21 Aufrufen 3.706,8 und 1.865,8 ms im p95. Die drei Reihen bleiben getrennt, weil sich der Testaufbau und die Rechnerlast unterschieden.
+
+**Erkennungsqualität.** Der [netzlose Sprachtest](../tests/voice/offline_probe.py) lieferte für alle zwölf Hörproben Text und wählte in beiden automatischen Fällen die passende Sprache. Beim Speicherpreis wurde „Lass alle Formeln stehen“ als „lassalle vorne stehen“ erkannt. Auch bei Zellbezügen, Namen und Beträgen kamen Fehler vor. Diese Stichprobe belegt keine Erkennungsquote für menschliche Stimmen.
+
+**Kontrolle vor dem Senden.** Die [Browserprüfung](../tests/voice/transcript.spec.ts) verwendete die lokale Spracherkennung mit virtueller Tonquelle und korrigierte die erkannten Sätze im Eingabefeld. Die App hielt die Aufnahme währenddessen an. Ein Wechsel von C3 auf B3 erzeugte keine Modellanfrage. Ein erneut auf C3 gerichteter Auftrag ergab 3.360 € im Entwurf und nach Verwerfen wieder 3.300 €. Die Freigabe einer eigenen Regel legte genau eine neue Version für D2:D4 an. Das Textmodell antwortete nach einem Testskript. Die Option bleibt bei neuen Konten ausgeschaltet.
+
 ### T15 im vollständigen Sprachweg
 
 Im ursprünglichen Lauf dauerte es vom Start der zweiten Testaufnahme bis zur Pause 395 ms. Die dekodierte Aufnahme beginnt mit etwa 13 ms Stille. Auf das erste „Wie“ folgt beim Wort „hoch“ eine kurze Passage unterhalb der Ansprechschwelle. Die 140 ms für die bestätigte Unterbrechung zählten dadurch erst bei der zweiten Silbe vollständig.
@@ -112,16 +179,18 @@ Die Testcontainer und der lokale Sprach-Endpunkt wurden nach dem Lauf entfernt.
 
 ## Lokal wiederholen
 
-Vorausgesetzt sind die installierten Projektabhängigkeiten, der Playwright-Browser Chromium, die beiden lokalen Docker-Images `chatbob-voice:check` und `chatbob-office:local` (durch `TEST_CHATBOB_OFFICE_IMAGE` auf einen separat gebauten lokalen Office-Tag umstellbar) sowie die synthetischen Testdateien [Kosten.xlsx](../tests/fixtures/Kosten.xlsx) und [Beleg.png](../tests/fixtures/Beleg.png). Der Lauf lädt keine Images nach. Beide Worker verwenden `--network=none`, ein schreibgeschütztes Dateisystem und keine eingebundenen Benutzerordner.
+Vorausgesetzt sind die installierten Projektabhängigkeiten, der Playwright-Browser Chromium, die beiden lokalen Docker-Images `chatbob-voice:check` und `chatbob-office:local` sowie die synthetischen Testdateien [Kosten.xlsx](../tests/fixtures/Kosten.xlsx) und [Beleg.png](../tests/fixtures/Beleg.png). Eigene lokale Tags kannst du in `TEST_CHATBOB_VOICE_IMAGE` und `TEST_CHATBOB_OFFICE_IMAGE` angeben. Die Image-Namen bleiben `chatbob-voice` und `chatbob-office`. Der Lauf lädt keine Images nach. Beide Worker verwenden `--network=none`, ein schreibgeschütztes Dateisystem und keine eingebundenen Benutzerordner.
 
 ```powershell
 .\node_modules\.bin\playwright.cmd test --config tests/voice/checks.config.ts --output .local/voice-checks/results
 
 $env:CHATBOB_VOICE_SERIES = "20"
+$env:VOICE_CHECKS_VARIETY = "1"
 try {
   .\node_modules\.bin\playwright.cmd test --config tests/voice/checks.config.ts --output .local/voice-latency/default -g T03
 } finally {
   Remove-Item Env:\CHATBOB_VOICE_SERIES
+  Remove-Item Env:\VOICE_CHECKS_VARIETY
 }
 ```
 

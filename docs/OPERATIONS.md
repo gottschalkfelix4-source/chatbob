@@ -290,6 +290,8 @@ Persönliche [Leseregeln und Konnektorabrufe](CONNECTORS.md) müssen nach einer 
 
 ## Datenmodell und Grenzen der Wiederherstellung
 
+Prüfe nach einem Rückfall unter **Aufgaben** die überwachten Dateien. Hatte die Instanz nach der gesicherten Fassung bereits neuere Werte geprüft, kann die zugehörige Dateiversion im eingespielten Archiv fehlen. In diesem Fall entfernt Chatbob ungültige Verweise. Bei fehlendem Vergleichsstand pausiert die Überwachung. Auch eine ältere Rechtekopie ohne den nötigen Versionsnachweis löst diesen Schutz aus. Vergleiche die wiederhergestellte Stelle und setze die Aufgabe erst dann fort. Der aktuelle Stand bildet die neue Vergleichsgrundlage. [Ablauf und Prüfung](UPGRADE-CHECKS.md#dateiverweise-nach-wiederholter-rücksicherung)
+
 Die Integritätsprüfung kontrolliert die Vollständigkeit des Tresors für aktive externe Verbindungen, vertrauliche OIDC-Clients und aktiviertes Browser-Push. Ein fehlender zugehöriger Schlüssel bricht die Sicherung oder Wiederherstellung ab. Vor dem nächsten Versuch den betroffenen Dienst kontrolliert neu konfigurieren oder deaktivieren und erneut prüfen. Zugangsdaten gehören nicht ins Protokoll.
 
 Die persönliche Liste zuletzt geöffneter Dateien wird bei Kontolöschung geleert und weder in den Rechtestand noch in die Datensicherung übernommen. Beim Wiederherstellen bereinigt der Server auch ältere Sicherungen. Die Wiederherstellungsprobe prüft die leere Zugriffsliste. `tests/test_account_revisions.py` verifiziert zusätzlich, dass gleichnamig neu erstellte Gruppen keine historischen Freigaben erhalten.

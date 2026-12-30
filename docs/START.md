@@ -8,13 +8,30 @@
 4. Über **Test** eine neutrale Frage, Streaming oder Abbruch prüfen. Diese Proben können Kosten verursachen. Wähle anschließend im Eingabefeld das gewünschte Modell und stelle eine erste Frage. Der Dienst erhält bei normalen externen Chats die Frage und den verwendbaren Verlauf. Ein Wechsel des Ziels oder zusätzlicher Kontext kann eine Rückfrage direkt an der Eingabe auslösen.
 5. Lege unter **Verwaltung → Gruppen** eine Gruppe mit den benötigten Rechten an. Wähle beim Bearbeiten des Modells diese Gruppe aus. Prüfe auch die Verbindungsfreigabe. Ein persönlicher Schlüssel bleibt an sein Konto gebunden. Ein allgemeines Chat-Recht allein macht ein gesperrtes Modell nicht nutzbar. Neue Konten, Sitzungen und Wiederherstellung sind im [Kontenhandbuch](ACCOUNTS.md) beschrieben.
 
+In der [Windows-Vorschau](../README.md#getrennte-vorschau-unter-windows) kannst du für die Schritte 2 bis 4 auch [das lokale Textmodell](LOKALES-MODELL.md) verwenden. Starte die Vorschau dazu mit `-MitTextmodell` und wähle in den Verbindungen **Lokales Textmodell**. Die Vorlage beschränkt die Nutzung zunächst auf dein Konto.
+
+Für Text und Sprache auf demselben Rechner kannst du die Vorschau direkt mit `.\Vorschau-Chatbob.ps1 -MitTextmodell -MitWhisper` starten. Der erste Aufbau lädt die benötigten Modelle herunter. Wähle in **Verwaltung → Verbindungen** nacheinander **Lokales Textmodell** und [**Lokale Sprache mit Whisper**](VOICE.md#whisper-als-zweite-lokale-erkennung). Prüfe jeweils Ziel und Freigabe. Unter **Einstellungen → Sprache** kannst du **Deutsch** wählen und den **Sprachtext vor dem Senden prüfen** lassen.
+
+### Excel ohne Modell ausprobieren
+
+Nach Schritt 1 kannst du mit der [synthetischen Kostenplanung](../tests/fixtures/Kosten.xlsx) arbeiten. Die Datei liegt im Projekt unter `tests/fixtures/Kosten.xlsx`. Für diesen Ablauf brauchst du keinen Modellschlüssel.
+
+1. Öffne **Bibliothek → Dateien hochladen** und wähle **Kosten.xlsx**. Öffne die Datei in der Liste. Die Summe in D5 beträgt 3.300 €.
+2. Klicke auf C3, trage in der Formelzeile **165** ein und drücke die Eingabetaste. D3 steigt auf 660 € und D5 auf 3.360 €. Klicke auf **Speichern → Version speichern**.
+3. Lade die Seite neu und öffne die Datei erneut. Bei der ersten Bearbeitung steht im Kopf **v2**. Wähle D5 und dann **Zellbezüge anzeigen → Rechenweg anzeigen → Mit v1 vergleichen**. Öffne die Eingaben von **Planung!D3**. Vier Einheiten kosten je 15 € mehr, zusammen also 60 €.
+4. Über **Herunterladen → Kosten.xlsx** erhältst du v2. Du kannst nun [D5 überwachen](TASKS.md#eine-markierung-überwachen) oder mit einem Textmodell den [Ablauf im Sprachchat](WORKDAY.md) in einer frischen Kopie ausprobieren.
+
 ### Sprache und Dokumentensuche
+
+Bei der [getrennten Windows-Vorschau](../README.md#getrennte-vorschau-unter-windows) läuft der lokale Sprachdienst bereits. Öffne **Verwaltung → Verbindungen → Lokale Sprache**, prüfe das interne Ziel und bestätige **Speichern und prüfen**. In der gespeicherten Verbindung testet **Sprachdienste prüfen** Ausgabe und Erkennung mit einem [festen Beispielsatz](VOICE.md#sprachdienste-verbinden-und-prüfen). Für eine Unterhaltung brauchst du zusätzlich ein freigegebenes Textmodell.
 
 Bei einer zentralen Verbindung können eindeutig gemeldete Dienste für Erkennung, Ausgabe, Embeddings und Sortierung freie Dienstplätze belegen. Bereits gesetzte Ziele behalten Vorrang. Prüfe in der Verwaltung die Zuordnung und gegebenenfalls die Stimmen-ID. Die [Sprachhilfe](VOICE.md) erklärt die Gerätewahl und das zusätzliche CPU-Profil. Der Zugriff auf ein Mikrofon über eine LAN-Adresse erfordert im Browser in der Regel [HTTPS](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia). Lokales Loopback funktioniert auch ohne TLS.
 
 Für einen lokalen Erststart mit einem eigenen AI-Router-Konto ist vor der Kontoeinrichtung optional `docker compose exec app python -m server.bootstrap --airouter` verfügbar. Das Terminal fragt verdeckt nach dem Schlüssel. Die verschlüsselte Vorgabe wird nur vom ersten Administratorkonto übernommen und verfällt ungenutzt nach 90 Tagen. Der Befehl erzeugt keinen Netzaufruf. Für andere Anbieter genügt die Weboberfläche.
 
 ## Tägliche Nutzung
+
+**Browser.** Unter **Entdecken → Browser** kannst du freigegebene Quellen lesen und Belege vergleichen. Die Option **Interaktiv** öffnet bei aktiviertem Browserdienst die gewählte Seite in einem eigenen, leeren Profil. Nutze dafür einen vertrauenswürdigen Server, eine freigegebene Website und HTTPS oder einen lokalen Zugang. Vor der ersten Anmeldung [Übertragung und Grenzen](BROWSER.md) prüfen.
 
 **Anhänge.** Mit **+** eine oder mehrere Dateien hinzufügen, ins Fenster ziehen oder aus der Zwischenablage einfügen. Die Dateien bleiben im Chat und lassen sich einzeln anklicken. Ein einziger bearbeitbarer Upload kann schon mit der ersten Frage einen Änderungsvorschlag bekommen. Rechts öffnet sich dann der [Entwurf mit Vergleich](DOCUMENT-CHECKS.md). Die Änderungen kannst du einzeln prüfen oder verwerfen.
 
@@ -39,6 +56,11 @@ Für einen lokalen Erststart mit einem eigenen AI-Router-Konto ist vor der Konto
 2. Wähle C3, klicke **Mit KI bearbeiten** und schreibe „Ändere ausschließlich den Einzelpreis in Planung!C3 von 150 auf 165.“ Eine vorgeschlagene Änderung ist ein Entwurf. Die Vorschau zeigt 3.360 Euro. Verwerfen lässt das Original unverändert.
 3. Prüfe Änderung, Formeln und Bericht. Bestätige die neue Version und frage im Chat „Warum genau 60 Euro mehr?“. Bei vier Einheiten steigt der Betrag um viermal 15 Euro.
 4. Ändere die Stückzahl in B3 von vier auf fünf und speichere. Die Summe ist nun 3.525 Euro. Lade die XLSX herunter und kontrolliere beide Blätter. Über die Versionen kannst du eine ältere Fassung wiederherstellen. Bei einem Konflikt beide Fassungen behalten und die Änderungen als Kopie sichern.
+
+5. Wähle **Bericht!B1 → Rechenweg anzeigen**. Folge den Bezügen bis zum Einzelpreis. Bei einem Versionsvergleich siehst du die früheren und aktuellen Werte.
+6. Markiere **Planung!D5** und wähle **Aktionen zur Auswahl → Auswahl überwachen**. Stelle deinen Zeitplan ein. Wenn du nur bei einem geänderten Ergebnis einen Hinweis möchtest, aktiviere die entsprechende Option. Prüfe Zeit, Ziel und Zustellung vor dem Speichern.
+
+Du kannst das Beispiel auch [per Sprachchat](VOICE.md#eine-zelle-per-sprache-ändern) ausprobieren. Prüfe Zahlen mit **Einstellungen → Sprache → Sprachtext vor dem Senden prüfen**. Für eine eigene Schwellenregel findest du [hier die Schritte](DOCUMENT-CHECKS.md#excel-regel-für-einen-schwellenwert).
 
 ### Grenzen
 

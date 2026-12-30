@@ -141,6 +141,24 @@ function textEdit(command: string, ext: string) {
   );
 }
 
+export function conditionalRequest(text: string) {
+  const command = normalized(text).replace(
+    /^(?:(?:bitte|kannst du|koenntest du|please|can you|could you) )+/,
+    "",
+  );
+  return (
+    /^(?:(?:nur|only) )?(?:(?:ein)?faerb\w*|formatier\w*|markier(?:e|en)?|hebe?\b.*\bhervor|highlight|colou?r|format|(?:make|mach\w*)\b.*\b(?:rot|gruen|blau|orange|red|green|blue))\b/.test(
+      command,
+    ) &&
+    /[<>≥≤≠=]|\b(?:ueber|unter|mehr als|weniger als|groesser|kleiner|mindestens|hoechstens|maximal|ab|gleich|ungleich|genau|above|over|under|below|greater than|more than|less than|at least|at most|equal to|exactly)\b/.test(
+      command,
+    ) &&
+    !/\b(?:nicht|kein\w*|ohne|never|not(?! equal to)|don't|without|beibehalten)\b/.test(
+      command,
+    )
+  );
+}
+
 export function wantsEdit(text: string, ext: string) {
   const q = normalized(text);
   if (!q || otherTask.test(q) || create.test(q)) return false;
@@ -189,6 +207,7 @@ export function wantsEdit(text: string, ext: string) {
     "",
   );
   const question = /\?\s*$/.test(text);
+  if (ext === "xlsx" && conditionalRequest(text)) return true;
   if (design !== command) return styleEdit(design, ext, question);
   if (
     /\b(?:nicht|keine[nmrs]?|niemals|keinesfalls|ohne|not|never|without)\b/.test(
@@ -200,6 +219,19 @@ export function wantsEdit(text: string, ext: string) {
   )
     return false;
   if (styleEdit(command, ext, question)) return true;
+  if (
+    ["xlsx", "docx", "pptx"].includes(ext) &&
+    /\b(?:auswahl|markiert\w*|ausgewaehlt\w*|(?:dies\w*|aktuell\w*) (?:zelle\w*|absatz|bereich|textfeld|textstelle|satz)|selected|selection|(?:current|this) (?:cell|paragraph|range|text box|sentence)|[a-z]{1,3}\d{1,5})\b/.test(
+      command,
+    ) &&
+    /^(?:(?:nur|only) )?(?:(?:ein)?faerb\w*|formatier\w*|gestalt\w*|hebe?\b.*\bhervor|highlight|colou?r|format|style|restyle|(?:mache?|make)\b.+(?:schoen\w*|modern\w*|gruen|blau|rot|orange|violett|petrol|grau|lila|tuerkis|huebsch\w*|beautiful|green|blue|red|purple|teal|gr[ae]y))\b/.test(
+      command,
+    ) &&
+    !/\b(?:ohne|nicht|kein\w*|never|not|without|beibehalten|nur erklaeren)\b/.test(
+      command,
+    )
+  )
+    return true;
   // Delimited data supports cell edits, but has no persistent visual style.
   if (!["xlsx", "csv", "tsv"].includes(ext)) return textEdit(command, ext);
   if (

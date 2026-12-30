@@ -33,6 +33,7 @@ jobs:
       - run: uv sync --locked
       - run: npm ci --no-fund --no-audit
       - run: npm test
+      - run: node --test tests/browser_worker.test.mjs
       - run: npm run build
       - name: Check packaged browser assets
         run: python3 -m tests.ops_assets dist
@@ -47,7 +48,8 @@ jobs:
       - name: Check installer and Compose
         run: |
           bash -n deploy/unraid/install.sh
-          docker compose config --quiet
+          bash -n deploy/unraid/prepare-browser.sh
+          docker compose --profile browser config --quiet
           uv run --frozen python -m tests.ops_unraid
       - name: Browser smoke tests
         run: |
@@ -68,6 +70,7 @@ jobs:
           npx playwright test --config tests/evidence/config.ts --reporter=line
           npx playwright test --config tests/voice_tasks/config.ts --reporter=line
           npx playwright test --config tests/simple.config.ts --reporter=line
+          npx playwright test --config tests/reader.config.ts --reporter=line
           mkdir -p .local/motion
           cp -R dist .local/motion/
           npx playwright test --config tests/motion/config.ts --grep 'Modellauswahl lädt|Schneller Wechsel' --reporter=line
@@ -81,16 +84,18 @@ jobs:
     timeout-minutes: 40
     env:
       COMPOSE_PROJECT_NAME: chatbob
+      COMPOSE_PARALLEL_LIMIT: '1'
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build and verify both services
+      - name: Build and test web, Office and the isolated browser
         run: |
           set -euo pipefail
-          docker compose up --wait --wait-timeout 120 --build -d
+          docker compose --profile browser build --build-arg CHATBOB_REVISION="$GITHUB_SHA"
+          docker compose --profile browser up --wait --wait-timeout 120 --no-build -d
           curl -fsS http://127.0.0.1:8177/api/boot | jq -e --arg version "$(jq -r .version package.json)" '.setup and .office and (.user == null) and (.version == $version)'
           docker compose cp app:/app/dist "$RUNNER_TEMP/chatbob-dist"
           python3 -m tests.ops_assets "$RUNNER_TEMP/chatbob-dist"
@@ -98,7 +103,12 @@ jobs:
           docker compose exec -T app python - < tests/ops_office_release.py
           docker compose exec -T app python -m server.bootstrap --status
           docker compose exec -T app python -c "from server.maintenance import setup_only; assert len(setup_only()) >= 12"
-          docker compose down
+          docker compose --profile browser exec -T browser node browser_worker.mjs health
+          docker run --pull never --rm --init -i --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --pids-limit 128 --memory=1g --no-healthcheck \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777 -v chatbob_browser-bridge:/browser-bridge:ro \
+            -e CHATBOB_DATA=/tmp/browser-test chatbob-web:local python - < tests/ops_interactive.py
+          docker compose --profile browser down
       - name: Stage exactly the tested images
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -115,20 +125,32 @@ jobs:
           root="https://github.com/$GITHUB_REPOSITORY"
           printf '\n[Handbuch](%s/tree/%s#readme) · [Unraid](%s/blob/%s/docs/UNRAID.md) · [Abnahmebericht](%s/blob/%s/docs/ABNAHME.md)\n' \
             "$root" "$GITHUB_REF_NAME" "$root" "$GITHUB_REF_NAME" "$root" "$GITHUB_REF_NAME" >> RELEASE_NOTES.md
-          for name in chatbob chatbob-office; do
-            source="chatbob-web:local"
-            if [[ "$name" == chatbob-office ]]; then source=chatbob-office:local; fi
+          sed -i "s#](docs/#]($root/blob/$GITHUB_REF_NAME/docs/#g; s#](Vorschau-Chatbob.ps1)#]($root/blob/$GITHUB_REF_NAME/Vorschau-Chatbob.ps1)#g" RELEASE_NOTES.md
+          for name in chatbob chatbob-office chatbob-browser; do
             target="ghcr.io/$GITHUB_REPOSITORY_OWNER/$name:$version"
+            case "$name" in
+              chatbob) source=chatbob-web:local ;;
+              chatbob-office) source=chatbob-office:local ;;
+              chatbob-browser)
+                source=chatbob-browser:local
+                target="ghcr.io/$GITHUB_REPOSITORY_OWNER/chatbob:browser-$version"
+                ;;
+            esac
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$source")" = "$GITHUB_SHA"
             docker tag "$source" "$target"
             docker save "$target" | gzip -1 > "$name-amd64.tar.gz"
           done
-          sha256sum chatbob*-amd64.tar.gz > SHA256SUMS
+          cp deploy/browser-seccomp.json deploy/unraid/{prepare-browser.sh,chatbob-browser.xml} .
+          sha256sum chatbob*-amd64.tar.gz browser-seccomp.json chatbob-browser.xml prepare-browser.sh > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: docker-images
           path: |
             chatbob*-amd64.tar.gz
+            browser-seccomp.json
+            chatbob-browser.xml
+            prepare-browser.sh
             SHA256SUMS
             RELEASE_NOTES.md
           compression-level: 0
@@ -154,23 +176,25 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           sha256sum -c SHA256SUMS
-          for name in chatbob chatbob-office; do
+          for name in chatbob chatbob-office chatbob-browser; do
             docker load -i "$name-amd64.tar.gz"
-            docker image inspect "ghcr.io/$GITHUB_REPOSITORY_OWNER/$name:$version" >/dev/null
+          done
+          registry="ghcr.io/$GITHUB_REPOSITORY_OWNER"
+          images=("$registry/chatbob:" "$registry/chatbob-office:" "$registry/chatbob:browser-")
+          for image in "${images[@]}"; do
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image$version")" = "$GITHUB_SHA"
+          done
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for image in "${images[@]}"; do
+            docker push "$image$version"
           done
           if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "Chatbob $version" --notes-file RELEASE_NOTES.md \
-              chatbob*-amd64.tar.gz SHA256SUMS
+              chatbob*-amd64.tar.gz browser-seccomp.json chatbob-browser.xml prepare-browser.sh SHA256SUMS
           fi
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io' EXIT
-          for name in chatbob chatbob-office; do
-            image="ghcr.io/$GITHUB_REPOSITORY_OWNER/$name"
-            docker push "$image:$version"
-          done
-          for name in chatbob chatbob-office; do
-            image="ghcr.io/$GITHUB_REPOSITORY_OWNER/$name"
-            docker tag "$image:$version" "$image:latest"
-            docker push "$image:latest"
+          for image in "${images[@]}"; do
+            docker tag "$image$version" "${image}latest"
+            docker push "${image}latest"
           done

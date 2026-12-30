@@ -1,0 +1,14 @@
+# The preview is started on demand. Leave other installations' restart policies intact.
+services:
+  app:
+    restart: "no"
+  office:
+    restart: "no"
+  browser:
+    restart: "no"
+  code:
+    restart: "no"
+    image: ${COMPOSE_PROJECT_NAME}-code:local
+  voice:
+    restart: "no"
+    image: ${COMPOSE_PROJECT_NAME}-voice:local

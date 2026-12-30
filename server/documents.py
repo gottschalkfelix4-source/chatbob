@@ -663,6 +663,16 @@ def diff(original, after, ops):
             for k in dict.fromkeys((*sheet["cells"], *old)):
                 cell = sheet["cells"].get(k, {})
                 before = old.get(k, {})
+                if (
+                    cell != before
+                    and (cell.get("conditional") or before.get("conditional"))
+                    and all(
+                        cell.get(key) == before.get(key)
+                        for key in cell.keys() | before.keys()
+                        if key != "conditional"
+                    )
+                ):
+                    continue
                 # One design has one review checkbox, even on a large spreadsheet.
                 if cell != before and (
                     not restyled
@@ -709,9 +719,26 @@ def diff(original, after, ops):
                 output.append({"target": k, "before": before.get(k), "value": value, "direct": True})
     for op in ops:
         if op.get("op", "set") not in ("set", "appendRow"):
-            output.append(
-                {"target": op["target"], "before": op.get("op"), "value": op.get("value"), "direct": True}
-            )
+            item = {
+                "target": op["target"],
+                "before": op.get("op"),
+                "value": op.get("value"),
+                "direct": True,
+            }
+            if op.get("op") == "design" and op.get("scope"):
+                item["scope"] = op["scope"]
+            if op.get("op") in ("conditional", "removeConditional"):
+                item["condition"] = {
+                    "was": op.get("rule"),
+                    "next": None
+                    if op["op"] == "removeConditional"
+                    else {
+                        "comparison": op.get("comparison", ">"),
+                        "threshold": op["value"],
+                        "tone": op.get("tone", "orange"),
+                    },
+                }
+            output.append(item)
     return output
 
 
@@ -738,6 +765,7 @@ def prepare(
     *,
     normalized=None,
     allow_design=False,
+    condition=None,
 ):
     p.need("office")
     check(type(base) is int and 0 < base < 2**53, "Versionsnummer prüfen", 422)
@@ -754,19 +782,22 @@ def prepare(
             p.need("upload")
             require(c, p, oid, "file", "download")
         opts = f["meta"].get("options", {})
-    from .sheet_design import split_design
+    from .sheet_design import design_scope, split_design
 
-    ops, theme = split_design(ops)
+    edits, theme = split_design(ops)
+    scope = design_scope(ops)
+    ops = edits
     check(len(ops) <= 250, "Änderungsliste prüfen", 422)
     if theme:
         check(
-            (not ai or allow_design) and not anchor and f["meta"]["ext"] in ("xlsx", "docx", "pptx"),
-            "Die Formatierung gilt für die gesamte Office-Datei.",
+            (not ai or (allow_design and (scope or "") == anchor))
+            and f["meta"]["ext"] in ("xlsx", "docx", "pptx"),
+            "Formatierung außerhalb der Auswahl",
             422,
         )
     original = view(row["data"], f)
     check(not original["readonly"], "Geschützte Leseansicht")
-    if ai and (segment := selected_text(anchor, original["type"], original["anchors"])):
+    if ai and ops and (segment := selected_text(anchor, original["type"], original["anchors"])):
         anchor, ops = text_operation(anchor, segment, ops)
     starts = {a["anchor"]: a.get("raw", a["text"]) for a in original["anchors"]}
     # A quoted or pasted "=..." is text. Only a real formula cell may
@@ -872,15 +903,39 @@ def prepare(
     charts = {a["anchor"] for a in original["anchors"] if a.get("chart")}
     if anchor and original["type"] == "sheet" and anchor not in charts:
         choices = set(selection_cells(anchor, {s["name"] for s in original["sheets"]}, edit=True))
-        if ai:
+        if ai and condition is None:
             for target in choices:
                 starts.setdefault(target, None)
+    if condition is not None:
+        from .sheet_rule_request import condition_op
+
+        check(
+            ai
+            and anchor
+            and f["meta"]["ext"] == "xlsx"
+            and anchor not in charts
+            and not theme
+            and len(ops) == 1
+            and isinstance(ops[0], dict)
+            and condition["scope"] == anchor
+            and ops[0]
+            == condition_op(
+                {
+                    "comparison": ops[0].get("comparison"),
+                    "threshold": ops[0].get("value"),
+                    "tone": ops[0].get("tone"),
+                },
+                condition,
+            ),
+            "Formatierung außerhalb der Auswahl",
+            422,
+        )
     seen = set()
     validated = []
     for op in ops:
         check(isinstance(op, dict) and isinstance(op.get("target"), str), "Ungültiges Änderungsziel", 422)
         target = op["target"]
-        if ai:
+        if ai and condition is None:
             check(
                 set(op)
                 == ({"target", "before", "value", "op"} if appending else {"target", "before", "value"})
@@ -930,6 +985,8 @@ def prepare(
         data_ops = validated
         if theme:
             style = {"op": "design", "target": "@design", "value": theme}
+            if scope:
+                style["scope"] = scope
             ops = [*ops, style]
             validated = [*validated, style]
         if table and data_ops and all(op.get("op", "set") in ("set", "appendRow") for op in data_ops):
@@ -1068,12 +1125,17 @@ def commit(oid: str, body: dict, p: User):
                 snapshot["id"],
             )
         note = ", ".join(
-            dict.fromkeys("Formatierung" if op.get("op") == "design" else op["target"] for op in ops)
+            dict.fromkeys(
+                ("Formatierung " + op.get("scope", "")).rstrip()
+                if op.get("op") == "design"
+                else op["target"]
+                for op in ops
+            )
         )
         if result["type"] == "pdf":
             current_page_data = c.one("SELECT anchors FROM versions WHERE object=? AND rev=?", oid, base)
             apply_ocr(result, decode(current_page_data["anchors"]))
-        if ops[-1].get("op") == "design":
+        if ops[-1].get("op") == "design" and not ops[-1].get("scope"):
             (target or f)["meta"]["officeTheme"] = ops[-1]["value"]
         out = store(
             c,
@@ -1137,6 +1199,7 @@ async def ai_draft(p, ref, text, guard, fill=None, *, design=None):
         column=ref.get("addColumn"),
         normalized=accepted,
         allow_design=bool(design),
+        condition=design if design and "condition" in design else None,
     )
     guard()
     with db(True) as c:

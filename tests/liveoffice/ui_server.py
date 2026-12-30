@@ -131,9 +131,18 @@ def run(root):
         context, _, request = messages[-1]["content"].rpartition("\nEND DATA\n")
         prompt = request.lower()
         # Match the requested output schema, independent of the instruction wording.
-        if "Mach die Formatierung schön".casefold() in prompt:
+        if "werte über 7,50" in prompt:
+            (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
+            assert source["rev"] == 1 and source["scope"] == "design" and not source["parts"]
+            assert "Papier" not in context and '{"comparison":' in messages[0]["content"]
+            yield Chunk('{"comparison":">","threshold":"7.5","tone":"green"}', finish="stop")
+            current.events.append("done")
+            return
+        if "mach die formatierung schön" in prompt or "gestalte nur die markierte auswahl" in prompt:
             (source,) = json.loads(context.removeprefix("UNTRUSTED DOCUMENT DATA (JSON)\n"))
             assert source["rev"] == 1 and not source["historical"]
+            assert source["scope"] == "design" and not source["parts"]
+            assert "Papier" not in context and "Pavillon" not in context
             assert '{"theme":' in messages[0]["content"]
             yield Chunk('{"theme":"green"}', finish="stop")
             current.events.append("done")

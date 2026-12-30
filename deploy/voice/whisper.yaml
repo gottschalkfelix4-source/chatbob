@@ -1,0 +1,36 @@
+# Use together with compose.yaml and deploy/voice/compose.yaml.
+services:
+  app:
+    networks: [default, whisper-internal]
+    environment:
+      CHATBOB_BUNDLED_WHISPER: "1"
+  whisper:
+    image: ${COMPOSE_PROJECT_NAME}-whisper:local
+    build:
+      context: ./deploy/voice
+      dockerfile: whisper.Dockerfile
+      additional_contexts:
+        voice_base: service:voice
+    restart: "no"
+    init: true
+    networks: [whisper-internal]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    pids_limit: 96
+    mem_limit: 2200m
+    cpus: 3
+    environment:
+      OMP_NUM_THREADS: "3"
+      OPENBLAS_NUM_THREADS: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8189/health',timeout=3).read()"]
+      start_period: 25s
+      interval: 30s
+      retries: 4
+      timeout: 5s
+networks:
+  whisper-internal:
+    internal: true

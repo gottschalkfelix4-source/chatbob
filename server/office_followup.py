@@ -77,6 +77,73 @@ _GENERIC = re.compile(
     r"mal|doch|kannst|könntest|du|mir|gerne|erneut|vorlage|bericht|präsentation|word|powerpoint|etwas|dies|jenes|verbesser[en]?|"
     r"optimier\w*|mach\w*|besser|please|improve|it|this|make|better"
 )
+_SELECTED = re.compile(
+    r"\b(?:markiert\w*|ausgewählt\w*|ausgewaehlt\w*|auswahl|textstelle|selected|selection|"
+    r"(?:dies\w*|aktuell\w*|nur d(?:en|ie|as)) (?:zelle\w*|bereich|absatz|textfeld|objekt|satz)|"
+    r"(?:this|current|only the) (?:cell\w*|range|paragraph|text box|object|sentence))\b",
+    re.IGNORECASE,
+)
+_APPEARANCE = re.compile(
+    r"\b(?:hervorheb\w*|hebe?\b.+\bhervor|highlight\w*|(?:ein)?f(?:ä|ae)rb\w*|"
+    r"format|colou?r|style)\b",
+    re.IGNORECASE,
+)
+_AREA = re.compile(
+    r"\b([a-z]{1,3}[1-9]\d{0,4})(?:(?:\s*:\s*|\s+(?:bis|to|through)\s+)([a-z]{1,3}[1-9]\d{0,4}))?\b",
+    re.IGNORECASE,
+)
+_SCOPED_STYLE = re.compile(r"\b(?:layout|design|formatier\w*|gestalt\w*|format\w*|restyle)\b")
+
+
+def requested_design(text, ext, previous, anchor):
+    """Derive scope from the verified attachment. Never use a model-supplied address."""
+    if ext not in {"xlsx", "docx", "pptx"}:
+        return None
+    clean = re.sub(r'["„“«\x60][^"“”»\x60\n]*["“”»\x60]', " ", text.casefold())
+    explicit = _SELECTED.search(clean)
+    paint = _APPEARANCE.search(clean)
+    areas = _AREA.findall(clean) if ext == "xlsx" else []
+    command = _AREA.sub(" ", clean) if areas else clean
+    if ext == "xlsx":
+        from .sheet_rule_request import condition_request
+
+        if rule := condition_request(clean, " ".join(command.split()), areas, anchor):
+            return rule
+    command = re.sub(r"\b(?:textstelle|textfeld|text box)\b", "Auswahl", command)
+    focused = design_request(command + (" optisch" if paint else ""), ext)
+    if not anchor:
+        design = design_request(text, ext, previous)
+        if (explicit or areas) and (focused or paint):
+            check(False, "Bitte die gewünschte Stelle öffnen und markieren.", 422)
+        return design
+    if re.search(r"\b(?:nicht|kein\w*|ohne|beibehalten|never|not|don't|without|unchanged|keep)\b", clean):
+        return None
+    if not focused or not (explicit or paint or areas or _SCOPED_STYLE.search(clean)):
+        return None
+    if areas:
+        # A conflicting explicit address must never style a different selection.
+        check(
+            all(":".join(filter(None, area)).upper() == anchor.rpartition("!")[2] for area in areas)
+            and not re.search(r"!\s*[a-z]+\d", clean),
+            "Die genannte Adresse und die Markierung müssen übereinstimmen.",
+            422,
+        )
+    check(
+        (ext == "xlsx" and not re.search(r"!Diagramm [0-9]+$", anchor))
+        or (
+            ext == "docx"
+            and re.fullmatch(r"(?:P\d+|T\d+\.R\d+C\d+\.P\d+ · \d+–\d+|P\d+ · \d+–\d+)", anchor)
+        )
+        or (ext == "pptx" and re.fullmatch(r"S\d+\.\d+", anchor)),
+        "Zum Gestalten Zellen, einen Absatz, eine Textstelle in Word oder ein ganzes Folientextfeld markieren.",
+        422,
+    )
+    check(
+        " · " not in anchor or focused["only"],
+        "Den Wortlaut und die Hervorhebung einer Textstelle nacheinander ändern.",
+        422,
+    )
+    return {**focused, "scope": anchor}
 
 
 def design_request(text, ext, previous=None):
@@ -156,6 +223,10 @@ def design_request(text, ext, previous=None):
 
 
 def design_prompt(design):
+    if "condition" in design:
+        from .sheet_rule_request import condition_prompt
+
+        return condition_prompt(design)
     names = design["theme"] or ", ".join(k for k in PALETTES if k != design["previous"])
     example = names.split(",")[0]
     return (
@@ -166,6 +237,10 @@ def design_prompt(design):
 
 
 def with_design(decoded, ops, design):
+    if "condition" in design:
+        from .sheet_rule_request import condition_op
+
+        return [condition_op(decoded, design)]
     if design["only"]:
         check(
             isinstance(decoded, dict)
@@ -181,4 +256,7 @@ def with_design(decoded, ops, design):
         theme = design["theme"] or "blue"
     if not design["theme"] and theme == design["previous"]:
         theme = "teal" if theme == "blue" else "blue"
-    return [*ops, {"op": "design", "target": "@design", "value": theme}]
+    style = {"op": "design", "target": "@design", "value": theme}
+    if design.get("scope"):
+        style["scope"] = design["scope"]
+    return [*ops, style]

@@ -21,7 +21,7 @@ def run(root, first=False):
     from server import chat, main, protocols, providers
     from server.db import migrate
 
-    from ..helpers import ok, provider, start
+    from ..helpers import account, ok, provider, start
 
     main.ROOT = Path(__file__).resolve().parents[2] / ".local" / "provider-ui"
     assets = main.ROOT / "dist"
@@ -32,14 +32,27 @@ def run(root, first=False):
     migrate()
     port = 18447 if first else 18449
     a = None if first else start()
+    if a is not None:
+        # A separate operator for the evidence suite keeps each account within
+        # the same login budget an actual operator gets.
+        uid, other = account(a, "evidence")
+        other.close()
+        ok(a.patch("/api/admin/accounts/" + uid, json={"role": "admin"}))
     base = f"http://127.0.0.1:{port}/mock/"
     discoveries = {}
 
     async def resolve(url, internal=False):
+        if url == "http://voice:8189/v1":
+            assert internal
+            return ["127.0.0.1"]
         assert internal and url.startswith(base)
         return ["127.0.0.1"]
 
     async def listing(cfg, key, url, method, guard):
+        if url == "http://voice:8189/v1/models":
+            assert method == "GET" and not key and cfg["internal"] and not cfg["forwarding"]
+            guard()
+            return {"data": [{"id": "vosk-small", "kind": "stt"}, {"id": "espeak-ng", "kind": "tts"}]}
         assert url.startswith(base) and method == "GET"
         guard()
         if url == base + "manual/team/v1/models":

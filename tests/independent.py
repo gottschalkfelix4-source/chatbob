@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pypdfium2 as pdfium
 from pypdf import PdfReader
 
 from server.db import migrate
@@ -40,6 +41,55 @@ def generated_workbook(a, pdfs):
     return f
 
 
+def selected_samples(a, pdfs):
+    """Keep edits on the API path. The second renderer receives downloaded bytes."""
+
+    def style(where, theme):
+        return {"op": "design", "target": "@design", "scope": where, "value": theme}
+
+    f = upload(a, "Kosten.xlsx")
+    ok(change(a, f, [style("Planung!B3", "violet")]))
+    condition = {"op": "conditional", "target": "Planung!D2:D4", "value": "625.5", "tone": "green"}
+    ok(change(a, f, [condition], base=2))
+    (pdfs / "Styled1.xlsx").write_bytes(get(a, f))
+    ok(change(a, f, [op("Planung!C3", 150, 165)], base=3))
+    (pdfs / "Styled2.xlsx").write_bytes(get(a, f))
+    assert get(a, f, 3) == (pdfs / "Styled1.xlsx").read_bytes()
+    word = upload(a, "Bericht.docx")
+    ok(change(a, word, [style("P2 · 5–10", "green")]))
+    (pdfs / "Phrase.docx").write_bytes(get(a, word))
+    deck = upload(a, "Vortrag.pptx")
+    third = ok(a.get("/api/files/" + deck["id"] + "/view"))["view"]["slides"][2]
+    ok(change(a, deck, [style(third["shapes"][0]["id"], "green")]))
+    (pdfs / "Object.pptx").write_bytes(get(a, deck))
+
+
+def verify_rendered_colors(pdfs):
+    """Check actual page pixels, independent of style IDs in Office XML."""
+
+    def pixels(stem, page, color):
+        rgb = tuple(bytes.fromhex(color))
+        with pdfium.PdfDocument(pdfs / (stem + ".pdf")) as pdf:
+            frame = pdf[page]
+            canvas = frame.render(scale=1.5)
+            try:
+                colors = canvas.to_pil().getcolors(maxcolors=2_000_000)
+                return sum(n for n, actual in colors if all(abs(a - b) <= 1 for a, b in zip(actual, rgb)))
+            finally:
+                canvas.close()
+                frame.close()
+
+    one, two = [pixels(n, 0, "D6EFDF") for n in ("Styled1", "Styled2")]
+    purple = [pixels(n, 0, "502F86") for n in ("Styled1", "Styled2")]
+    word = pixels("Phrase", 0, "EDF8F2")
+    shapes = [pixels("Object", page, "145440") for page in range(3)]
+    print("LibreOffice rendered thresholds, cell, words, slide objects:", one, two, purple, word, shapes)
+    assert one > 100 and two > 1.5 * one
+    assert min(purple) > 100 and purple[0] == purple[1]
+    assert word > 30
+    assert shapes[0] == shapes[1] == 0 and shapes[2] > 500
+
+
 def main():
     if not (DIR / "Kosten.xlsx").exists():
         generate()
@@ -50,6 +100,7 @@ def main():
         pdfs = Path(work) / "roundtrip"
         pdfs.mkdir()
         a = start()
+        selected_samples(a, pdfs)
         generated = generated_workbook(a, pdfs)
         f = upload(a, "Kosten.xlsx")
         (pdfs / "v1.xlsx").write_bytes(get(a, f))
@@ -113,15 +164,20 @@ def main():
             ("v3", "3525"),
             ("Text", "LibreOfficeProbe"),
             ("Slides", "NeueFolie"),
+            ("Styled1", "3300"),
+            ("Styled2", "3360"),
+            ("Phrase", "DieServerkosten"),
+            ("Object", "Budget"),
         ]:
             pdf = PdfReader(pdfs / (f + ".pdf"))
             clean = ["".join(p.extract_text().split()).replace(",", "").replace(".", "") for p in pdf.pages]
             print(f, len(pdf.pages), needle, [needle in text for text in clean])
             assert needle in clean[0], clean
-            if f.startswith(("v", "calc")):
+            if f.startswith(("v", "calc", "Styled")):
                 assert needle in clean[-1], clean
             if f == "Slides":
                 assert len(clean) == 3
+        verify_rendered_colors(pdfs)
         # Re-upload the bytes just opened in the independent reader. A duplicate
         # must retain a separate identity and never redirect to the latest rev.
         reloaded = (pdfs / "calc2.xlsx").read_bytes()

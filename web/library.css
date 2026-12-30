@@ -55,6 +55,21 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.libraryEntries .entry > .restrictedFile:disabled {
+  opacity: 1;
+  color: var(--muted);
+  text-decoration: none;
+}
+.fileRestriction {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fileRestriction svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
 .libraryEntries img {
   height: auto;
   object-fit: contain;

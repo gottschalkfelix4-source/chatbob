@@ -332,7 +332,11 @@ def _bundle(c, p, out):
             add(
                 "aufgaben.json",
                 [
-                    {**{k: v for k, v in r.items() if k != "source"}, "schedule": decode(r["schedule"])}
+                    {
+                        **{k: v for k, v in r.items() if k != "source"},
+                        # Like file IDs, a sheet name belongs to the source, not a portable schedule.
+                        "schedule": {k: v for k, v in decode(r["schedule"]).items() if k != "anchor"},
+                    }
                     for r in c.all(
                         "SELECT title,schedule,state,next,last,source FROM tasks WHERE owner=?", p.id
                     )

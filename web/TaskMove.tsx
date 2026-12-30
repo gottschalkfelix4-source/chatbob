@@ -295,6 +295,7 @@ function MoveFields({ a, when, d }: { a: Obj; when: string; d: Obj }) {
           {plan.source && (
             <p>
               {plan.source.name} · v{plan.source.rev}
+              {plan.anchor && " · " + plan.anchor}
             </p>
           )}
           <p>

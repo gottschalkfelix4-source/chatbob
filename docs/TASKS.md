@@ -31,6 +31,8 @@ Die App erkennt ausgeschriebene deutsche Uhrzeiten, Tageszeiten, einige englisch
 
 Beim **Diktieren** bleibt der Satz zunächst im Eingabefeld. Im klassischen **Sprachchat** öffnet ein vollständig erkannter Auftrag die bearbeitbare Planung. Dabei beendet Chatbob den Mikrofonzugriff. Nach einem Abbruch aktivierst du die Aufnahme mit **Weiter zuhören**. Eine Änderung nach der Vorschau erfordert eine neue Vorschau. Die gehaltene Eingabetaste für die Vorschau speichert keinen Termin. Erst die gesonderte Auswahl von **Zeitplan speichern** bestätigt ihn.
 
+Wenn du vom Sprachchat zur Tastatur wechselst, kann Chatbob für „Erinnere mich am nächsten Werktag um 9 Uhr an die Kostenkontrolle“ [Kosten.xlsx als Bezugsdatei vorschlagen](screens/selection/model-deadline-1440.png). Dafür muss die Datei noch geöffnet sein und allein unter **Aktueller Stand** stehen. Entfernst du diesen Bezug vor dem Schreiben oder planst du einen unabhängigen Termin, bleibt das Feld leer. Bei **Bezugsdatei (optional)** kannst du **Keine Datei** wählen. Prüfe den Dateinamen und die Version vor dem Speichern.
+
 ### Eine Datei beobachten
 
 Im Chat kannst du die Datei anhängen oder im Editor öffnen. Nenne bei mehreren Dateien am besten den vollständigen Namen mit Endung. Fehlt ein eindeutiger Treffer, wählst du die Bezugsdatei selbst. Die Auswahl berücksichtigt das angemeldete Konto, das Nutzungsrecht, die Projektzuordnung und dauerhaft gespeicherte Dateien. Über **Weitere Dateien laden** erreichst du ältere Einträge. Bei einer Datei aus einer früheren Unterhaltung zeigt die Vorschau die aktuelle Version.
@@ -38,6 +40,21 @@ Im Chat kannst du die Datei anhängen oder im Editor öffnen. Nenne bei mehreren
 Für **Nur bei Dateiänderungen benachrichtigen** merkt sich Chatbob den beim Speichern bestätigten Inhalt. Die erste Prüfung erkennt bereits eine zwischenzeitliche Änderung. Eine einmalige Prüfung endet zum gewählten Termin auch bei unverändertem Inhalt. Im Verlauf steht dann **Unverändert**. Bei einer wiederholten Prüfung ist jeweils der letzte geprüfte Inhalt maßgeblich. Eine Rückkehr zum gleichen Inhalt zwischen zwei Prüfungen löst keine Nachricht aus. Auch ein manueller Vergleich aktualisiert diesen Stand.
 
 **Bei neuer Dateiversion** reagiert auf die Revision. Entscheidend ist das Speichern einer neuen Fassung derselben Chatbob-Datei. Eine andere Datei mit gleichem Namen, eine lokale Änderung auf dem eigenen Rechner oder eine Website wird dadurch nicht beobachtet. Die Prüfung ruft keine Links ab und führt keine Anweisungen aus dem Dateiinhalt aus.
+
+### Eine Markierung überwachen
+
+1. Öffne eine dauerhaft gespeicherte Datei in Chatbob. Markiere zum Beispiel die Summe in **Planung!D5**.
+2. Wähle **Aktionen zur Auswahl → Auswahl überwachen**. Alternativ kannst du im privaten Chat sagen oder schreiben „Prüfe jeden Freitag um neun Uhr, ob sich die markierte Zelle geändert hat. Melde dich nur bei Änderungen.“
+3. Kontrolliere Datei, Markierung, Version, Termin und Empfänger in der **Vorschau**. Erst **Zeitplan speichern** richtet die Aufgabe ein. Ohne Änderungskriterium kannst du dir die Stelle auch einmalig zur Kontrolle vorlegen lassen.
+4. Öffne den Hinweis über das Benachrichtigungszentrum. Der Aufgabenverlauf verlinkt den geprüften Stand und, soweit vorhanden, den letzten Vergleichsstand. Bei einer berechneten Summe zeigt **Rechenweg anzeigen** die beteiligten Zellen.
+
+Die Position bleibt fest. Wird eine Zeile vor D5 eingefügt, prüft Chatbob weiterhin D5. Das gilt auch für Absatznummern und Zeichenpositionen. Kontrolliere die Auswahl nach einer Umstrukturierung. Unterstützt sind einzelne Zellen und zusammenhängende Bereiche bis 250 Zellen in XLSX, CSV und TSV, Textstellen in DOCX, TXT und Markdown sowie ausgewählte PowerPoint-Objekte, Notizen, Tabellenzellen und Diagrammwerte.
+
+Bei einer markierten Zelle zählen Inhalt, Formel und berechnetes Ergebnis. Neue Farben oder Änderungen außerhalb der Auswahl lösen allein keine Meldung aus. Ein geänderter Einzelpreis kann die überwachte Summe verändern. Verglichen werden gespeicherte Stände. Zwischenzeitliche Änderungen, die vor dem nächsten Lauf wieder rückgängig gemacht werden, können unbemerkt bleiben. Für geprüfte Berechnungsergebnisse muss Chatbob die Formel selbst auswerten können.
+
+Wird die Stelle unlesbar oder das Nutzungsrecht entzogen, stoppt die Aufgabe. Frühere Hinweise und Läufe geben dann keine gesperrten Dateiverweise mehr aus.
+
+Bei einer [Wiederherstellung](UPGRADE-CHECKS.md) gleicht Chatbob für die geprüften Dateistände auch die Prüfsumme und den Erstellungszeitpunkt ab. So kann ein älterer Hinweis zu v2 nicht auf eine später entstandene, andere v2 verweisen. Fehlt der Nachweis, etwa bei einer älteren Sicherungsrichtlinie, entfernt Chatbob den betroffenen Verweis. Bei einem fehlenden Vergleichsstand pausiert die Überwachung. Prüfe die wiederhergestellte Stelle und setze die Aufgabe bewusst fort.
 
 ### Einen Termin verschieben oder bearbeiten
 

@@ -1,4 +1,4 @@
-"""Document colours and the single, explicit whole-document design operation."""
+"""Office palettes and bounded whole-file or selected-area formatting."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from openpyxl.cell.cell import MergedCell
 from openpyxl.utils import range_boundaries
 
 from .db import check
+from .document_sources import selection_cells
 from .fileguard import xml
 
 INK = "1C2C42"
@@ -47,7 +48,8 @@ def split_design(ops):
         if op.get("op") == "design" or op.get("target") == "@design":
             check(
                 index == len(ops) - 1
-                and set(op) == {"op", "target", "value"}
+                and set(op) - {"scope"} == {"op", "target", "value"}
+                and ("scope" not in op or isinstance(op["scope"], str) and 0 < len(op["scope"]) <= 220)
                 and op["op"] == "design"
                 and op["target"] == "@design"
                 and isinstance(op["value"], str)
@@ -59,11 +61,17 @@ def split_design(ops):
     return ops, None
 
 
+def design_scope(ops):
+    """Only call after split_design validated the final operation."""
+    return ops[-1].get("scope") if ops and ops[-1].get("op") == "design" else None
+
+
 def split_sheet_design(ops):
     edits, design = split_design(ops)
     if design:
         check(
-            all(item.get("op", "set") in ("set", "appendRow") for item in edits),
+            all(item.get("op", "set") in ("set", "appendRow") for item in edits)
+            and not (design_scope(ops) and any(item.get("op") == "appendRow" for item in edits)),
             "Ein Design nur mit Zellwerten oder neuen Positionen kombinieren",
             422,
         )
@@ -148,6 +156,7 @@ class _Styles:
             "stripe": (p.stripe, INK, 0, False),
             "plain_result": (WHITE, p.accent, 0, True),
             "stripe_result": (p.stripe, p.accent, 0, True),
+            "selection": (p.header, WHITE, 0, True),
         }[role]
         style = self.derived("cellXfs", original)
         font = self.derived("fonts", int(style.get("fontId", 0)))
@@ -167,15 +176,16 @@ class _Styles:
         style.set("fillId", self.add("fills", fill))
         style.set("applyFont", "1")
         style.set("applyFill", "1")
-        alignment = style.find(_MAIN + "alignment")
-        if alignment is None:
-            alignment = ET.Element(_MAIN + "alignment")
-            style.insert(0, alignment)
-        if "vertical" not in alignment.attrib:
-            alignment.set("vertical", "center")
-        if wrap and alignment.get("shrinkToFit") not in ("1", "true"):
-            alignment.set("wrapText", "1")
-        style.set("applyAlignment", "1")
+        if role != "selection":
+            alignment = style.find(_MAIN + "alignment")
+            if alignment is None:
+                alignment = ET.Element(_MAIN + "alignment")
+                style.insert(0, alignment)
+            if "vertical" not in alignment.attrib:
+                alignment.set("vertical", "center")
+            if wrap and alignment.get("shrinkToFit") not in ("1", "true"):
+                alignment.set("wrapText", "1")
+            style.set("applyAlignment", "1")
         result = self.add("cellXfs", style)
         self.cache[key] = result
         return result
@@ -314,10 +324,44 @@ def _sheet(root, sheet, styles):
     return True
 
 
-def design_book(raw, book, name):
+def _selection(root, sheet, styles, scope):
+    keys = {key.rpartition("!")[2] for key in selection_cells(scope, {sheet.title}, edit=True)}
+    left, top, right, bottom = range_boundaries(scope.rpartition("!")[2])
+    check(
+        not any(
+            area.min_col <= right
+            and area.max_col >= left
+            and area.min_row <= bottom
+            and area.max_row >= top
+            for area in sheet.merged_cells.ranges
+        ),
+        "Verbundene Zellen können hier nicht einzeln gestaltet werden.",
+        422,
+    )
+    cells = {c.coordinate for c in sheet._cells.values() if c.coordinate in keys and c.value is not None}
+    check(cells, "Mindestens eine ausgefüllte Zelle markieren.", 422)
+    data = root.find(_MAIN + "sheetData")
+    check(data is not None, _INVALID, 422)
+    for row in data.iterchildren(_MAIN + "row"):
+        for node in row.iterchildren(_MAIN + "c"):
+            if node.get("r") in cells:
+                node.set("s", styles.style(int(node.get("s", "0")), "selection", False))
+                cells.remove(node.get("r"))
+    check(not cells, _INVALID, 422)
+    return True
+
+
+def design_book(raw, book, name, scope=None):
     """Edit only worksheet presentation and styles, preserving Excel's original cached values."""
     check(name in PALETTES, "Unbekanntes Design", 422)
-    check(not any(s.protection.sheet for s in book.worksheets), "Blatt geschützt", 422)
+    selected = scope.rpartition("!")[0] if scope else None
+    if scope:
+        selection_cells(scope, set(book.sheetnames), edit=True)
+    check(
+        not any(s.protection.sheet for s in book.worksheets if not scope or s.title == selected),
+        "Blatt geschützt",
+        422,
+    )
     check(sum(len(s._cells) for s in book.worksheets) <= 80000, "Arbeitsmappe zu groß", 413)
     out = BytesIO()
     with ZipFile(BytesIO(raw)) as archive, ZipFile(out, "w", compression=ZIP_DEFLATED) as result:
@@ -341,9 +385,10 @@ def design_book(raw, book, name):
             if path == "xl/styles.xml":
                 continue
             blob = archive.read(path)
-            if path in parts:
+            if path in parts and (not scope or parts[path] == selected):
                 sheet = xml(blob)
-                if _sheet(sheet, book[parts[path]], styles):
+                current = book[parts[path]]
+                if _selection(sheet, current, styles, scope) if scope else _sheet(sheet, current, styles):
                     blob = ET.tostring(sheet, encoding="utf-8")
             result.writestr(path, blob)
         check(styles.cache, "Das Design benötigt mindestens ein ausgefülltes Blatt", 422)

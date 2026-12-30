@@ -6,6 +6,7 @@ import audioop
 from contextlib import asynccontextmanager
 from io import BytesIO
 import json
+import os
 import re
 import struct
 import subprocess
@@ -19,7 +20,8 @@ from starlette.concurrency import run_in_threadpool
 from vosk import Model, KaldiRecognizer, SetLogLevel
 
 TTS_MODEL = "espeak-ng"
-STT_MODEL = "vosk-small"
+WHISPER = os.getenv("CHATBOB_WHISPER") == "1"
+STT_MODEL = "whisper-small" if WHISPER else "vosk-small"
 LIMIT = 25 * 1024 * 1024
 MAX_SECONDS = 240
 models = {}
@@ -32,9 +34,15 @@ GRAMMAR = {
 
 @asynccontextmanager
 async def lifespan(_):
-    SetLogLevel(-1)
-    models["de"] = Model("/models/de")
-    models["en"] = Model("/models/en-us")
+    if WHISPER:
+        import whisper_local
+
+        whisper_local.ready()
+        models[STT_MODEL] = whisper_local
+    else:
+        SetLogLevel(-1)
+        models["de"] = Model("/models/de")
+        models["en"] = Model("/models/en-us")
     yield
     models.clear()
 
@@ -60,8 +68,15 @@ def health():
 
 @app.get("/v1/models")
 def available():
-    return {"object": "list", "data": [{"id": name, "object": "model", "owned_by": "local"}
-                                      for name in (TTS_MODEL, STT_MODEL)]}
+    # These are service roles, not two chat models. The administrator chooses
+    # whether the model list may populate still-unassigned service slots.
+    return {
+        "object": "list",
+        "data": [
+            {"id": TTS_MODEL, "object": "model", "owned_by": "local", "kind": "tts"},
+            {"id": STT_MODEL, "object": "model", "owned_by": "local", "kind": "stt"},
+        ],
+    }
 
 
 class Speech(BaseModel):
@@ -131,6 +146,8 @@ def decode(pcm, lang):
 
 def transcribe(data, language):
     pcm = pcm_audio(data)
+    if WHISPER:
+        return models[STT_MODEL].recognize(pcm, language)
     langs = ("de", "en") if language == "auto" else (language,)
     ranked = sorted((decode(pcm, lang) for lang in langs), reverse=True)
     if len(ranked)==2 and ranked[1][0] >= .92 * ranked[0][0]:
@@ -148,8 +165,10 @@ def transcribe(data, language):
 
 
 @app.post("/v1/audio/transcriptions")
-async def transcription(file: UploadFile, model: Annotated[Literal["vosk-small"], Form()],
+async def transcription(file: UploadFile, model: Annotated[Literal["vosk-small", "whisper-small"], Form()],
                         language: Annotated[Literal["auto", "de", "en"], Form()] = "auto"):
+    if model != STT_MODEL:
+        raise HTTPException(422, "Unknown transcription model")
     async with serial:
         data = await file.read(LIMIT+1)
         if len(data) > LIMIT:

@@ -62,6 +62,7 @@ export const sharedDefaults: Record<string, string[]> = {
     "threshold",
     "silence",
     "push",
+    "voiceReview",
     "voicePreview",
   ],
 };

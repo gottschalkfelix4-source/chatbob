@@ -171,12 +171,15 @@ def verify(c, p, snapshot):
 
 def _selection(ops, corrections):
     check(isinstance(corrections, list) and 0 < len(corrections) <= len(ops), _INVALID, 422)
+    if len(ops) == 1 and ops[0].get("op") == "conditional":
+        check(ops == corrections, _INVALID, 422)
+        return {ops[0]["target"]}
     available = {op["target"]: op.get("op", "set") for op in ops}
     chosen = set()
     for change in corrections:
         check(
             isinstance(change, dict)
-            and set(change) <= {"target", "before", "value", "op"}
+            and (change.get("op") == "design" or set(change) <= {"target", "before", "value", "op"})
             and isinstance(change.get("target"), str)
             and change["target"] in available
             and change["target"] not in chosen

@@ -51,6 +51,9 @@ asyncio.run(invoke())
 
 def cpu(path, mime, raw):
     assert path in {STT, SPEECH}
+    image = os.environ.get("TEST_CHATBOB_VOICE_IMAGE", "chatbob-voice:check")
+    if not re.fullmatch(r"chatbob-voice:[A-Za-z0-9][A-Za-z0-9_.-]{0,80}", image):
+        raise ValueError("Invalid local Chatbob voice test image")
     return subprocess.run(
         [
             "docker",
@@ -73,7 +76,7 @@ def cpu(path, mime, raw):
             "-e",
             "OPENBLAS_NUM_THREADS=1",
             "--entrypoint=python",
-            "chatbob-voice:check",
+            image,
             "-I",
             "-B",
             "-c",

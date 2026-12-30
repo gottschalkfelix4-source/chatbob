@@ -16,6 +16,11 @@ samples = [
     ("de", "de", "Mia prüft am Freitag um acht Uhr den Bericht für 150 Euro."),
     ("de", "de", "Servus, wie geht's euch in München?"),
     ("de", "de", "Der Server für die IT kostet 300 Euro."),
+    ("de", "de", "Markiere Werte über sechshundert Euro grün."),
+    ("de", "de", "Hebe Werte über sechshundertfünfundzwanzig Euro grün hervor."),
+    ("en", "en-us", "Highlight values over six hundred in green."),
+    ("de", "de", "Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen."),
+    ("de", "de", "Prüfe jeden Freitag um neun Uhr die markierte Zelle."),
 ]
 assert {m["id"] for m in requests.get(base + "/v1/models", timeout=10).json()["data"]} == {
     "vosk-small",

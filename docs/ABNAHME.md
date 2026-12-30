@@ -1,5 +1,66 @@
 # Chatbob · Abnahmebericht
 
+## 0.9.0 · Interaktive Anmeldung und Update
+
+### Funktioniert und geprüft
+
+- In einer eigenen Windows-Arbeitskopie bestanden 1.448 Python-Tests. Die zwei separat aktivierten Tests mit OCR und Sprache bestanden ebenfalls. Für die Web-App liefen 746 Tests, TypeScript und der Produktionsbuild. Drei Node-Tests prüften das Eintreffen neuer Anfragen während der Bildaufnahme, Navigation und das Verwerfen gesperrter Anfragen. Die externen Anbieterprüfungen in `tests/test_live.py` benötigen eine ausdrücklich dafür eingerichtete Verbindung.
+- Der [Browser-Arbeitsbereich](BROWSER.md) öffnete dieselbe lokale HTTPS-Seite in drei unabhängigen Profilen. Cookies, Anmeldestatus und Website-Speicher blieben getrennt, auch bei zwei Profilen desselben Chatbob-Kontos. Eine abgelehnte Anmeldung konnte neu ausgelöst werden. Ein Widerruf vor dem Senden verhinderte den Abruf. Bei fehlendem Seccomp-Profil verweigerte der Browserdienst den Start.
+- Alle 15 [Anmeldetests in der Oberfläche](../tests/interactive.spec.ts) in Chromium, Firefox und WebKit mit fünf Fenstergrößen bestanden. In drei weiteren Läufen entzog die Verwaltung in einer zweiten Sitzung die Freigabe. Das ungesendete Formular verschwand und das Ziel war nach dem Neuladen für den interaktiven Modus gesperrt. Die [Aufnahmen](BILDER.md#isolierte-browseranmeldung) zeigen Eingabe, Freigabe und Konto. Die Website selbst lief im isolierten Chromium des Servers.
+- Im [Betriebstest](OPERATIONS-TESTS.md#browser-und-benachrichtigungen) erreichten Bestätigung und Erinnerung das lokale SMTP-Postfach. Der echte Service Worker in Chromium zeigte die lokale Push-Nachricht einmal an und entfernte die Hinweise bei Abmeldung.
+- Das [Upgrade von 0.8.1](UPGRADE-CHECKS.md) mit getrenntem Rückweg und Wiederherstellungen bestand. Von den 32 geprüften DockerMan-Fällen betreffen elf den Browser. Auch die optionale Texterkennung mit FFmpeg und Tesseract und der lokale Sprachtest mit Vosk und eSpeak NG liefen erfolgreich.
+
+### Implementiert, Praxistest offen
+
+TLS, Anmeldung und Formularübermittlung wurden mit Testkonten und einer lokalen Gegenstelle geprüft. Welcher Anmeldeablauf auf einer konkreten externen Seite funktioniert, hängt unter anderem von Weiterleitungen, geladenen Ressourcen und zusätzlichen Anmeldediensten ab. Die Prüfung deckt keine echte Unraid-Installation, fremden Postfächer, Push-Netze, physischen Mikrofone, Lautsprecher, Mobilgeräte und Screenreader ab. Hinweise zu den Tests der allgemeinen Funktionen stehen im vorangegangenen Prüfstand unten.
+
+### Noch offen
+
+Es gelten die [Grenzen des Browserdienstes](BROWSER.md#welche-daten-verlassen-den-server) und der [offene Pillow-Befund](../SECURITY.md). Die Prüfung des Arbeitsbereichs schließt die Inhalte fremder Websites nicht ein.
+
+### So starte ich die Anwendung
+
+Für ein Update zuerst den [Unraid-Ablauf](UNRAID.md#update-auf-090) lesen, dann [den optionalen Browser einrichten](UNRAID.md#interaktiven-browser-einrichten). Lokal ist der Dienst über [Docker Compose oder die getrennte Windows-Vorschau](BROWSER.md#einrichtung-mit-docker-compose) verfügbar.
+
+## Vorangegangener Arbeitsstand nach 0.8.1 · 30. Dezember 2026
+
+Das **[Protokoll zu T01 bis T28](acceptance-1230/TESTS.md)** enthält je Fall Ausgangslage, Aktion, Soll, Ergebnis und Verweise zum zugehörigen Test. Die Prüfungen liefen mit synthetischen Konten, Dateien und Audiosignalen. Die folgenden Zahlen gehören zu diesem Arbeitsstand. Weiter unten stehen die historischen Ergebnisse für veröffentlichte Versionen.
+
+### Funktioniert und geprüft
+
+- Im [Arbeitstag mit Excel](WORKDAY.md) liefen die Aufträge mit einem lokalen Textmodell. Qwen3 4B schlug nur die Änderung in C3 von 150 auf 165 € vor. Vier Einheiten kosten zusammen 60 € mehr. Nach dem Ändern der Menge auf fünf stieg die Summe von ursprünglich 3.300 € über 3.360 € auf 3.525 €. Die [Erinnerungsvorschau](screens/selection/model-deadline-1440.png) zeigte die heruntergeladene Fassung v3 für den nächsten Werktag. Auch die [kurze Rückfrage, beide Downloads in LibreOffice und die Freigabe an ein zweites Konto](WORKDAY.md#die-kurze-frage-und-ein-zweites-konto) liefen mit Qwen3 und Whisper. Die Aufgabe wurde in der Testinstanz gespeichert. Die einmalige Zustellung prüfte ein gesonderter Test mit kontrollierter Uhrzeit.
+- Bei der [Prüfung der Exporte](DOCUMENT-CHECKS.md#unabhängige-prüfung-der-exporte-am-30-dezember-2026) öffneten Excel, Word und PowerPoint 16.0 zusammen sieben Prüfdateien über die Windows-Automatisierung. Excel berechnete die Summen und aktualisierte die Schwellenregel. In Word blieb die Gestaltung auf das markierte Wort und in PowerPoint auf das gewählte Objekt beschränkt. LibreOffice öffnete zwölf exportierte Dokumente im isolierten Container.
+- Die [lokalen Sprachdienste](VOICE-CHECKS.md) liefen mit eSpeak NG, Vosk und optional Whisper für Deutsch und Englisch. Bei der Teststimme Hedda erreichten beide deutschen Aufträge das lokale Textmodell mit beiden Erkennern ohne Textkorrektur. Bei eSpeak NG über Vosk waren dagegen zwei Korrekturen nötig. Vor der Bestätigung pausierte die Aufnahme. Ein wegen eines Erkennungsfehlers zu breiter Änderungsauftrag löste die [Prüfung des Ziels](screens/selection/voice-unbound.png) auch bei ausgeschalteter allgemeiner Textprüfung aus. Die Dateiänderung erforderte eine gesonderte Bestätigung.
+- Die Frage zum „aktuellen Stand der Datei“ führte zuvor zu einer unnötigen Reservierung für Webquellen. Die Schätzung erreichte 10.082 Tokens bei einem Limit von 8.192. Jetzt beantwortete das Modell die [Rückfrage zu v3](screens/selection/model-v3-1440.png) anhand der Tabelle. Eine ausdrücklich gewünschte [Websuche mit angehängter Datei](RESEARCH.md) zeigt vor der Freigabe den Suchtext und die Empfänger.
+- Die [Betriebstests](OPERATIONS-TESTS.md) umfassten getrennte Datenvolumes, Einrichtung unter URL-Präfix, API, HTTPS, WebSocket, Office-Ausfall, OCR, PDF-Export, verschlüsselte Sicherung sowie [Aktualisierung und Rücksicherung](UPGRADE-CHECKS.md). Ein überwachter Zellwert erzeugte nach der Wiederherstellung genau einen Hinweis bei zwei Prüfläufen.
+- Die [Browsertests](BROWSER-REGRESSION.md) decken unter anderem den Wechsel vom Sprachchat zur Tastatur, die Rückkehr zur richtigen Dateiversion, Tastaturfokus nach einem Export, Leerzeichen in Eingaben und eine verlorene Antwort beim Sichern ab. [Bildschirmansichten](BILDER.md) zeigen die getesteten Oberflächen.
+
+Die [Paketprüfung](OPERATIONS-TESTS.md#prüfung-der-windows-vorschau-aus-dem-zip) bestätigte für alle vier Startvarianten des entpackten Projekts die vorgesehenen Dienste und die lokale Portbindung. Im isolierten Docker-Build stimmten 110 Serverdateien mit dem Quellstand und 138 Dateien der Weboberfläche mit dem separat erstellten Build überein.
+
+| Prüfung | Beobachtung |
+|---|---|
+| Server unter Windows 11 und Linux im Container | Je 1.397 bestanden. Zwei Fälle je Durchlauf benötigen eigene Docker-Dienste. Beide bestanden in der getrennten Prüfung mit Sprache und OCR. Die freigabepflichtige externe Testsuite blieb ausgenommen. |
+| Webanwendung | TypeScript und Vite-Build erfolgreich. 746 Tests in 39 Dateien bestanden. |
+| [Browsermatrix](acceptance-1230/browser.json) | 444 bestandene Fälle aus 43 Konfigurationen einschließlich Wiederholungen fehlgeschlagener Teststarts. Keine übersprungenen Fälle. Darin 44 Fälle aus Live Office. In einem separaten Lauf bestanden diese 44 Fälle in allen drei Browsern, also 132 von 132. |
+| [Modellfenster und kleine Excel-Änderung](acceptance-1230/ui.json) | Je 20 Messungen in Chromium 161.0.8219.4 bei 1.440 × 900. p95 bis zum Modellfenster 32 ms. p95 nach erfolgreicher Validierung bis zur sichtbaren Änderung 38,4 ms. Für Prüfung und Netzwerk 84,3 ms, für den gesamten UI-Ablauf 239,2 ms. |
+| [Erkennung deutscher Beispielsätze](VOICE-CHECKS.md#vergleich-der-lokalen-erkennung) | Für jede der drei Teststimmen neun Sätze. Nach Normalisierung stimmten bei Whisper 26 von 27 und bei Vosk 19 von 27 vollständig überein. Im Median benötigte Whisper 1.994,7 ms und Vosk 533,1 ms. |
+| [Audioausgabe nach Unterbrechung](acceptance-1230/speech-capture.json) | Drei getrennte Reihen mit je 20 virtuellen Eingangssignalen. p95 bis zur Stille 226,6 ms, 250,9 ms und 206,2 ms. Der langsamste Einzelwert der ersten Reihe betrug 302,8 ms. In der letzten Reihe lag das Maximum bei 237,1 ms. |
+| [Last](acceptance-1230/load.json) | Drei Runden mit je acht parallelen Chats, zwei Konten mit je 1.200 Einträgen, zwei Arbeitsmappen und 20 Abbrüchen. Kein Fehler. p95 für direkte Rückmeldung 29,7 ms, bis zum ersten sichtbaren Text 2.362,7 ms, bis zum sichtbaren Stopp 92,7 ms. Arbeitsspeicher des Testservers von 134,3 bis 201,2 MiB. |
+
+Beim Lasttest ließ das Testziel jeweils eine Anfrage zu. Die Wartezeit erreichte im p95 1.986 ms. Für den ersten Text nach der Übergabe an den simulierten Anbieter waren es 99 ms. Die Verzögerung bis zur ersten sichtbaren Antwort umfasst auch die Warteschlange. Die Messreihen für Bedienung, das lokale Sprachsignal und die validierte Office-Änderung erreichten im p95 die Vorgaben von 200 ms, 300 ms bzw. einer Sekunde. Eine lokale Modellantwort kann [mehrere Sekunden dauern](WORKDAY.md#ergebnis-mit-qwen3-4b-auf-der-cpu). Die Messwerte stammen aus verschiedenen Durchläufen. Perzentile dürfen nicht addiert werden.
+
+### Implementiert, Praxistest offen
+
+Für die gewünschte Installation sind Sprachqualität mit realem Mikrofon, Echo über echte Lautsprecher, native Mobilbrowser, Bildschirmtastatur, Screenreader und der Ausdruck eigener komplexer Vorlagen zu prüfen. Die automatisierten WebKit-Tests unter Windows ersetzen keine Safari-Abnahme. Reale externe Sprach-, Medien- und Aktionsdienste sowie Push- und E-Mail-Zustellung erfordern die dafür vorgesehenen Konten und Geräte. Die kontrollierten Testziele prüfen die Verarbeitung und die Rechte.
+
+### Noch offen
+
+Spracherkennung und Modellantworten können Begriffe und Beträge verwechseln. Deshalb Sprachtext, Zahlen, Quellen und Änderungsvorschau prüfen. Dieser frühere Stand umfasste den Lesemodus und die Übergabe an den eigenen Browser. Der interaktive Modus wurde anschließend für 0.9.0 ergänzt und separat geprüft. Die Prüfung umfasst keine Freigabe für einen Produktivbetrieb.
+
+### So starte ich die Anwendung
+
+[Lokale Windows-Vorschau](../README.md#getrennte-vorschau-unter-windows) mit eigenem Speicher starten. Unter [Erste Schritte](START.md) stehen die Einrichtung, die Gruppenrechte und eine Excel-Probe ohne Modell. Für den kompletten Ablauf ohne externen Modellschlüssel gibt es die [Variante mit lokalem Textmodell](LOKALES-MODELL.md). Die Anweisungen zur Wiederholung stehen in den jeweiligen Prüfberichten und in der [Browseranleitung](BROWSER-REGRESSION.md).
+
 ## 0.8.1 · Office-Folgeaufträge
 
 Mit DeepSeek V4.1 Flash über AI Router wurden vier Szenarien mit synthetischen Dateien und jeweils nur einer laufenden Anfrage geprüft. Eine Excel-Tabelle durchlief fünf Versionen mit Gestaltung, Mengenänderung, zwei zusätzlichen Zeilen und einer weiteren Einzelkorrektur. In einer zweiten Tabelle mit 500 Datensätzen blieb beim Ändern der Telefonnummer in Zeile 448 die führende Null erhalten. In Word und PowerPoint wurden jeweils Titel und Gestaltung zusammen geändert und die gespeicherten Dateien wieder eingelesen.

@@ -1,0 +1,397 @@
+{
+  "language": "de",
+  "metrics": {
+    "vosk-small": {
+      "n": 27,
+      "normalizedMatches": 19,
+      "medianMs": 533.1,
+      "p95Ms": 997.1
+    },
+    "whisper-small": {
+      "n": 27,
+      "normalizedMatches": 26,
+      "medianMs": 1994.7,
+      "p95Ms": 3221.9
+    }
+  },
+  "samples": [
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen.",
+      "vosk-small": {
+        "text": "erhöhen nur den speicher preis um zehn prozent laß alle formeln stehen",
+        "ms": 645.6,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Erhöhe nur den Speicherpreis um 10%. Lass alle Formeln stehen.",
+        "ms": 1999.3,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen.",
+      "vosk-small": {
+        "text": "erhöhe nur den speicher preis um zehn prozent las alle formeln stehen",
+        "ms": 646.1,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Erhöhe nur den Speicherpreis um 10%. Lass alle Formeln stehen.",
+        "ms": 1615.1,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen.",
+      "vosk-small": {
+        "text": "erhöhen nur den speicher preis und zehn prozent lassalle alle formeln stehen",
+        "ms": 655.3,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Erhöre nur den Speicherpreis um 10%. Lass alle Formeln stehen.",
+        "ms": 1866.0,
+        "match": false
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Warum sind das 60 Euro mehr? Erkläre mir in einem Satz, wie die Menge und der alte und neue Einzelpreis für Speicher zusammenhängen.",
+      "vosk-small": {
+        "text": "warum sind das sechzig euro mehr erkläre mir in einem satz wie die menge und der alte und neue einzel preis für speicher zusammenhängen",
+        "ms": 997.1,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Warum sind das 60 Euro mehr? Erkläre mir in einem Satz, wie die Menge und der alte und neue Einzelpreis für Speicher zusammenhängen.",
+        "ms": 2836.1,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Warum sind das 60 Euro mehr? Erkläre mir in einem Satz, wie die Menge und der alte und neue Einzelpreis für Speicher zusammenhängen.",
+      "vosk-small": {
+        "text": "warum sind das sechzig euro mehr erkläre mir in einem satz wie die menge und der alte und neue einzel preis für speicher zusammenhängen",
+        "ms": 961.7,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Warum sind das 60 Euro mehr? Erkläre mir in einem Satz, wie die Menge und der alte und neue Einzelpreis für Speicher zusammenhängen.",
+        "ms": 2969.8,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Warum sind das 60 Euro mehr? Erkläre mir in einem Satz, wie die Menge und der alte und neue Einzelpreis für Speicher zusammenhängen.",
+      "vosk-small": {
+        "text": "warum sind das sechzig euro mehr erkläre mir in einem satz wie die menge und der alte und neue einzel preis für speicher zusammenhängen",
+        "ms": 1215.0,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Warum sind das 60 Euro mehr? Erkläre mir in einem Satz, wie die Menge und der alte und neue Einzelpreis für Speicher zusammenhängen.",
+        "ms": 3221.9,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Hebe Werte über sechshundertfünfundzwanzig Euro grün hervor.",
+      "vosk-small": {
+        "text": "hey bewährte über sechshundert fünfundzwanzig euro grün hervor",
+        "ms": 611.8,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Hebewerte über 625 Euro Grün hervor.",
+        "ms": 4717.4,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Hebe Werte über sechshundertfünfundzwanzig Euro grün hervor.",
+      "vosk-small": {
+        "text": "hebe werte über sechshundert fünfundzwanzig euro grün hervor",
+        "ms": 569.9,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Hebewerte über 625 Euro Grün hervor.",
+        "ms": 1987.4,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Hebe Werte über sechshundertfünfundzwanzig Euro grün hervor.",
+      "vosk-small": {
+        "text": "hebe werte über sechshundert fünfundzwanzig euro grün hervor",
+        "ms": 503.5,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Hebewerte über 625 Euro Grün hervor.",
+        "ms": 2004.9,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Erinnere mich am nächsten Werktag um neun Uhr an die Kostenkontrolle.",
+      "vosk-small": {
+        "text": "erinnere mich am nächsten werktag um neun uhr an die kostenkontrolle",
+        "ms": 564.9,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Erinnere mich am nächsten Werktag um 9 Uhr an die Kostenkontrolle.",
+        "ms": 2705.0,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Erinnere mich am nächsten Werktag um neun Uhr an die Kostenkontrolle.",
+      "vosk-small": {
+        "text": "erinnere mich am nächsten werktag um neun uhr an die kostenkontrolle",
+        "ms": 568.1,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Erinnere mich am nächsten Werktag um 9 Uhr an die Kostenkontrolle.",
+        "ms": 2109.9,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Erinnere mich am nächsten Werktag um neun Uhr an die Kostenkontrolle.",
+      "vosk-small": {
+        "text": "erinnere mich am nächsten werktag um neun uhr an die kostenkontrolle",
+        "ms": 518.2,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Erinnere mich am nächsten Werktag um 9 Uhr an die Kostenkontrolle.",
+        "ms": 2107.2,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Heute ist ein schöner Tag.",
+      "vosk-small": {
+        "text": "heute ist ein schöner tag",
+        "ms": 347.3,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Heute ist ein schöner Tag.",
+        "ms": 1309.0,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Heute ist ein schöner Tag.",
+      "vosk-small": {
+        "text": "heute ist ein schöner tag",
+        "ms": 343.6,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Heute ist ein schöner Tag.",
+        "ms": 1389.1,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Heute ist ein schöner Tag.",
+      "vosk-small": {
+        "text": "heute ist ein schöner tag",
+        "ms": 408.5,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Heute ist ein schöner Tag.",
+        "ms": 1347.3,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Mia prüft am Freitag um acht Uhr den Bericht für 150 Euro.",
+      "vosk-small": {
+        "text": "mia prüft am freitag um acht uhr den bericht für ein hundertfünfzig euro",
+        "ms": 639.7,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Mia prüft am Freitag um 8 Uhr den Bericht für 150 Euro.",
+        "ms": 2082.1,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Mia prüft am Freitag um acht Uhr den Bericht für 150 Euro.",
+      "vosk-small": {
+        "text": "mia prüft am freitag um acht hohe den bericht für ein hundertfünfzig euro",
+        "ms": 588.1,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Mia prüft am Freitag um 8 Uhr den Bericht für 150 Euro.",
+        "ms": 2089.4,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Mia prüft am Freitag um acht Uhr den Bericht für 150 Euro.",
+      "vosk-small": {
+        "text": "mia prüft am freitag um acht uhr den bericht für ein hundertfünfzig euro",
+        "ms": 678.7,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Mia prüft am Freitag um 8 Uhr den Bericht für 150 Euro.",
+        "ms": 1871.6,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Servus, wie geht es euch in München?",
+      "vosk-small": {
+        "text": "services wie geht es euch in münchen",
+        "ms": 432.7,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Servus, wie geht es euch in München?",
+        "ms": 1588.6,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Servus, wie geht es euch in München?",
+      "vosk-small": {
+        "text": "sehr wo es wie geht es euch in münchen",
+        "ms": 387.5,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Servus, wie geht es euch in München?",
+        "ms": 1715.3,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Servus, wie geht es euch in München?",
+      "vosk-small": {
+        "text": "servers wie geht es euch in münchen",
+        "ms": 459.8,
+        "match": false
+      },
+      "whisper-small": {
+        "text": "Servus, wie geht es euch in München?",
+        "ms": 2000.8,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Der Server für die IT kostet 300 Euro.",
+      "vosk-small": {
+        "text": "der server für die it kostet dreihundert euro",
+        "ms": 533.1,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Der Server für die IT kostet 300 Euro.",
+        "ms": 1847.6,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Der Server für die IT kostet 300 Euro.",
+      "vosk-small": {
+        "text": "der server für die it kostet dreihundert euro",
+        "ms": 392.3,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Der Server für die IT kostet 300 Euro.",
+        "ms": 1877.8,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Der Server für die IT kostet 300 Euro.",
+      "vosk-small": {
+        "text": "der server für die it kostet dreihundert euro",
+        "ms": 390.5,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Der Server für die IT kostet 300€.",
+        "ms": 1823.9,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Hedda Desktop",
+      "input": "Prüfe jeden Freitag um neun Uhr die markierte Zelle.",
+      "vosk-small": {
+        "text": "prüfe jeden freitag um neun uhr die markierte zelle",
+        "ms": 486.6,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Prüfe jeden Freitag um 9 Uhr die markierte Zelle.",
+        "ms": 2003.3,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Katja",
+      "input": "Prüfe jeden Freitag um neun Uhr die markierte Zelle.",
+      "vosk-small": {
+        "text": "prüfe jeden freitag um neun uhr die markierte zelle",
+        "ms": 465.4,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Prüfe jeden Freitag um 9 Uhr die markierte Zelle.",
+        "ms": 1994.7,
+        "match": true
+      }
+    },
+    {
+      "voice": "Microsoft Stefan",
+      "input": "Prüfe jeden Freitag um neun Uhr die markierte Zelle.",
+      "vosk-small": {
+        "text": "prüfe jeden freitag um neun uhr die markierte zelle",
+        "ms": 532.6,
+        "match": true
+      },
+      "whisper-small": {
+        "text": "Prüfe jeden Freitag um 9 Uhr die markierte Zelle.",
+        "ms": 1769.3,
+        "match": true
+      }
+    }
+  ]
+}

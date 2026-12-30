@@ -245,6 +245,134 @@ def test_pre_setup_denied_and_no_tickets_in_any_snapshot(tmp_path):
         assert c.one("SELECT count(*) n FROM tickets WHERE data=?", marker)["n"] == 3
 
 
+@pytest.mark.parametrize("event", [False, True])
+def test_older_restore_never_relinks_runs_when_a_file_revision_is_reused(tmp_path, monkeypatch, event):
+    from .test_task_selection import AMOUNT, history, scoped
+    from .test_tasks import action, instant, notes, save, state
+
+    a = start()
+    f = upload(a, "Kosten.xlsx")
+    options = {"start": instant(-10), "repeat": "event"} if event else {}
+    row = save(a, scoped(f, **options))
+    archive, pw = tmp_path / "before.cba", uuid4().hex.encode()
+    ops.backup(archive, pw)
+    ok(change(a, f, [{"target": "Planung!B3", "value": 8}]))
+    ok(action(a, row, "now"))
+    [original] = notes(a)
+    assert original["sourceRev"] == 2 and original["comparedRev"] == 1
+
+    target = tmp_path / "restored"
+    ops.restore(archive, pw, target)
+    monkeypatch.setenv("CHATBOB_DATA", str(target))
+    migrate()
+    b = sign_in("admin@example.test")
+    restored = state(b)
+    assert restored["state"] == "paused" and restored["next"] is None
+    assert restored["schedule"]["anchor"] == AMOUNT and restored["file"]["rev"] == 1
+    assert not notes(b)
+    ok(action(b, restored, "resume"))
+    ok(change(b, f, [{"target": "Planung!C3", "value": 170}]))
+    ok(action(b, state(b), "now"))
+    [current] = notes(b)
+    assert current["comparedRev"] == 1 and current["sourceRev"] == 2
+    assert current["id"] != original["id"]
+    old = ok(history(b, row, original["due"]))
+    assert old["state"] == "done" and "file" not in old
+    assert "comparedRev" not in old["detail"] and "sourceRev" not in old["detail"]
+    assert "Wiederherstellung" in old["detail"]["reason"]
+
+
+def test_two_recoveries_with_different_files_at_the_same_revision(tmp_path, monkeypatch):
+    from .test_task_selection import history, scoped
+    from .test_tasks import action, notes, save, state
+
+    a = start()
+    f = upload(a, "Kosten.xlsx")
+    row = save(a, scoped(f))
+    v1, fork, pw = tmp_path / "v1.cba", tmp_path / "v2.cba", uuid4().hex.encode()
+    ops.backup(v1, pw)
+    ok(change(a, f, [{"target": "Planung!C3", "value": 170}]))
+    ok(action(a, row, "now"))
+    ops.backup(fork, pw)
+
+    target = tmp_path / "restarted"
+    ops.restore(v1, pw, target)
+    monkeypatch.setenv("CHATBOB_DATA", str(target))
+    migrate()
+    b = sign_in("admin@example.test")
+    ok(action(b, state(b), "resume"))
+    ok(change(b, f, [{"target": "Planung!C3", "value": 210}]))
+    ok(action(b, state(b), "now"))
+    [latest] = notes(b)
+    assert latest["sourceRev"] == 2 and latest["comparedRev"] == 1
+    assert ok(history(b, row, latest["due"]))["file"]["rev"] == 2
+
+    # Both sides have a v2, but the latest check was for a different price.
+    final = tmp_path / "from-second-archive"
+    ops.restore(fork, pw, final)
+    monkeypatch.setenv("CHATBOB_DATA", str(final))
+    migrate()
+    c = sign_in("admin@example.test")
+    restored = state(c)
+    assert restored["file"]["rev"] == 2
+    archived = ok(history(c, row, latest["due"]))
+    assert "file" not in archived and "sourceRev" not in archived["detail"]
+    assert restored["state"] == "paused" and restored["next"] is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_offline_watch_proof_is_limited_and_older_checkpoints_cannot_prove_links(
+    tmp_path, monkeypatch, legacy
+):
+    from .test_task_selection import history, scoped
+    from .test_tasks import action, notes, save, state
+
+    a = start()
+    f = upload(a, "Kosten.xlsx")
+    upload(a, "Bericht.docx")
+    row = save(a, scoped(f))
+    ok(change(a, f, [{"target": "Planung!B3", "value": 8}]))
+    ok(action(a, row, "now"))
+    [latest] = notes(a)
+    ok(change(a, f, [{"target": "Planung!B3", "value": 9}], base=2))
+    archive, checkpoint = tmp_path / "source.cba", tmp_path / "checkpoint.cbp"
+    vault, pw, key = tmp_path / "vault.cvk", uuid4().hex.encode(), uuid4().hex.encode()
+    ops.backup(archive, pw)
+    ops.backup_vault(vault, key)
+    if legacy:
+        monkeypatch.setattr(ops, "remember_watch_versions", lambda c: None)
+    ops.backup(checkpoint, pw, policy=True)
+    policy = tmp_path / "inspect.sqlite"
+    ops.decrypt(checkpoint, policy, ops.POLICY, pw)
+    with closing(ops.readonly(policy)) as c:
+        assert c.execute("SELECT COUNT(*) FROM versions").fetchone()[0] == 0
+        if not legacy:
+            assert c.execute("SELECT object,rev FROM recovery_watch_versions ORDER BY rev").fetchall() == [
+                (f["id"], 1),
+                (f["id"], 2),
+            ]
+            assert {col[1] for col in c.execute("PRAGMA table_info(recovery_watch_versions)")} == {
+                "object",
+                "rev",
+                "created",
+                "hash",
+            }
+    monkeypatch.setenv("CHATBOB_DATA", str(tmp_path / "missing"))
+    target = tmp_path / "recovery"
+    ops.restore(archive, pw, target, policy=checkpoint, vault=vault, vault_passphrase=key)
+    monkeypatch.setenv("CHATBOB_DATA", str(target))
+    migrate()
+    restored = sign_in("admin@example.test")
+    assert state(restored)["state"] == "paused"
+    run = ok(history(restored, row, latest["due"]))
+    if legacy:
+        assert "file" not in run and "sourceRev" not in run["detail"]
+    else:
+        assert run["file"]["rev"] == 2 and run["detail"]["comparedRev"] == 1
+    with db() as c:
+        assert not c.one("SELECT 1 FROM sqlite_schema WHERE name='recovery_watch_versions'")
+
+
 def test_recovery_keeps_task_versions_but_never_channel_deliveries(tmp_path, monkeypatch):
     from server.db import seal
     from server.tasks import save_version

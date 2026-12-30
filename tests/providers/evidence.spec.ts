@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
       : route.abort(),
   );
   await page.goto("/");
-  await page.locator("input[name=email]").fill("admin@example.test");
+  await page.locator("input[name=email]").fill("evidence@example.test");
   await page.locator("input[name=password]").fill("Test only! local 390");
   await button(page, "Anmelden").click();
   await expect(page.getByLabel("Nachricht", { exact: true })).toBeVisible();

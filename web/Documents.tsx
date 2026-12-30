@@ -30,9 +30,12 @@ import {
   FileX2,
   ArrowRight,
   FileCog,
+  Palette,
+  CalendarClock,
 } from "lucide-react";
 import { useHub } from "./state";
 import { actionsFor } from "./selectionActions";
+import OfficeDesign, { supportsDesign } from "./OfficeDesign";
 import ChangeReview, { DesignSummary } from "./ChangeReview";
 import MergeDraft, { type MergePlan } from "./MergeDraft";
 import { pasteBatch, splitUndo } from "./sheetClipboard";
@@ -69,7 +72,8 @@ import {
   CheckBox,
 } from "./ui";
 import { Grid } from "./Grid";
-import { textRange } from "./officeSelection";
+import { taskLocation, textRange } from "./officeSelection";
+import { ruleText } from "./sheetRules";
 import { pendingSave } from "./officeImportSlot";
 import { useDocumentView } from "./useDocumentView";
 import Timeline from "./Timeline";
@@ -117,7 +121,21 @@ function Difference({ changes }: { changes: Obj[] }) {
             </span>
           </div>
           {c.target === "@design" ? (
-            <DesignSummary theme={c.value} />
+            <DesignSummary theme={c.value} scope={c.scope} />
+          ) : c.condition ? (
+            <div className="difference">
+              <del>
+                {c.condition.was
+                  ? ruleText(c.condition.was)
+                  : t("Keine Regel", "No rule")}
+              </del>
+              <ArrowRight />
+              <ins>
+                {c.condition.next
+                  ? ruleText(c.condition.next)
+                  : t("Regel entfernt", "Rule removed")}
+              </ins>
+            </div>
           ) : c.before === c.value &&
             typeof c.value === "string" &&
             c.value.startsWith("=") ? (
@@ -188,7 +206,8 @@ function Editor({
     [exporting, setExporting] = useState(false),
     [tab, setTab] = useState("edit"),
     [correcting, setCorrecting] = useState<string>(),
-    [anchor, select] = useState(file.anchor || "");
+    [anchor, select] = useState(file.anchor || ""),
+    [pickedCell, markCell] = useState("");
   function show(next: string) {
     if (correcting) {
       editor.current
@@ -204,6 +223,7 @@ function Editor({
     [saving, saveStatus] = useState(""),
     [loading, load] = useState(true),
     [search, term] = useState("");
+  const [designArea, setDesignArea] = useState<string>();
   const [confirm, review] = useState(false),
     [ack, risk] = useState(false),
     [openFind, find] = useState(false),
@@ -360,6 +380,7 @@ function Editor({
     return () => window.removeEventListener("bob:document-ready", ready);
   });
   const placed = file.anchor;
+  const canEditFile = !!obj?.actions.includes("edit") && h.can("office");
   const [checked, verify] = useState<Ref>();
   useEffect(() => {
     if (!file.source) return;
@@ -381,6 +402,9 @@ function Editor({
     if (placed) select(placed);
   }, [placed]);
   useEffect(() => {
+    markCell("");
+  }, [file.id, file.rev, placed]);
+  useEffect(() => {
     if (!obj || !orig) return;
     let alive = true;
     if (!anchor) select(initial(orig));
@@ -388,8 +412,10 @@ function Editor({
       file.source ||
       (obj.expires && !file.proposal) ||
       orig.type === "mesh" ||
-      (orig.type === "board" &&
-        (!obj.actions.includes("edit") || !h.can("office")))
+      // The server protects draft slots with both rights, even for an
+      // empty slot. A granted preview needs neither a draft nor its token.
+      !canEditFile ||
+      dirty.current
     ) {
       load(false);
       return;
@@ -459,7 +485,7 @@ function Editor({
     return () => {
       alive = false;
     };
-  }, [!!obj, file.id, file.rev, file.proposal]);
+  }, [!!obj, file.id, file.rev, file.proposal, canEditFile]);
   useEffect(() => {
     if (loading || !obj) return;
     const serial = ++last.current;
@@ -520,13 +546,20 @@ function Editor({
   }, [ops, loading, attempt]);
   const v = preview?.view || orig;
   const changes = preview?.changes || [];
+  function stage(next: Parameters<typeof edit>[0]) {
+    // Drop the previous acknowledgement in the same render as the edit.
+    // The effect that queues the new PUT may run after the browser paints.
+    last.current++;
+    dirty.current = true;
+    unsaved.current = true;
+    saveStatus(t("Speichert …", "Saving…"));
+    edit(next);
+  }
   function chooseSelection(
     next: Obj[],
     direction: "back" | "forward" | "change" = "change",
   ) {
     if (!proposal || changing.current || confirm) return;
-    dirty.current = true;
-    unsaved.current = true;
     setPastSelections(
       direction === "back"
         ? pastSelections.slice(0, -1)
@@ -542,7 +575,7 @@ function Editor({
     setPreview(undefined);
     setError("");
     risk(false);
-    edit(next);
+    stage(next);
   }
   const editable = !!(
     obj &&
@@ -550,8 +583,7 @@ function Editor({
     !older &&
     !mergePlan &&
     obj.rev === file.rev &&
-    h.can("office") &&
-    obj.actions.includes("edit") &&
+    canEditFile &&
     !v?.readonly
   );
   useEffect(() => {
@@ -571,7 +603,11 @@ function Editor({
         tab !== "edit"
       )
         return;
-      detail.selection = { anchor, editable };
+      detail.selection = {
+        anchor,
+        editable,
+        picked: !!anchor && pickedCell === anchor,
+      };
     }
     window.addEventListener("bob:office-selection", selection);
     window.dispatchEvent(new Event("bob:office-cursor"));
@@ -579,25 +615,33 @@ function Editor({
       window.removeEventListener("bob:office-selection", selection);
       window.dispatchEvent(new Event("bob:office-cursor"));
     };
-  }, [file, obj, orig, loading, q.error, q.checking, tab, anchor, editable]);
+  }, [
+    file,
+    obj,
+    orig,
+    loading,
+    q.error,
+    q.checking,
+    tab,
+    anchor,
+    editable,
+    pickedCell,
+  ]);
   function pasteCells(cells: Obj[]) {
     if (!editable || proposal || changing.current || !cells.length) return;
     pasteBatch(cells, ops.length);
-    dirty.current = true;
-    unsaved.current = true;
     setError("");
     redo([]);
-    edit((old) => [...old, ...cells]);
+    stage((old) => [...old, ...cells]);
   }
   function apply(op: Obj, previous?: Obj, cancel = false) {
     if (!editable || proposal || changing.current) return;
-    dirty.current = true;
-    unsaved.current = true;
+    if (cancel && (!previous || ops.at(-1) !== previous)) return;
     const marked = textRange(anchor);
     if (marked) select(marked.key);
     redo([]);
     setError("");
-    edit((old) => {
+    stage((old) => {
       if (previous && old.at(-1) === previous) {
         const rest = old.slice(0, -1);
         return cancel ? rest : [...rest, op];
@@ -788,7 +832,7 @@ function Editor({
     select,
     apply,
     activity,
-    editable: editable && !proposal,
+    editable: editable && !proposal && ops.at(-1)?.op !== "design",
     zoom,
     ext,
     query: search,
@@ -818,6 +862,34 @@ function Editor({
     obj.actions.includes("edit") &&
     !ops.length &&
     h.can("knowledge");
+  const canStyle = office && editable && !proposal && !typing && !ops.length;
+  const canStyleArea = canStyle && canEditTarget && supportsDesign(ext, anchor);
+  const taskProject =
+    obj.project && h.projects.find((item) => item.id === obj.project);
+  const taskSelection =
+    tab === "edit" &&
+    !h.temp &&
+    !obj.expires &&
+    h.can("tasks") &&
+    (!obj.project || taskProject) &&
+    (!h.project || h.project.id === obj.project) &&
+    obj.actions.includes("use") &&
+    obj.rev === file.rev &&
+    !busy &&
+    !draftError &&
+    !error &&
+    !older &&
+    !mergePlan &&
+    !proposal &&
+    !typing &&
+    !ops.length &&
+    !future.length &&
+    taskLocation(file, anchor);
+  const styleAction = {
+    label: t("Gestaltung wählen", "Choose formatting"),
+    icon: Palette,
+    click: () => setDesignArea(canStyleArea && tab === "edit" ? anchor : ""),
+  };
   const media = ["audio", "video", "mesh", "conversion"].includes(type);
   const options: Record<string, string> = {
     edit:
@@ -841,7 +913,9 @@ function Editor({
     ext && obj.name.toLowerCase().endsWith("." + ext)
       ? obj.name.slice(-ext.length - 1)
       : "";
-  const analyze = h.can("office") && ["xlsx", "csv", "tsv"].includes(ext);
+  const canUse = obj.actions.includes("use");
+  const analyze =
+    canUse && h.can("office") && ["xlsx", "csv", "tsv"].includes(ext);
   const zoomLabel = Math.round(zoom * 100) + " %";
   return (
     <section
@@ -1037,6 +1111,7 @@ function Editor({
                 disabled: !!ops.length,
                 click: () => h.open("analysis", { file }),
               },
+              canStyle && styleAction,
             ]}
           />
         </div>
@@ -1108,7 +1183,9 @@ function Editor({
               >
                 <FileDiff />
                 {proposal && tab !== "changes" && (
-                  <span className="reviewLabel">{t("Auswahl", "Select")}</span>
+                  <span className="reviewLabel">
+                    {t("Änderungen", "Changes")}
+                  </span>
                 )}
               </Icon>
             )}
@@ -1123,10 +1200,9 @@ function Editor({
                   onClick={() => {
                     if (proposal)
                       return chooseSelection(pastSelections.at(-1)!, "back");
-                    dirty.current = true;
                     const [remaining, last] = splitUndo(ops);
                     redo([...future, last]);
-                    edit(remaining);
+                    stage(remaining);
                     setError("");
                   }}
                 >
@@ -1141,8 +1217,7 @@ function Editor({
                   onClick={() => {
                     if (proposal)
                       return chooseSelection(nextSelections.at(-1)!, "forward");
-                    dirty.current = true;
-                    edit([...ops, ...future.at(-1)!]);
+                    stage([...ops, ...future.at(-1)!]);
                     redo(future.slice(0, -1));
                   }}
                 >
@@ -1307,6 +1382,14 @@ function Editor({
                 onCorrect={setCorrecting}
                 disabled={!!draftError || !editable || confirm}
                 onSelect={chooseSelection}
+                onPreview={
+                  preview && !draftError
+                    ? (scope) => {
+                        if (scope) select(scope);
+                        show("edit");
+                      }
+                    : undefined
+                }
               />
             ) : ops.length ? (
               <>
@@ -1323,8 +1406,7 @@ function Editor({
                           defaultValue={str(op.value)}
                           onBlur={(e) => {
                             if (e.target.value !== str(op.value)) {
-                              dirty.current = true;
-                              edit(
+                              stage(
                                 ops.map((v, n) =>
                                   n === i ? { ...v, value: e.target.value } : v,
                                 ),
@@ -1336,8 +1418,7 @@ function Editor({
                       <Icon
                         label={t("Änderung entfernen", "Remove change")}
                         onClick={() => {
-                          dirty.current = true;
-                          edit(ops.filter((_, n) => n !== i));
+                          stage(ops.filter((_, n) => n !== i));
                         }}
                       >
                         <Trash2 />
@@ -1424,6 +1505,23 @@ function Editor({
         ) : type === "sheet" ? (
           <Grid
             {...props}
+            select={(target) => {
+              select(target);
+              markCell(target);
+            }}
+            traceSource={
+              ext === "xlsx" &&
+              !typing &&
+              !busy &&
+              !draftError &&
+              (!ops.length || preview)
+                ? {
+                    file,
+                    original: preview ? orig : undefined,
+                    allowPrevious: !file.source && obj.actions.includes("view"),
+                  }
+                : undefined
+            }
             clipboard={{ copy: canDownload, paste: pasteCells }}
             csvFile={
               ["csv", "tsv"].includes(ext) &&
@@ -1597,21 +1695,30 @@ function Editor({
               ? t("Entwurf", "Draft")
               : anchor}
         </span>
-        <button
-          aria-label={t("Im Chat fragen", "Ask in chat")}
-          disabled={!!ops.length || type === "conversion"}
-          title={t(
-            "Auswahl der bestätigten Version verwenden",
-            "Use selected saved version",
-          )}
-          onClick={() =>
-            h.attach({ id: file.id, name: file.name, rev: file.rev, anchor })
-          }
-        >
-          <MessageCircleQuestion />
-          <b>{t("Im Chat fragen", "Ask in chat")}</b>
-        </button>
-        {editable && proposal ? (
+        {canUse ? (
+          <button
+            aria-label={t("Im Chat fragen", "Ask in chat")}
+            disabled={!!ops.length || type === "conversion"}
+            title={t(
+              "Auswahl der bestätigten Version verwenden",
+              "Use selected saved version",
+            )}
+            onClick={() =>
+              h.attach({ id: file.id, name: file.name, rev: file.rev, anchor })
+            }
+          >
+            <MessageCircleQuestion />
+            <b>{t("Im Chat fragen", "Ask in chat")}</b>
+          </button>
+        ) : (
+          !canEditFile && (
+            <small className="viewOnly">
+              <Eye size={14} aria-hidden />
+              {t("Nur anzeigen", "View only")}
+            </small>
+          )
+        )}
+        {canUse && editable && proposal ? (
           <Action
             disabled={!!correcting || !!draftError || !!error || busy}
             onRun={async () => {
@@ -1641,6 +1748,7 @@ function Editor({
             {t("Neu anfragen", "Request revision")}
           </Action>
         ) : (
+          canUse &&
           editable &&
           canEditTarget &&
           ["sheet", "document", "slides", "text"].includes(type) && (
@@ -1655,12 +1763,14 @@ function Editor({
             </button>
           )
         )}
-        {editable &&
+        {(taskSelection ||
+          (editable &&
+            (canUse || canStyleArea) &&
+            canEditTarget &&
+            ["sheet", "document", "slides", "text"].includes(type))) &&
           !proposal &&
           !ops.length &&
           !typing &&
-          canEditTarget &&
-          ["sheet", "document", "slides", "text"].includes(type) &&
           !!anchor && (
             <Drop
               align="end"
@@ -1669,20 +1779,72 @@ function Editor({
                   <ChevronDown />
                 </Icon>
               }
-              items={actionsFor(v, anchor).map((action) => ({
-                label: action.label,
-                click: () =>
-                  h.attach(
-                    { id: file.id, name: file.name, rev: file.rev, anchor },
-                    action.edit,
-                    action.text,
-                  ),
-                focusAfter: () =>
-                  document.querySelector<HTMLTextAreaElement>(".chat textarea"),
-              }))}
+              items={[
+                ...(canUse && editable && canEditTarget
+                  ? actionsFor(v, anchor)
+                  : []
+                ).map((action) => ({
+                  label: action.label,
+                  click: () =>
+                    h.attach(
+                      { id: file.id, name: file.name, rev: file.rev, anchor },
+                      action.edit,
+                      action.text,
+                    ),
+                  focusAfter: () =>
+                    document.querySelector<HTMLTextAreaElement>(
+                      ".chat textarea",
+                    ),
+                })),
+                canStyleArea && styleAction,
+                taskSelection && {
+                  label: t("Auswahl überwachen", "Watch selection"),
+                  icon: CalendarClock,
+                  click: () =>
+                    h.open("task", {
+                      selection: taskSelection,
+                      text: t("Beobachte die Auswahl", "Monitor the selection"),
+                      relatedFile: file.id,
+                      project: taskProject || undefined,
+                      local: !!obj.local || h.local,
+                    }),
+                },
+                canUse &&
+                  canStyleArea && {
+                    label: t(
+                      "Auswahl mit KI gestalten",
+                      "Format selection with AI",
+                    ),
+                    click: () =>
+                      h.attach(
+                        { id: file.id, name: file.name, rev: file.rev, anchor },
+                        true,
+                        t(
+                          "Gestalte nur die markierte Auswahl.",
+                          "Format only the selection.",
+                        ),
+                      ),
+                    focusAfter: () =>
+                      document.querySelector<HTMLTextAreaElement>(
+                        ".chat textarea",
+                      ),
+                  },
+              ]}
             />
           )}
       </footer>
+      {canStyle && designArea !== undefined && (
+        <OfficeDesign
+          area={designArea}
+          ext={ext}
+          close={() => setDesignArea(undefined)}
+          preview={(op) => {
+            setDesignArea(undefined);
+            show("edit");
+            apply(op);
+          }}
+        />
+      )}
       {mergePlan && (
         <MergeDraft
           file={file}

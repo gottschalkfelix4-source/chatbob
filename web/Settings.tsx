@@ -1053,6 +1053,19 @@ function SettingsForm({ tab, changes, edit }: DraftEditor) {
               t("Sprechtaste statt Freisprechen", "Use push-to-talk"),
             )}
             {toggle(
+              "voiceReview",
+              t(
+                "Sprachtext vor dem Senden prüfen",
+                "Review transcript before sending",
+              ),
+            )}
+            <small>
+              {t(
+                "Im klassischen Sprachchat kannst du jeden erkannten Satz korrigieren. Bis zur Bestätigung bleibt die Aufnahme unterbrochen. Der direkte Echtzeitmodus ist davon ausgenommen.",
+                "In standard voice chat you can correct each transcript. Recording pauses until you confirm. This setting does not affect direct realtime sessions.",
+              )}
+            </small>
+            {toggle(
               "voicePreview",
               t(
                 "Zusätzliche Teilaufnahmen für Live-Untertitel senden",
@@ -1265,7 +1278,9 @@ export function Settings() {
               {t("Persönliche Daten exportieren", "Export personal data")}
             </Action>
           )}
-          {h.can("export") && <ActivityExport key={h.user.id} owner={h.user.id} />}
+          {h.can("export") && (
+            <ActivityExport key={h.user.id} owner={h.user.id} />
+          )}
           {h.can("chat") && h.can("upload") && <ImportChats />}
           <Action
             data-setting="drafts"

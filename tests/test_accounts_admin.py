@@ -16,6 +16,25 @@ def member(a, uid):
     return next(x for x in ok(a.get("/api/admin/state"))["users"] if x["id"] == uid)
 
 
+def test_cpu_model_template_cannot_grant_network_access(monkeypatch):
+    with start() as admin_client:
+        _, user = account(admin_client)
+        monkeypatch.delenv("CHATBOB_BUNDLED_TEXT", raising=False)
+        monkeypatch.delenv("CHATBOB_BUNDLED_WHISPER", raising=False)
+        status = ok(admin_client.get("/api/admin/state"))
+        assert not status["bundledText"] and not status["bundledWhisper"]
+        for key in ("TEXT", "WHISPER"):
+            monkeypatch.setenv("CHATBOB_BUNDLED_" + key, "1")
+            status = ok(admin_client.get("/api/admin/state"))
+            assert status["bundledText"] == (key == "TEXT")
+            assert status["bundledWhisper"] == (key == "WHISPER")
+            assert not status["internal"]
+            monkeypatch.delenv("CHATBOB_BUNDLED_" + key)
+        assert not ok(admin_client.get("/api/connections"))["items"]
+        assert user.get("/api/admin/state").status_code == 403
+        assert {"bundledText", "bundledWhisper"}.isdisjoint(ok(user.get("/api/boot")))
+
+
 def test_administration_requires_fresh_confirmation_and_atomic_validation():
     a = start()
     who = ok(a.get("/api/boot"))["user"]["id"]

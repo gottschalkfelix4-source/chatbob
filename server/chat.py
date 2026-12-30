@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from . import chat_files, chat_workspace, file_sources, team
 from .auth import User
 from .chat_markdown import CodeFence
-from .context import parameters, pick_context
+from .context import input_size, parameters, pick_context
 from .db import check, cipher, db, decode, digest, encode, ident, now
 from .live_stream import DraftStream, current_view
 from .policy import allowed, current, dependencies, make, require
@@ -100,11 +100,7 @@ def planning(c, p, body):
     items = []
     outputs = []
     need_consent = False
-    from .research import wants_web
-
-    search = (
-        body.web == "always" or body.mode == "research" or (body.web == "auto" and wants_web(body.text))
-    )
+    search = ctx["webSearch"]
     if (
         not body.edit
         and not ctx["assistantTrial"]
@@ -121,14 +117,20 @@ def planning(c, p, body):
         ctx["generate"] = formats[0]
         ctx["formats"] = formats
         ctx["messages"][0]["content"] += "\n" + instruction_for(formats, body.text)
+    models = [get_model(c, p, mid, ctx["local"]) for mid in body.models]
+    overhead = 2000 * len(ctx["files"]) if body.vision else 0
     if search:
-        from .research import prepare_search
+        from .research import EVIDENCE_FRAMING, MAX_SOURCE_BYTES, prepare_search, reserve_evidence
 
         ctx["search"] = prepare_search(c, p, ctx, body)
+        overhead += (
+            reserve_evidence(ctx["search"], models, input_size(ctx["messages"]) + overhead, body.output)
+            if ctx["files"]
+            else EVIDENCE_FRAMING + MAX_SOURCE_BYTES
+        )
         need_consent = True
     candidates = []
-    for mid in body.models:
-        m, co = get_model(c, p, mid, ctx["local"])
+    for m, co in models:
         if team_selection is not None:
             check(
                 not m["meta"].get("personal") and not co["meta"].get("personal"),
@@ -143,7 +145,6 @@ def planning(c, p, body):
                 "Bildfähiges Chat-Modell erforderlich",
                 422,
             )
-        overhead = (6000 if search else 0) + (2000 * len(ctx["files"]) if body.vision else 0)
         settings, origin, n = parameters(
             p,
             m,

@@ -29,6 +29,7 @@ services:
       - ${CHATBOB_STORAGE:-data}:/data
       - bridge:/bridge:ro
       - code-bridge:/code-bridge:ro
+      - browser-bridge:/browser-bridge:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777
     mem_limit: ${CHATBOB_MEMORY:-2g}
@@ -72,6 +73,27 @@ services:
       interval: 20s
       timeout: 4s
 
+  browser:
+    <<: *restricted
+    profiles: [browser]
+    image: ${CHATBOB_BROWSER_IMAGE:-${COMPOSE_PROJECT_NAME:-chatbob}-browser:local}
+    build:
+      context: .
+      dockerfile: deploy/browser.Dockerfile
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/browser-seccomp.json
+    volumes:
+      - browser-bridge:/browser-bridge
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2
+    restart: unless-stopped
+
   ops:
     <<: *restricted
     profiles: [maintenance]
@@ -97,3 +119,4 @@ volumes:
   backups:
   bridge:
   code-bridge:
+  browser-bridge:

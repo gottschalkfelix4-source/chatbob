@@ -1,0 +1,288 @@
+import { test, expect, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { mkdirSync } from "node:fs";
+
+const origin = "http://127.0.0.1:18570";
+const formPassword = "Fiktives-Museum-321!";
+const button = (p: Page, name: string) =>
+  p.getByRole("button", { name, exact: true });
+
+async function shot(page: Page, name: string) {
+  if (
+    test.info().project.name !== "chromium" ||
+    !process.env.CHATBOB_TEST_SCREENS
+  )
+    return;
+  const dir = ".local/browser-screens";
+  mkdirSync(dir, { recursive: true });
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({
+    path: dir + "/" + name + "-" + page.viewportSize()!.width + ".png",
+    animations: "disabled",
+  });
+}
+async function check(p: Page) {
+  expect(
+    await p.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  expect(
+    await p
+      .locator(".interactiveBrowser")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  const a = await new AxeBuilder({ page: p })
+    .include(".interactiveBrowser")
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  expect(a.violations.map((v) => [v.id, v.nodes.map((n) => n.target)])).toEqual(
+    [],
+  );
+}
+async function workspace(p: Page, account: string) {
+  const outside: string[] = [];
+  p.on("pageerror", (err) => outside.push(err.name));
+  await p.route("**/*", (route) => {
+    const u = new URL(route.request().url());
+    if (u.origin === origin || u.protocol === "data:" || u.protocol === "blob:")
+      return route.continue();
+    outside.push(u.hostname);
+    return route.abort();
+  });
+  const result = await p.request.post("/api/login", {
+    headers: { "X-Chatbob": "1" },
+    data: {
+      email: account + "@example.test",
+      password: "Synthetic Chatbob 358!",
+    },
+  });
+  expect(result.status()).toBe(200);
+  await p.goto("/");
+  await expect(p.getByLabel("Nachricht", { exact: true })).toBeVisible();
+  if (!(await button(p, "Entdecken").isVisible()))
+    await button(p, "Navigation öffnen").click();
+  await button(p, "Entdecken").click();
+  await button(p, "Browser").click();
+  return outside;
+}
+
+async function open(
+  p: Page,
+  account = test.info().project.name === "webkit" ? "lena" : "nika",
+) {
+  const outside = await workspace(p, account);
+  await button(p, "Interaktiv").click();
+  await button(p, "museum.example").click();
+  await expect(p.locator(".browserGate")).toContainText(
+    "https://museum.example/",
+  );
+  const display = p.waitForResponse(async (r) => {
+    if (!r.ok() || !/\/(decision|control)$/.test(r.url())) return false;
+    return !!(await r.json()).view?.visible?.some(
+      (v: { tag: string }) => v.tag === "input",
+    );
+  });
+  await button(p, "Einmal abrufen").click();
+  await expect(p.locator(".browserScreen img")).toBeVisible();
+  const firstFrame = await (await display).json();
+  const field = firstFrame.view.visible.find(
+    (v: { tag: string }) => v.tag === "input",
+  );
+  return {
+    outside,
+    x: field.x / firstFrame.session.width,
+    y: field.y / firstFrame.session.height,
+  };
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [360, 800],
+  [768, 1024],
+  [1366, 768],
+  [1920, 1080],
+]) {
+  test(
+    "Interactive TLS login, hidden passwords, consent and closing " + width,
+    async ({ page: p }) => {
+      await p.setViewportSize({ width, height });
+      const { outside, x, y } = await open(p);
+      const input = p.getByLabel("Text für das gewählte Feld", { exact: true });
+      const secret = p.getByLabel("Geschützte Eingabe", { exact: true });
+      await check(p);
+      await shot(p, "login");
+      if (width === 768) {
+        await button(p, "Vergrößern").click();
+        await expect(p.locator(".expandedBrowser")).toBeVisible();
+        await check(p);
+        await p.keyboard.press("Escape");
+        await expect(button(p, "Vergrößern")).toBeFocused();
+      }
+      if (width >= 1024) {
+        const remote = p.locator(".browserScreen img");
+        const size = await remote.evaluate((v: HTMLImageElement) => ({
+          w: v.width,
+          h: v.height,
+        }));
+        await remote.click({ position: { x: size.w * x, y: size.h * y } });
+      } else {
+        await button(p, "Nächstes Feld").press("Enter");
+      }
+      await expect(input).toBeVisible();
+      await input.fill("Nika");
+      await input.press("Enter");
+      await expect(button(p, "Nächstes Feld")).toBeEnabled();
+      await button(p, "Nächstes Feld").press("Enter");
+      await expect(secret).toHaveAttribute("type", "password");
+      await secret.fill(formPassword);
+      await secret.press("Enter");
+      await expect(button(p, "Nächstes Feld")).toBeEnabled();
+      await button(p, "Enter").click();
+      const gate = p.locator(".browserGate");
+      await expect(gate).toContainText("POST");
+      await expect(gate).toContainText("https://museum.example/anmelden");
+      await expect(gate).toContainText("name, password");
+      await expect(p.locator("body")).not.toContainText(formPassword);
+      await check(p);
+      await expect(button(p, "Einmal senden")).toBeEnabled();
+      await shot(p, "approval");
+      await button(p, "Einmal senden").click();
+      await expect(gate).toContainText("/konto");
+      await button(p, "Einmal abrufen").click();
+      await expect(gate).toHaveCount(0);
+      const summary = p.locator(".surfaceControls summary");
+      await summary.click();
+      await expect(p.locator(".surfaceControls")).toContainText(
+        "Willkommen, Nika",
+      );
+      await button(p, "Vormerken").click();
+      await expect(gate).toContainText("termin");
+      await button(p, "Ablehnen").click();
+      await expect(gate).toHaveCount(0);
+      if (width === 1366) {
+        // Simulate the tab visibility event (headless windows can stay visible in the background).
+        await p.evaluate(() => {
+          Object.defineProperty(document, "hidden", {
+            value: true,
+            configurable: true,
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await expect(p.locator(".livePrivacy")).toBeVisible();
+        await p.evaluate(() => {
+          Object.defineProperty(document, "hidden", {
+            value: false,
+            configurable: true,
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      } else {
+        await button(p, "Pausieren").click();
+      }
+      await expect(p.locator(".livePrivacy")).toBeVisible();
+      await expect(p.locator(".browserScreen")).toHaveCount(0);
+      await button(p, "Fortsetzen").click();
+      await expect(p.locator(".browserScreen img")).toBeVisible();
+      await shot(p, "profile");
+      await button(p, "Sitzung beenden").click();
+      await expect(p.locator(".liveHead")).toHaveCount(0);
+      await expect(p.locator(".browserScreen img")).toHaveCount(0);
+      expect(
+        await p.evaluate(() =>
+          JSON.stringify([localStorage, sessionStorage, document.cookie]),
+        ),
+      ).not.toContain(formPassword);
+      expect(outside).toEqual([]);
+      const logout = await p.request.post("/api/logout", {
+        headers: { "X-Chatbob": "1" },
+      });
+      expect(logout.ok()).toBe(true);
+    },
+  );
+}
+
+test("Admin can revoke sign-in while another account has an unsent form", async ({
+  page,
+  browser,
+}) => {
+  const other = await browser.newContext({
+    baseURL: origin,
+    locale: "de-DE",
+    serviceWorkers: "block",
+  });
+  const admin = await other.newPage();
+  const headers = { "X-Chatbob": "1" };
+  try {
+    await workspace(admin, "ada");
+    const { outside } = await open(page, "lena");
+    await admin.getByText("Erlaubte Ziele verwalten", { exact: true }).click();
+    const host = admin.getByRole("checkbox", { name: "museum.example" });
+    await expect(host).toBeChecked();
+    await button(page, "Nächstes Feld").click();
+    const input = page.getByLabel("Text für das gewählte Feld", {
+      exact: true,
+    });
+    await input.fill("Lena");
+    await input.press("Enter");
+    await button(page, "Nächstes Feld").click();
+    const secret = page.getByLabel("Geschützte Eingabe", { exact: true });
+    await secret.fill("Unsaved password");
+    await button(page, "Pausieren").click();
+    await expect(secret).toHaveCount(0);
+    await button(page, "Fortsetzen").click();
+    await expect(secret).toHaveValue("");
+    await secret.fill(formPassword);
+    await secret.press("Enter");
+    await button(page, "Enter").click();
+    await expect(page.locator(".browserGate")).toContainText("/anmelden");
+    const snapshot = await page.locator(".interactiveBrowser").ariaSnapshot();
+    expect(snapshot).toContain("Einmal senden");
+    expect(snapshot).not.toContain(formPassword);
+    const save = async () => {
+      const reply = admin.waitForResponse(
+        (r) =>
+          r.request().method() === "PUT" &&
+          r.url().endsWith("/api/browser/targets"),
+      );
+      await button(admin, "Ziele speichern").click();
+      expect((await reply).status()).toBe(200);
+      await expect(button(admin, "Ziele speichern")).toBeDisabled();
+    };
+    await host.uncheck();
+    await save();
+    await expect(page.locator(".liveHead")).toHaveCount(0, { timeout: 8500 });
+    await expect(
+      page.locator(".browserScreen,.liveInput,.browserGate"),
+    ).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByLabel("Nachricht", { exact: true })).toBeVisible();
+    if (!(await button(page, "Entdecken").isVisible()))
+      await button(page, "Navigation öffnen").click();
+    await button(page, "Entdecken").click();
+    await button(page, "Browser").click();
+    await button(page, "Interaktiv").click();
+    await expect(button(page, "museum.example")).toHaveCount(0);
+    await expect(page.locator(".interactiveBrowser")).toContainText(
+      "keine interaktiven Ziele",
+    );
+    await host.check();
+    await save();
+    expect(outside).toEqual([]);
+  } finally {
+    const policy = await admin.request.get("/api/browser/targets", { headers });
+    if (policy.ok()) {
+      const current = await policy.json();
+      if (!current.interactive?.length)
+        await admin.request.put("/api/browser/targets", {
+          headers,
+          data: {
+            rev: current.rev,
+            hosts: ["museum.example"],
+            interactive: ["museum.example"],
+          },
+        });
+    }
+    await other.close();
+  }
+});

@@ -22,6 +22,46 @@ def evidence(plan):
     return json.loads(data.split("\nEND DATA")[0])[0]
 
 
+@pytest.mark.parametrize("ext", ["xlsx", "docx", "pptx"])
+def test_scoped_edit_sends_no_adjacent_content_even_in_a_short_file(ext):
+    data = BytesIO()
+    value = "Preis"
+    secret = "Nur intern 7304"
+    if ext == "xlsx":
+        doc = Workbook()
+        doc.active.title = "Planung"
+        doc.active["B3"], doc.active["C3"], doc.active["D3"] = secret, value, secret
+        doc.create_sheet("Bericht")["A1"] = secret
+        key = "Planung!C3"
+    elif ext == "docx":
+        doc = Document()
+        doc.add_paragraph(secret)
+        doc.add_paragraph(value)
+        doc.add_paragraph(secret)
+        key = "P2"
+    else:
+        doc = Presentation()
+        slide = doc.slides.add_slide(doc.slide_layouts[0])
+        title = slide.shapes.title
+        title.text = value
+        slide.placeholders[1].text = secret
+        slide.notes_slide.notes_text_frame.text = secret
+        key = f"S{slide.slide_id}.{title.shape_id}"
+    doc.save(data)
+    with start() as a:
+        f = file(a, ext, raw=data.getvalue())
+        request = context(a, f, "Ersetze das markierte Wort durch Kosten.", key)
+        packet = evidence(request)
+        assert packet["scope"] == "extract"
+        assert [(part["anchor"], part["raw"]) for part in packet["parts"]] == [(key, value)]
+        assert request["context"][0]["sources"] == [key] and request["context"][0]["count"] == 1
+        assert secret not in json.dumps(request["messages"], ensure_ascii=False)
+        if ext != "xlsx":
+            with pytest.raises(HTTPException) as exc:
+                context(a, f, "Ändere die Auswahl", key + "99")
+            assert exc.value.status_code == 422
+
+
 @pytest.mark.parametrize("ext", ["docx", "pptx"])
 def test_text_selection_stays_within_one_verified_paragraph(ext):
     raw = BytesIO()
@@ -123,7 +163,8 @@ def test_late_range_with_a_blank_and_formula_on_a_different_sheet():
         assert plan["context"][0]["sources"][0] == area
         refs = evidence(plan)
         assert refs["scope"] == "extract"
-        assert [x["raw"] for x in refs["parts"][:3]] == [4, None, 7]
+        assert [x["raw"] for x in refs["parts"]] == [4, None, 7]
+        assert "Menge Papier" not in json.dumps(refs) and "SUM(B173:B175)" not in json.dumps(refs)
         changes = [op("Plan!West!B174", None, 6), op("Plan!West!B175", 7, 9)]
         target = {**f, "anchor": area}
         for invalid in [

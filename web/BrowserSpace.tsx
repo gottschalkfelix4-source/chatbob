@@ -20,12 +20,14 @@ import {
   t,
   useData,
 } from "./api";
-import { Busy, Issue, Field, Icon, Modal } from "./ui";
+import { Busy, Issue, Field, Icon, Modal, Tabs } from "./ui";
 import { useHub } from "./state";
+import InteractiveBrowser from "./InteractiveBrowser";
 import "./browser-space.css";
 
 interface Policy {
   hosts: string[];
+  interactive?: string[];
   rev: string;
 }
 interface Visit {
@@ -50,6 +52,9 @@ const base = "browser/sessions";
 export default function BrowserSpace() {
   const h = useHub(),
     policy = useData<Policy>("browser/targets");
+  const [mode, choose] = useState("read");
+  const [interactiveHosts, activate] = useState<string[]>();
+  const [live, setLive] = useState(false);
   const [session, setSession] = useState<Obj>(),
     [pages, history] = useState<PageData[]>([]),
     [index, show] = useState(0);
@@ -107,6 +112,10 @@ export default function BrowserSpace() {
   }
   useEffect(() => {
     clear();
+    setLive(false);
+    choose("read");
+    edit(undefined);
+    activate(undefined);
     return discard;
   }, [scope]);
   function applyStatus(status: Obj) {
@@ -354,6 +363,15 @@ export default function BrowserSpace() {
     return <Issue error={policy.error} retry={() => void policy.refetch()} />;
   if (!policy.data) return <Busy />;
   const list = policy.data;
+  const candidates = Array.from(
+    new Set(
+      (hosts ?? list.hosts.join("\n"))
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean),
+    ),
+  );
+  const enabled = interactiveHosts ?? list.interactive ?? [];
   return (
     <section className="readingRoom stack">
       <div className="row wrap">
@@ -411,7 +429,17 @@ export default function BrowserSpace() {
         </p>
       ) : (
         <>
-          {h.user.role === "admin" && !session && (
+          {!session && !live && (
+            <Tabs
+              tabs={{
+                read: t("Lesen", "Read"),
+                live: t("Interaktiv", "Interactive"),
+              }}
+              value={mode}
+              change={choose}
+            />
+          )}
+          {h.user.role === "admin" && !session && !live && (
             <details className="expand" open={!list.hosts.length || undefined}>
               <summary>
                 {t("Erlaubte Ziele verwalten", "Manage allowed sites")}
@@ -429,6 +457,38 @@ export default function BrowserSpace() {
                     onChange={(e) => edit(e.target.value)}
                   />
                 </Field>
+                {candidates.length > 0 && (
+                  <fieldset className="interactiveHosts">
+                    <legend>
+                      {t(
+                        "Interaktive Anmeldung erlauben",
+                        "Allow interactive sign-in",
+                      )}
+                    </legend>
+                    <small>
+                      {t(
+                        "Nur für vertrauenswürdige Seiten aktivieren. Jede Sitzung bleibt auf eine Domain begrenzt.",
+                        "Enable only for trusted sites. Each session is restricted to one hostname.",
+                      )}
+                    </small>
+                    {candidates.map((host) => (
+                      <label key={host} className="row">
+                        <input
+                          type="checkbox"
+                          checked={enabled.includes(host)}
+                          onChange={(e) =>
+                            activate(
+                              e.target.checked
+                                ? [...enabled, host]
+                                : enabled.filter((value) => value !== host),
+                            )
+                          }
+                        />
+                        {host}
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
                 <small>
                   {t(
                     "Änderungen beenden alle laufenden Browsersitzungen der Instanz.",
@@ -436,15 +496,22 @@ export default function BrowserSpace() {
                   )}
                 </small>
                 <button
-                  disabled={busy || hosts === undefined}
+                  disabled={
+                    busy ||
+                    (hosts === undefined && interactiveHosts === undefined)
+                  }
                   onClick={() =>
                     void perform(async () => {
                       await put("browser/targets", {
-                        hosts: hosts?.split(/\s+/).filter(Boolean),
+                        hosts: candidates,
+                        interactive: candidates.filter((host) =>
+                          enabled.includes(host),
+                        ),
                         rev: list.rev,
                       });
                       await policy.refetch();
                       edit(undefined);
+                      activate(undefined);
                     })
                   }
                 >
@@ -453,416 +520,458 @@ export default function BrowserSpace() {
               </div>
             </details>
           )}
-          {!session && (
-            <p>
-              {t(
-                "Lies öffentliche Seiten und sammle Quellen. Jeder Abruf braucht deine Freigabe. Notizen und Formularentwürfe bleiben bis zum Verlassen dieser Ansicht im Tab.",
-                "Read public pages and collect sources. Approve each request. Notes and form drafts stay in this tab until you leave this view.",
-              )}
-            </p>
-          )}
-          {list.hosts.length === 0 ? (
-            <p>
-              {t(
-                "Noch keine Ziele freigegeben.",
-                "No sites have been approved.",
-              )}
-            </p>
-          ) : paused ? (
-            <div className="stack tight">
-              <h3>{t("Du übernimmst", "Your turn")}</h3>
-              <p>
-                {t(
-                  "Die Sitzung pausiert. Dein eigener Browser verwendet dort seine Cookies. Eingaben aus Chatbob werden nicht übertragen.",
-                  "Paused. Your own browser uses its cookies there. Chatbob sends no draft fields.",
-                )}
-              </p>
-              {external && (
-                <a
-                  href={external}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  referrerPolicy="no-referrer"
-                >
-                  <ExternalLink /> {external}
-                </a>
-              )}
-              <button disabled={busy} onClick={resume}>
-                {t("Lesen fortsetzen", "Resume reading")}
-              </button>
-            </div>
+          {mode === "live" ? (
+            <InteractiveBrowser
+              key={scope + "/" + list.rev}
+              scope={{
+                project: h.project?.id,
+                chat: h.cid,
+                local: h.local,
+                temporary: h.temp,
+              }}
+              sites={list.interactive ?? []}
+              active={setLive}
+              administrator={h.user.role === "admin"}
+            />
           ) : (
             <>
-              <form
-                className="readerAddress"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  plan(url.trim());
-                }}
-              >
-                {pages.length > 1 && (
-                  <div className="row">
-                    <Icon
-                      label={t("Zurück", "Back")}
-                      disabled={index === 0 || busy}
-                      onClick={() => switchTo(index - 1)}
-                    >
-                      <ChevronLeft />
-                    </Icon>
-                    <Icon
-                      label={t("Vor", "Forward")}
-                      disabled={index + 1 === pages.length || busy}
-                      onClick={() => switchTo(index + 1)}
-                    >
-                      <ChevronRight />
-                    </Icon>
-                  </div>
-                )}
-                <input
-                  type="url"
-                  aria-label="URL"
-                  placeholder={"https://" + list.hosts[0] + "/"}
-                  value={url}
-                  autoComplete="off"
-                  spellCheck={false}
-                  required
-                  maxLength={2048}
-                  disabled={busy || exhausted}
-                  onChange={(e) => address(e.target.value)}
-                />
-                <Icon
-                  label={t("Ziel prüfen", "Check destination")}
-                  disabled={busy || exhausted || !url.trim()}
-                  type="submit"
-                >
-                  <ArrowRight />
-                </Icon>
-              </form>
-              {!page && (
-                <div className="row wrap">
-                  {list.hosts.map((host) => (
-                    <button
-                      key={host}
-                      disabled={busy || exhausted}
-                      onClick={() => {
-                        address("https://" + host + "/");
-                        plan("https://" + host + "/");
-                      }}
-                    >
-                      {host}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {busy && (
-                <div className="row">
-                  <Busy />
-                  <button onClick={cancel}>{t("Abbrechen", "Cancel")}</button>
-                </div>
-              )}
-            </>
-          )}
-          {exhausted && (
-            <small role="status">
-              {t(
-                "Sitzungslimit erreicht. Gelesene Seiten und Entwürfe bleiben bis zum Ende dieser Sitzung verfügbar.",
-                "Session limit reached. Pages and drafts remain available until this session ends.",
-              )}
-            </small>
-          )}
-          {page && (
-            <details className="expand readerStudy">
-              <summary>
-                {t(
-                  "Seiten durchsuchen und Belege vergleichen",
-                  "Search pages and compare evidence",
-                )}{" "}
-                · {pins.length} / 36
-              </summary>
-              <div className="stack tight">
-                <Field
-                  label={t("In gelesenen Seiten suchen", "Search read pages")}
-                >
-                  <input
-                    type="search"
-                    autoComplete="off"
-                    maxLength={120}
-                    value={query}
-                    onChange={(e) => search(e.target.value)}
-                  />
-                </Field>
-                <div className="spread wrap">
-                  <small role="status">
-                    {needle
-                      ? visible.length +
-                        " " +
-                        t("Treffer", "matches") +
-                        (visible.length > 40
-                          ? t(" · erste 40 angezeigt", " · first 40 displayed")
-                          : "")
-                      : t(
-                          "Markiere Absätze mit dem Lesezeichen. Gespeichert werden nur markierte Texte mit Quellenangabe.",
-                          "Bookmark paragraphs. Only marked passages and their citations are exported.",
-                        )}
-                  </small>
-                  {needle && (
-                    <button onClick={() => search("")}>
-                      {t("Nur gemerkte Absätze", "Bookmarked passages only")}
-                    </button>
+              {!session && (
+                <p>
+                  {t(
+                    "Lies öffentliche Seiten und sammle Quellen. Jeder Abruf braucht deine Freigabe. Notizen und Formularentwürfe bleiben bis zum Verlassen dieser Ansicht im Tab.",
+                    "Read public pages and collect sources. Approve each request. Notes and form drafts stay in this tab until you leave this view.",
                   )}
-                  {canExport && (
-                    <button disabled={!pins.length} onClick={exportEvidence}>
-                      <Download />
-                      {t("Belege speichern", "Save evidence")}
-                    </button>
-                  )}
-                </div>
-                <div className="readerEvidence">
-                  {visible.slice(0, 40).map((b) => (
-                    <div className="readerPassage" key={b.key}>
-                      {bookmark(b.key, b.position)}
-                      <div>
-                        <button
-                          className="readerLink"
-                          disabled={busy || paused}
-                          onClick={() => {
-                            switchTo(b.index);
-                            jump(b.key);
-                          }}
-                        >
-                          {b.index + 1}. {b.p.title} · {t("Absatz", "Passage")}{" "}
-                          {b.position + 1}
-                          <small>
-                            {b.p.url} · {date(b.p.fetched)}
-                          </small>
-                        </button>
-                        <blockquote>{b.text}</blockquote>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </details>
-          )}
-          {page && (
-            <div className="readingColumns">
-              <article key={index} ref={article}>
-                <small>
-                  {page.url} · {date(page.fetched)}
-                </small>
-                <h2>{page.title}</h2>
-                {!paused && (
-                  <button
-                    disabled={busy || exhausted}
-                    onClick={() => plan(page.url, "handoff")}
-                  >
-                    <ExternalLink />
-                    {t("Übernehmen", "Take over")}
-                  </button>
-                )}
-                {page.blocks.map((b, i) => {
-                  const key = index + "." + i;
-                  return (
-                    <div
-                      key={i}
-                      tabIndex={-1}
-                      data-passage={key}
-                      className={
-                        "readerPassage" + (pins.includes(key) ? " pinned" : "")
-                      }
-                    >
-                      {bookmark(key, i)}
-                      {b.kind === "heading" ? (
-                        <h3>{b.text}</h3>
-                      ) : (
-                        <p>
-                          {b.kind === "list" ? "• " : ""}
-                          {b.text}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-                {page.limited && (
-                  <small>{t("Auszug gekürzt", "Excerpt shortened")}</small>
-                )}
-              </article>
-              <aside className="stack">
-                <Field label={t("Notizen zur Quelle", "Source notes")}>
-                  <textarea
-                    autoComplete="off"
-                    maxLength={5000}
-                    value={values[index + ".note"] || ""}
-                    onChange={(e) =>
-                      update({ ...values, [index + ".note"]: e.target.value })
-                    }
-                  />
-                </Field>
-                {page.forms.map((form, j) => (
-                  <details key={index + "." + j} className="expand">
-                    <summary>
-                      {t("Formularentwurf", "Form draft")} {j + 1}
-                    </summary>
-                    <small>
-                      {t(
-                        "Nur in diesem Tab. Keine Anmeldedaten eintragen.",
-                        "Only in this tab. Never enter credentials.",
-                      )}
-                    </small>
-                    {form.map((f, k) => {
-                      const id = [index, j, k].join("."),
-                        value = values[id] || "",
-                        set = (s: string) => update({ ...values, [id]: s });
-                      return (
-                        <Field label={f.label} key={id}>
-                          {f.type === "select" ? (
-                            <select
-                              value={value}
-                              onChange={(e) => set(e.target.value)}
-                            >
-                              <option value="">–</option>
-                              {f.options.map((o, l) => (
-                                <option key={l}>{o}</option>
-                              ))}
-                            </select>
-                          ) : f.type === "textarea" ? (
-                            <textarea
-                              autoComplete="off"
-                              value={value}
-                              maxLength={2500}
-                              onChange={(e) => set(e.target.value)}
-                            />
-                          ) : f.type === "checkbox" ? (
-                            <input
-                              type="checkbox"
-                              checked={!!value}
-                              onChange={(e) => set(e.target.checked ? "✓" : "")}
-                            />
-                          ) : (
-                            <input
-                              type={f.type}
-                              autoComplete="off"
-                              value={value}
-                              maxLength={500}
-                              onChange={(e) =>
-                                set(e.target.value.slice(0, 500))
-                              }
-                            />
-                          )}
-                        </Field>
-                      );
-                    })}
-                    <button
-                      className="readerClear"
-                      disabled={
-                        !form.some((_, k) => values[[index, j, k].join(".")])
-                      }
-                      onClick={() => {
-                        if (
-                          confirm(
-                            t(
-                              "Alle Eingaben in diesem Formular löschen?",
-                              "Clear all fields of this form?",
-                            ),
-                          )
-                        ) {
-                          const next = { ...values };
-                          form.forEach(
-                            (_, k) => delete next[[index, j, k].join(".")],
-                          );
-                          update(next);
-                        }
-                      }}
-                    >
-                      {t("Felder leeren", "Clear fields")}
-                    </button>
-                  </details>
-                ))}
-                {!!page.links.length && (
-                  <div>
-                    <h3>{t("Weiterlesen", "Read more")}</h3>
-                    {page.links.map((l) => (
-                      <button
-                        className="readerLink"
-                        key={l.url}
-                        disabled={paused || busy || exhausted}
-                        onClick={() => plan(l.url)}
-                      >
-                        {l.name}
-                        <small>{new URL(l.url).hostname}</small>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {!!page.blocked && (
-                  <small>
-                    {page.blocked} {t("Links gesperrt", "blocked links")}
-                  </small>
-                )}
-                {pages.length > 1 && (
-                  <div>
-                    <h3>{t("Verlauf", "History")}</h3>
-                    {pages.map((x, i) => (
-                      <button
-                        key={i}
-                        className="readerLink"
-                        disabled={busy || paused}
-                        aria-current={i === index ? "page" : undefined}
-                        onClick={() => switchTo(i)}
-                      >
-                        {i + 1}. {x.title}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </aside>
-            </div>
-          )}
-          {pending && (
-            <Modal
-              title={
-                pending.action === "read"
-                  ? t("Seite abrufen?", "Read page?")
-                  : t("Seite übernehmen?", "Take over?")
-              }
-              close={cancel}
-            >
-              <p>{pending.url}</p>
-              <small>
-                {t("Gültig bis", "Valid until")} {date(pending.expires)}
-                {pending.action === "read"
-                  ? " · " + Math.floor(pending.limit / 1024) + " KiB"
-                  : ""}
-              </small>
-              {pending.warnings?.length > 0 && (
-                <p role="status">
-                  {t("Kontingent fast ausgeschöpft", "Quota nearly exhausted")}{" "}
-                  ·{" "}
-                  {pending.warnings
-                    .map((x) => x.limit + " (" + x.key + ")")
-                    .join(", ")}
                 </p>
               )}
-              <p>
-                {pending.action === "read"
-                  ? t(
-                      "Ein öffentlicher GET-Abruf von diesem Server. Keine Cookies, Skripte oder Anmeldedaten. Externe Kosten unbekannt.",
-                      "One public GET from this server. No cookies, scripts or credentials. External costs unknown.",
-                    )
-                  : t(
-                      "Chatbob prüft die Adresse und pausiert. Du öffnest die Seite anschließend selbst.",
-                      "Chatbob checks the destination and pauses. Open the page yourself afterwards.",
+              {list.hosts.length === 0 ? (
+                <p>
+                  {t(
+                    "Noch keine Ziele freigegeben.",
+                    "No sites have been approved.",
+                  )}
+                </p>
+              ) : paused ? (
+                <div className="stack tight">
+                  <h3>{t("Du übernimmst", "Your turn")}</h3>
+                  <p>
+                    {t(
+                      "Die Sitzung pausiert. Dein eigener Browser verwendet dort seine Cookies. Eingaben aus Chatbob werden nicht übertragen.",
+                      "Paused. Your own browser uses its cookies there. Chatbob sends no draft fields.",
                     )}
-              </p>
-              <div className="row end">
-                <button onClick={cancel}>{t("Abbrechen", "Cancel")}</button>
-                <button className="primary" onClick={() => visit(pending)}>
-                  {pending.action === "read"
-                    ? t("Einmal abrufen", "Read once")
-                    : t("Übernahme vorbereiten", "Prepare handoff")}
-                </button>
-              </div>
-            </Modal>
+                  </p>
+                  {external && (
+                    <a
+                      href={external}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      referrerPolicy="no-referrer"
+                    >
+                      <ExternalLink /> {external}
+                    </a>
+                  )}
+                  <button disabled={busy} onClick={resume}>
+                    {t("Lesen fortsetzen", "Resume reading")}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <form
+                    className="readerAddress"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      plan(url.trim());
+                    }}
+                  >
+                    {pages.length > 1 && (
+                      <div className="row">
+                        <Icon
+                          label={t("Zurück", "Back")}
+                          disabled={index === 0 || busy}
+                          onClick={() => switchTo(index - 1)}
+                        >
+                          <ChevronLeft />
+                        </Icon>
+                        <Icon
+                          label={t("Vor", "Forward")}
+                          disabled={index + 1 === pages.length || busy}
+                          onClick={() => switchTo(index + 1)}
+                        >
+                          <ChevronRight />
+                        </Icon>
+                      </div>
+                    )}
+                    <input
+                      type="url"
+                      aria-label="URL"
+                      placeholder={"https://" + list.hosts[0] + "/"}
+                      value={url}
+                      autoComplete="off"
+                      spellCheck={false}
+                      required
+                      maxLength={2048}
+                      disabled={busy || exhausted}
+                      onChange={(e) => address(e.target.value)}
+                    />
+                    <Icon
+                      label={t("Ziel prüfen", "Check destination")}
+                      disabled={busy || exhausted || !url.trim()}
+                      type="submit"
+                    >
+                      <ArrowRight />
+                    </Icon>
+                  </form>
+                  {!page && (
+                    <div className="row wrap">
+                      {list.hosts.map((host) => (
+                        <button
+                          key={host}
+                          disabled={busy || exhausted}
+                          onClick={() => {
+                            address("https://" + host + "/");
+                            plan("https://" + host + "/");
+                          }}
+                        >
+                          {host}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {busy && (
+                    <div className="row">
+                      <Busy />
+                      <button onClick={cancel}>
+                        {t("Abbrechen", "Cancel")}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+              {exhausted && (
+                <small role="status">
+                  {t(
+                    "Sitzungslimit erreicht. Gelesene Seiten und Entwürfe bleiben bis zum Ende dieser Sitzung verfügbar.",
+                    "Session limit reached. Pages and drafts remain available until this session ends.",
+                  )}
+                </small>
+              )}
+              {page && (
+                <details className="expand readerStudy">
+                  <summary>
+                    {t(
+                      "Seiten durchsuchen und Belege vergleichen",
+                      "Search pages and compare evidence",
+                    )}{" "}
+                    · {pins.length} / 36
+                  </summary>
+                  <div className="stack tight">
+                    <Field
+                      label={t(
+                        "In gelesenen Seiten suchen",
+                        "Search read pages",
+                      )}
+                    >
+                      <input
+                        type="search"
+                        autoComplete="off"
+                        maxLength={120}
+                        value={query}
+                        onChange={(e) => search(e.target.value)}
+                      />
+                    </Field>
+                    <div className="spread wrap">
+                      <small role="status">
+                        {needle
+                          ? visible.length +
+                            " " +
+                            t("Treffer", "matches") +
+                            (visible.length > 40
+                              ? t(
+                                  " · erste 40 angezeigt",
+                                  " · first 40 displayed",
+                                )
+                              : "")
+                          : t(
+                              "Markiere Absätze mit dem Lesezeichen. Gespeichert werden nur markierte Texte mit Quellenangabe.",
+                              "Bookmark paragraphs. Only marked passages and their citations are exported.",
+                            )}
+                      </small>
+                      {needle && (
+                        <button onClick={() => search("")}>
+                          {t(
+                            "Nur gemerkte Absätze",
+                            "Bookmarked passages only",
+                          )}
+                        </button>
+                      )}
+                      {canExport && (
+                        <button
+                          disabled={!pins.length}
+                          onClick={exportEvidence}
+                        >
+                          <Download />
+                          {t("Belege speichern", "Save evidence")}
+                        </button>
+                      )}
+                    </div>
+                    <div className="readerEvidence">
+                      {visible.slice(0, 40).map((b) => (
+                        <div className="readerPassage" key={b.key}>
+                          {bookmark(b.key, b.position)}
+                          <div>
+                            <button
+                              className="readerLink"
+                              disabled={busy || paused}
+                              onClick={() => {
+                                switchTo(b.index);
+                                jump(b.key);
+                              }}
+                            >
+                              {b.index + 1}. {b.p.title} ·{" "}
+                              {t("Absatz", "Passage")} {b.position + 1}
+                              <small>
+                                {b.p.url} · {date(b.p.fetched)}
+                              </small>
+                            </button>
+                            <blockquote>{b.text}</blockquote>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </details>
+              )}
+              {page && (
+                <div className="readingColumns">
+                  <article key={index} ref={article}>
+                    <small>
+                      {page.url} · {date(page.fetched)}
+                    </small>
+                    <h2>{page.title}</h2>
+                    {!paused && (
+                      <button
+                        disabled={busy || exhausted}
+                        onClick={() => plan(page.url, "handoff")}
+                      >
+                        <ExternalLink />
+                        {t("Übernehmen", "Take over")}
+                      </button>
+                    )}
+                    {page.blocks.map((b, i) => {
+                      const key = index + "." + i;
+                      return (
+                        <div
+                          key={i}
+                          tabIndex={-1}
+                          data-passage={key}
+                          className={
+                            "readerPassage" +
+                            (pins.includes(key) ? " pinned" : "")
+                          }
+                        >
+                          {bookmark(key, i)}
+                          {b.kind === "heading" ? (
+                            <h3>{b.text}</h3>
+                          ) : (
+                            <p>
+                              {b.kind === "list" ? "• " : ""}
+                              {b.text}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {page.limited && (
+                      <small>{t("Auszug gekürzt", "Excerpt shortened")}</small>
+                    )}
+                  </article>
+                  <aside className="stack">
+                    <Field label={t("Notizen zur Quelle", "Source notes")}>
+                      <textarea
+                        autoComplete="off"
+                        maxLength={5000}
+                        value={values[index + ".note"] || ""}
+                        onChange={(e) =>
+                          update({
+                            ...values,
+                            [index + ".note"]: e.target.value,
+                          })
+                        }
+                      />
+                    </Field>
+                    {page.forms.map((form, j) => (
+                      <details key={index + "." + j} className="expand">
+                        <summary>
+                          {t("Formularentwurf", "Form draft")} {j + 1}
+                        </summary>
+                        <small>
+                          {t(
+                            "Nur in diesem Tab. Keine Anmeldedaten eintragen.",
+                            "Only in this tab. Never enter credentials.",
+                          )}
+                        </small>
+                        {form.map((f, k) => {
+                          const id = [index, j, k].join("."),
+                            value = values[id] || "",
+                            set = (s: string) => update({ ...values, [id]: s });
+                          return (
+                            <Field label={f.label} key={id}>
+                              {f.type === "select" ? (
+                                <select
+                                  value={value}
+                                  onChange={(e) => set(e.target.value)}
+                                >
+                                  <option value="">–</option>
+                                  {f.options.map((o, l) => (
+                                    <option key={l}>{o}</option>
+                                  ))}
+                                </select>
+                              ) : f.type === "textarea" ? (
+                                <textarea
+                                  autoComplete="off"
+                                  value={value}
+                                  maxLength={2500}
+                                  onChange={(e) => set(e.target.value)}
+                                />
+                              ) : f.type === "checkbox" ? (
+                                <input
+                                  type="checkbox"
+                                  checked={!!value}
+                                  onChange={(e) =>
+                                    set(e.target.checked ? "✓" : "")
+                                  }
+                                />
+                              ) : (
+                                <input
+                                  type={f.type}
+                                  autoComplete="off"
+                                  value={value}
+                                  maxLength={500}
+                                  onChange={(e) =>
+                                    set(e.target.value.slice(0, 500))
+                                  }
+                                />
+                              )}
+                            </Field>
+                          );
+                        })}
+                        <button
+                          className="readerClear"
+                          disabled={
+                            !form.some(
+                              (_, k) => values[[index, j, k].join(".")],
+                            )
+                          }
+                          onClick={() => {
+                            if (
+                              confirm(
+                                t(
+                                  "Alle Eingaben in diesem Formular löschen?",
+                                  "Clear all fields of this form?",
+                                ),
+                              )
+                            ) {
+                              const next = { ...values };
+                              form.forEach(
+                                (_, k) => delete next[[index, j, k].join(".")],
+                              );
+                              update(next);
+                            }
+                          }}
+                        >
+                          {t("Felder leeren", "Clear fields")}
+                        </button>
+                      </details>
+                    ))}
+                    {!!page.links.length && (
+                      <div>
+                        <h3>{t("Weiterlesen", "Read more")}</h3>
+                        {page.links.map((l) => (
+                          <button
+                            className="readerLink"
+                            key={l.url}
+                            disabled={paused || busy || exhausted}
+                            onClick={() => plan(l.url)}
+                          >
+                            {l.name}
+                            <small>{new URL(l.url).hostname}</small>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {!!page.blocked && (
+                      <small>
+                        {page.blocked} {t("Links gesperrt", "blocked links")}
+                      </small>
+                    )}
+                    {pages.length > 1 && (
+                      <div>
+                        <h3>{t("Verlauf", "History")}</h3>
+                        {pages.map((x, i) => (
+                          <button
+                            key={i}
+                            className="readerLink"
+                            disabled={busy || paused}
+                            aria-current={i === index ? "page" : undefined}
+                            onClick={() => switchTo(i)}
+                          >
+                            {i + 1}. {x.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </aside>
+                </div>
+              )}
+              {pending && (
+                <Modal
+                  title={
+                    pending.action === "read"
+                      ? t("Seite abrufen?", "Read page?")
+                      : t("Seite übernehmen?", "Take over?")
+                  }
+                  close={cancel}
+                >
+                  <p>{pending.url}</p>
+                  <small>
+                    {t("Gültig bis", "Valid until")} {date(pending.expires)}
+                    {pending.action === "read"
+                      ? " · " + Math.floor(pending.limit / 1024) + " KiB"
+                      : ""}
+                  </small>
+                  {pending.warnings?.length > 0 && (
+                    <p role="status">
+                      {t(
+                        "Kontingent fast ausgeschöpft",
+                        "Quota nearly exhausted",
+                      )}{" "}
+                      ·{" "}
+                      {pending.warnings
+                        .map((x) => x.limit + " (" + x.key + ")")
+                        .join(", ")}
+                    </p>
+                  )}
+                  <p>
+                    {pending.action === "read"
+                      ? t(
+                          "Ein öffentlicher GET-Abruf von diesem Server. Keine Cookies, Skripte oder Anmeldedaten. Externe Kosten unbekannt.",
+                          "One public GET from this server. No cookies, scripts or credentials. External costs unknown.",
+                        )
+                      : t(
+                          "Chatbob prüft die Adresse und pausiert. Du öffnest die Seite anschließend selbst.",
+                          "Chatbob checks the destination and pauses. Open the page yourself afterwards.",
+                        )}
+                  </p>
+                  <div className="row end">
+                    <button onClick={cancel}>{t("Abbrechen", "Cancel")}</button>
+                    <button className="primary" onClick={() => visit(pending)}>
+                      {pending.action === "read"
+                        ? t("Einmal abrufen", "Read once")
+                        : t("Übernahme vorbereiten", "Prepare handoff")}
+                    </button>
+                  </div>
+                </Modal>
+              )}
+            </>
           )}
         </>
       )}

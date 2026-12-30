@@ -1,7 +1,13 @@
+import { cellAnchor, mentionsCell } from "./cellReference";
+import { withoutSourceName } from "./taskIntent";
 import type { Ref } from "./api";
-import { wantsEdit } from "./fileFollowUp";
+import { conditionalRequest, wantsEdit } from "./fileFollowUp";
 
-export type OfficeSelection = { anchor: string; editable: boolean };
+export type OfficeSelection = {
+  anchor: string;
+  editable: boolean;
+  picked?: boolean;
+};
 export function textAnchor(
   key: string,
   value: string,
@@ -31,19 +37,21 @@ export function officeSelection(file?: Ref) {
 }
 
 const selected =
-  /\b(?:markiert\w*|ausgewählt\w*|ausgewaehlt\w*|auswahl|aktuelle[nrs]? (?:zelle|absatz|bereich|zeile|satz|textstelle)|diese[nrs]? (?:zelle|absatz|bereich|satz|textstelle)|selected|selection|current (?:cell|paragraph|range|sentence)|this (?:cell|paragraph|sentence))\b/iu;
+  /\b(?:markiert\w*|ausgewählt\w*|ausgewaehlt\w*|auswahl|markierung|aktuelle[nrs]? (?:zelle|absatz|bereich|zeile|satz|textstelle|textfeld)|diese[nrs]? (?:zelle|absatz|bereich|satz|textstelle|textfeld)|selected|selection|current (?:cell|paragraph|range|sentence|text box)|this (?:cell|paragraph|range|sentence|text box))\b/iu;
 
-const rowNumbers = [
-  "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn zwanzig",
-  "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty",
-].flatMap((list) => list.split(" ").map((word, i) => [word, i + 1] as const));
-const numbers = new Map<string, number>(rowNumbers);
-const address = new RegExp(
-  "(?:^|(?<=[\\s:]))(?:zelle |cell )?([a-z]{2}(?=\\d)|[a-z])\\s*([1-9]\\d{0,4}|" +
-    [...numbers.keys()].join("|") +
-    ")(?=$|[\\s,.:;?!])",
-  "giu",
-);
+export function taskLocation(file: Ref, anchor?: string) {
+  if (!file.rev || file.source || file.proposal || !anchor) return;
+  const ext = file.name.split(".").at(-1)?.toLowerCase();
+  const key = textRange(anchor)?.key ?? anchor;
+  const ok =
+    (["xlsx", "csv", "tsv"].includes(ext ?? "") &&
+      /!([A-Z]{1,3}[1-9]\d{0,4})(?::[A-Z]{1,3}[1-9]\d{0,4})?$/.test(anchor)) ||
+    (ext === "docx" && /^(?:P\d+|T\d+\.R\d+C\d+\.P\d+)$/.test(key)) ||
+    (ext === "pptx" &&
+      /^S\d+\.(?:\d+(?:\.(?:r\d+c\d+|v\d+))?|notes)$/.test(key)) ||
+    (["txt", "md"].includes(ext ?? "") && /^L\d+$/.test(key));
+  if (ok) return { id: file.id, name: file.name, rev: file.rev, anchor };
+}
 
 // Only qualify an unambiguous cell or contiguous range with the visible sheet.
 // The server checks its boundaries, actual sheet and every proposed target.
@@ -66,30 +74,52 @@ export function referencedAnchor(
   )
     return cursor.anchor;
   if (selected.test(text)) return cursor.anchor || undefined;
-  const pos = cursor.anchor.lastIndexOf("!");
-  if (
-    !/\.(xlsx|csv|tsv)$/i.test(file.name) ||
-    pos <= 0 ||
-    /\b(?:blatt|arbeitsblatt|tabelle[n]?blatt|sheet|tab)\b|!\s*[a-z]+\d/iu.test(
-      text,
+  const explicit = cellAnchor(text, file.name, cursor.anchor);
+  if (!explicit && !mentionsCell(text) && !/\b[a-z]{1,3}\d+\b/iu.test(text)) {
+    if (/\.xlsx$/i.test(file.name) && conditionalRequest(text))
+      return cursor.anchor || undefined;
+    // “Increase only the storage price” narrows an explicitly picked cell.
+    // An initial cursor at A1 or a request for all prices cannot do this.
+    // Some recognizers return the whole turn without punctuation. In
+    // "… lass alle Formeln stehen" the quantifier protects formulas, it
+    // does not expand the price request to the entire workbook. Vosk also
+    // joins or repeats this particular quantifier ("lassalle alle").
+    const request = text
+      .trim()
+      .replace(
+        /[\s,;.!?](?:und\s+)?(?:lass(?:e|en)?|las|laß)(?:\s*alle)?\s+(?:bitte\s+)?(?:alle\s+)?formeln\s+(?:so\s+)?stehen[.!?]*$/iu,
+        "",
+      )
+      .replace(
+        /[\s,;.!?](?:and\s+)?(?:keep|leave)\s+(?:all\s+)?formulas(?:\s+(?:unchanged|intact|as\s+they\s+are))?[.!?]*$/iu,
+        "",
+      );
+    if (
+      cursor.picked &&
+      /\.(xlsx|csv|tsv)$/i.test(file.name) &&
+      /![A-Z]{1,3}[1-9]\d{0,4}$/.test(cursor.anchor) &&
+      /\b(?:erh(?:ö|oe)h\w*|senk\w*|reduzier\w*|verdoppel\w*|halbiere?|increase|decrease|reduce|double|halve)\s+(?:bitte\s+)?(?:nur|ausschließlich|only)\b/iu.test(
+        request,
+      ) &&
+      !/\b(?:all\w*|jede\w*|sämtlich\w*|mehrere|und|oder|zeile\w*|spalte\w*|blatt|arbeitsblatt|tabelle\w*|every|each|and|or|row\w*|column\w*|sheet|tab)\b/iu.test(
+        request,
+      )
     )
-  )
-    return;
-  const matches = Array.from(text.matchAll(address));
-  if (matches.length === 2) {
-    const [a, b] = matches;
-    const separator = text.slice(a.index! + a[0].length, b.index);
-    if (!/^\s*(?::|bis|through|to)\s*$/iu.test(separator)) return;
-  } else if (
-    matches.length !== 1 ||
-    /\b(?:bis|through|range)\b|\w:\w/iu.test(text)
-  )
-    return;
-  const cells = matches.map(([, letter, n]) => {
-    const row = numbers.get(n.toLowerCase()) ?? Number(n);
-    return letter.toUpperCase() + row;
-  });
-  return cursor.anchor.slice(0, pos + 1) + cells.join(":");
+      return cursor.anchor;
+  }
+  return explicit;
+}
+
+export function requestedTaskLocation(
+  text: string,
+  file: Ref,
+  current: string,
+) {
+  const phrase = withoutSourceName(text.normalize("NFKC").replace(/\s+/g, " "));
+  if (!mentionsCell(phrase)) return taskLocation(file, current);
+  const target = cellAnchor(phrase, file.name, current);
+  if (!target || (selected.test(phrase) && target !== current)) return;
+  return taskLocation(file, target);
 }
 
 export function spokenTarget(

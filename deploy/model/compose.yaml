@@ -1,0 +1,72 @@
+# Optional CPU model. Download and inference have separate networks and permissions.
+x-ollama: &ollama
+  image: ollama/ollama@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
+  entrypoint: ["/bin/sh", "/chatbob-model.sh"]
+  init: true
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  pids_limit: 384
+  mem_limit: 7g
+  cpus: 4
+  configs:
+    - source: model-start
+      target: /chatbob-model.sh
+
+x-offline: &offline
+  HOME: /tmp
+  OLLAMA_MODELS: /models
+  OLLAMA_NO_CLOUD: "1"
+  OLLAMA_NOPRUNE: "1"
+
+services:
+  app:
+    networks: [default, inference]
+    environment:
+      CHATBOB_BUNDLED_TEXT: "1"
+
+  text:
+    <<: *ollama
+    user: "10001:10001"
+    command: ["serve"]
+    profiles: [text]
+    networks: [inference]
+    volumes: [local-text:/models:ro]
+    environment:
+      <<: *offline
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_CONTEXT_LENGTH: "8192"
+      OLLAMA_KEEP_ALIVE: "5m"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list | grep -Eq '^qwen3:4b-instruct-2507-q4_K_M[[:space:]]+0edcdef34593'"]
+      start_period: 60s
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  text-download:
+    <<: *ollama
+    command: ["download"]
+    profiles: [download]
+    networks: [model-fetch]
+    volumes: [local-text:/models]
+    environment:
+      <<: *offline
+      OLLAMA_HOST: "127.0.0.1:11434"
+
+volumes:
+  local-text:
+
+networks:
+  inference:
+    internal: true
+  model-fetch:
+
+configs:
+  model-start:
+    file: ./deploy/model/start.sh

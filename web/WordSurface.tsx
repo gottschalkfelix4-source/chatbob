@@ -127,21 +127,22 @@ function WordTable({
 
 type Span = { start: number; end: number; style: string };
 
-function richText(b: Obj, range?: EditorProps["range"]) {
+function richText(b: Obj, range?: EditorProps["range"], marks: Obj[] = []) {
   const runs: Span[] = b.runs ?? [];
-  if (!runs.length && !range) return b.text || "\u00a0";
+  if (!runs.length && !marks.length && !range) return b.text || "\u00a0";
   const chars = Array.from(b.text as string);
   const cuts = new Set([0, chars.length]);
   if (range) {
     cuts.add(range.start);
     cuts.add(range.end);
   }
-  for (const s of runs) {
+  for (const s of [...runs, ...marks]) {
     cuts.add(s.start);
     cuts.add(s.end);
   }
   const positions = Array.from(cuts).sort((a, b) => a - b);
   let pointer = 0;
+  let mark = 0;
   return positions.slice(1).map((end, i) => {
     const start = positions[i];
     while (runs[pointer]?.end <= start) pointer++;
@@ -154,7 +155,10 @@ function richText(b: Obj, range?: EditorProps["range"]) {
     // Keep imported links inert. Addresses are available on selection.
     if (flags.includes("a"))
       segment = <span className="wordLink">{segment}</span>;
-    if (range && start >= range.start && end <= range.end)
+    while (marks[mark]?.end <= start) mark++;
+    if (marks[mark]?.start <= start)
+      segment = <mark style={paint(marks[mark])}>{segment}</mark>;
+    else if (range && start >= range.start && end <= range.end)
       segment = <mark>{segment}</mark>;
     return <span key={start}>{segment}</span>;
   });
@@ -460,7 +464,9 @@ export function Word({
         {editing ? (
           <div
             className={
-              "wordInput " + common + (b.runs?.length ? " styled" : "")
+              "wordInput " +
+              common +
+              (b.runs?.length || design?.marks?.length ? " styled" : "")
             }
             style={{
               fontWeight: marked("bold") ? 650 : undefined,
@@ -479,16 +485,16 @@ export function Word({
               apply={apply}
               activity={activity}
             />
-            {b.runs?.length > 0 && (
+            {(b.runs?.length > 0 || design?.marks?.length > 0) && (
               <p className="wordReview" aria-hidden="true">
-                {richText(b, tagged)}
+                {richText(b, tagged, design?.marks)}
               </p>
             )}
           </div>
         ) : (
           <p className={common} style={wordType(design)}>
             {number && <span className="wordNumber">{number}. </span>}
-            {richText(b, tagged)}
+            {richText(b, tagged, design?.marks)}
           </p>
         )}
         {b.images.map((src: string, i: number) => (

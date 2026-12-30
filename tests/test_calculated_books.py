@@ -316,6 +316,38 @@ def test_verified_difference(addr, value, other, expected):
     assert evidence(old, render(changed, "xlsx")["anchors"], ask) is None
 
 
+@pytest.mark.parametrize(
+    ("cell", "value", "question", "expected"),
+    [
+        ("C3", 165, "Warum sind das 60 Euro mehr?", "4 × (165 € − 150 €) = 60 €"),
+        ("B3", 3, "Why is it less?", "150 € × (3 − 4) = -150 €"),
+        ("C3", 165, "Wieso ist der Einzelpreis höher?", "4 × (165 € − 150 €) = 60 €"),
+    ],
+)
+def test_focused_delta_has_explicit_roles_and_no_unrelated_prices(cell, value, question, expected):
+    from server.sheet_difference import describe, equation, evidence, focused_cells
+
+    raw = build("xlsx", SOURCE, REQUEST)[1]
+    old = {a["anchor"]: a for a in render(raw, "xlsx")["anchors"]}
+    new = edit_book(raw, [{"target": "Planung!" + cell, "value": value}])
+    cells = render(new, "xlsx")["anchors"]
+    proof = evidence(old, cells, question)
+    assert equation(proof) == expected
+    subset = focused_cells(question, proof, "Planung!" + cell, cells)
+    assert {s["anchor"] for s in subset} == {"Planung!" + anchor for anchor in ("B3", "C3", "D3", "D5")}
+    text = describe(proof, question)
+    assert "1200" not in text and "Server" not in text
+    if cell == "B3":
+        assert "150 € per unit" in text and "from 4 to 3" in text
+    else:
+        assert "von 150 € auf 165 €" in text and "4 Einheiten" in text
+    assert not focused_cells(question, proof, "Planung!B2", cells)
+    assert not focused_cells(question + " Nenne die Werte für Server.", proof, "", cells)
+    assert not focused_cells(question + " Was steht in B2?", proof, "", cells)
+    assert not focused_cells(question + " Bitte alle Posten aufzählen.", proof, "", cells)
+    assert not focused_cells(question, {"lines": [{}]}, "", cells)
+
+
 def test_uncomputed_and_cycle_never_claim_references():
     from openpyxl import Workbook
 
@@ -330,6 +362,46 @@ def test_uncomputed_and_cycle_never_claim_references():
     for key in ("C1", "C2"):
         assert "inputs" not in cells[key] and cells[key]["state"] == "unknown"
     assert cells["D1"]["inputs"] == ["Sheet!B1"]
+
+
+def test_combined_difference_requires_every_factor_and_uses_actual_row_products():
+    from server.sheet_difference import evidence
+
+    raw = build("xlsx", SOURCE, REQUEST)[1]
+    old = {a["anchor"]: a for a in render(raw, "xlsx")["anchors"]}
+    new = edit_book(
+        raw,
+        [
+            {"target": "Planung!B3", "value": 5},
+            {"target": "Planung!C3", "value": 165},
+            {"target": "Planung!C2", "value": 1100},
+        ],
+    )
+    cells = render(new, "xlsx")["anchors"]
+
+    def compare(data):
+        return evidence(old, data, "Warum hat sich die Summe verändert?", combined=True)
+
+    proof = compare(cells)
+    assert float(proof["difference"]) == 25
+    assert [float(line["difference"]) for line in proof["lines"]] == [-200, 225]
+    line = proof["lines"][1]
+    assert line["product"] == "Planung!D3"
+    assert [(p["target"], p["money"]) for p in line["inputs"]] == [
+        ("Planung!B3", False),
+        ("Planung!C3", True),
+    ]
+    assert float(line["before"]) == 600 and float(line["after"]) == 825
+    assert not compare([v for v in cells if v["anchor"] != "Planung!B4"])
+    for key, values in [
+        ("Planung!D3", {"numeric": 816}),
+        ("Planung!C4", {"unit": "$"}),
+        ("Planung!A3", {"raw": "Ein anderer Posten"}),
+        ("Planung!D5", {"numeric": 3326}),
+        ("Planung!D4", {"raw": "=C4*B4"}),
+        ("Planung!D2", {"numeric": None}),
+    ]:
+        assert not compare([dict(v, **values) if v["anchor"] == key else v for v in cells])
 
 
 def test_only_unchanged_own_private_calculation_can_be_extended_after_reimport():

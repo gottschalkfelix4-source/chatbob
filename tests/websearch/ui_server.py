@@ -144,6 +144,7 @@ def run(root):
             "# Stadtpark Neustadt\n\n## Ausstattung\n\n| Bereich | Bänke | Quelle |\n|---|---:|---|\n"
             "| Schwanenteich | 7 | [1] |\n| Rosengarten | 5 | [1] |\n| Wiese | 3 | [1] |\n"
         )
+        workbook = not evidence and "Kosten.xlsx" in messages[-1]["content"]
         yield Chunk(draft if files else "Der Stadtpark" if evidence else "Vier")
         await attempt.hold("writing")
         yield Chunk(
@@ -151,6 +152,8 @@ def run(root):
             if files
             else " hat sieben blaue Bänke [1]."
             if evidence
+            else " Stück stehen in Planung!B3."
+            if workbook
             else " ist die Summe.",
             {"prompt_tokens": 60, "completion_tokens": 9},
             "stop",

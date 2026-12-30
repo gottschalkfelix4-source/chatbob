@@ -1,0 +1,6 @@
+# Used last by the local smoke test. Keep the app off the public network.
+services:
+  app:
+    networks: !override [private, speech]
+  voice:
+    image: ${COMPOSE_PROJECT_NAME}-voice:local

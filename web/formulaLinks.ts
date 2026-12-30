@@ -6,9 +6,9 @@ type Edge = { target: string; via: string; input: boolean; cell?: Obj };
 
 // References are reported by the bounded server calculator after a successful
 // evaluation. Neither formulas nor cached Excel results are interpreted here.
-function point(value: string): Point | undefined {
+export function point(value: string): Point | undefined {
   const pos = value.lastIndexOf("!");
-  if (pos <= 0 || pos > 31) return;
+  if (pos <= 0 || Array.from(value.slice(0, pos)).length > 31) return;
   const m = /^([A-Z]{1,2})([1-9]\d{0,4})$/.exec(value.slice(pos + 1));
   if (!m) return;
   const x = Array.from(m[1]).reduce((n, c) => 26 * n + c.charCodeAt(0) - 64, 0),

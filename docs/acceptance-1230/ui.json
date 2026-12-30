@@ -1,0 +1,33 @@
+{
+  "at": "2026-12-30T12:13:08.149Z",
+  "browser": "161.0.8219.4",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "units": "ms",
+  "modelDialog": {
+    "n": 20,
+    "p50": 27.3,
+    "p95": 32,
+    "max": 32.3
+  },
+  "workbookTotal": {
+    "n": 20,
+    "p50": 212.9,
+    "p95": 239.2,
+    "max": 255.7
+  },
+  "workbookValidationAndNetwork": {
+    "n": 20,
+    "p50": 64,
+    "p95": 84.3,
+    "max": 88.8
+  },
+  "workbookAfterValidation": {
+    "n": 20,
+    "p50": 31.9,
+    "p95": 38.4,
+    "max": 41.3
+  }
+}

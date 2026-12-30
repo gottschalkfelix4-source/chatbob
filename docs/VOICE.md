@@ -9,6 +9,18 @@
 
 [Desktop mit Arbeitsmappe](screens/desktop/voice.png) · [360 px breiter Bildschirm](screens/mobile/voice.png)
 
+### Den erkannten Text vor dem Senden prüfen
+
+Wenn Beträge, Namen oder Termine genau stimmen müssen, aktiviere unter **Einstellungen → Sprache** die Option **Sprachtext vor dem Senden prüfen**. Speichere die Einstellung und starte den klassischen Sprachchat. Die Option ist pro Konto zunächst ausgeschaltet.
+
+1. Markiere für einen Excel-Auftrag zum Beispiel **Planung!D2:D4** und sprich deinen Satz. Die Aufnahme pausiert nach der Erkennung. Prüfe den Bereich und korrigiere den Text, zum Beispiel „Hebe im markierten Bereich Werte über 625,50 € grün hervor.“
+2. **Neu sprechen** verwirft den Text und schaltet das Mikrofon wieder frei. **Text bestätigen** verwendet den angezeigten Text. Die Eingabetaste fügt eine neue Zeile ein. Beim Auflegen verfällt der unbestätigte Text. Wechselt die Markierung vor der Bestätigung, sprich den Auftrag für die neue Auswahl erneut.
+3. Für eine [Excel-Regel](DOCUMENT-CHECKS.md#excel-regel-für-einen-schwellenwert) prüfst du danach noch den Änderungsvorschlag. Erst **Annehmen → Version speichern** legt die nächste Fassung an. Für einen Termin bestätigst du den Zeitplan gesondert.
+
+**Achte auf das Änderungsziel.** Hast du C3 markiert und der Erkenner liefert „Erhöhe alle Preise“, erscheint [Nicht auf eine Auswahl begrenzt](screens/selection/voice-unbound.png). Bei einem Änderungsauftrag für dieselbe Datei pausiert Chatbob auch ohne die allgemeine Textprüfung, wenn das Ziel von deiner bewussten Markierung abweicht. Korrigiere den Text, bis unter **Änderungsziel** die gewünschte Stelle erscheint, oder nimm den Satz neu auf. Prüfe bei einer absichtlichen Erweiterung, ob das Modell mehr Inhalt aus der Datei erhalten darf.
+
+Der konfigurierte Erkennungsdienst hat die Aufnahme zu diesem Zeitpunkt bereits verarbeitet. Das Textmodell erhält den Auftrag erst nach der Bestätigung. Solange du den Text prüfst, ist die Mikrofonspur deaktiviert. Der Browser kann das Gerät weiterhin als belegt anzeigen. **Auflegen** gibt es frei. Die Option verändert weder das Diktat noch den direkten Echtzeitdialog.
+
 ### Wenn die Aufnahme nicht startet
 
 Drücke einmal auf **Diktieren** oder **Sprachchat**. Während der Browser die Freigabe prüft, zeigt die Fokusansicht „Warte auf Mikrofon“. Du kannst bereits auflegen. Eine nachträgliche Freigabe öffnet das Gespräch dann nicht wieder. Bei einem Fehler bleibt das Eingabefeld für Text nutzbar.
@@ -58,7 +70,9 @@ Unter einer unterbrochenen Antwort lässt sich aufklappen, was ungefähr abgespi
 
 Öffne die Arbeitsmappe im privaten Chat mit einem Modell und markiere eine Zelle. Starte den klassischen Sprachchat und sage beispielsweise „Erhöhe die markierte Zelle um zehn Prozent“. Du kannst auch eine einzelne Adresse wie „Setze Zelle C drei auf 165“ nennen. Bei einer eindeutigen Adresse verwendet Chatbob das sichtbare Blatt. Für einzelne Buchstaben versteht es zusätzlich zu Ziffern deutsche und englische Zahlwörter von eins bis zwanzig.
 
-Bei einer geänderten Auswahl während der Erkennung wiederhole den Auftrag. Vor dem Übernehmen prüfst du die vorgeschlagenen Werte. **Annehmen** und **Version speichern** sichern die Änderung. Ein gesprochenes „Ja“ genügt dafür nicht. In einem Test mit der Beispielmappe Kosten.xlsx stieg der Wert in C3 von 150 auf 165 und die Gesamtsumme von 3.300 auf 3.360. Die Tests verwenden eine simulierte Aufnahme und feste Erkennungstexte. Sie prüfen den Weg vom Transkript bis zur gespeicherten Datei. Die Erkennungsqualität deines Mikrofons und Sprachdienstes kann abweichen.
+Wählst du in **Kosten.xlsx** bewusst **Planung!C3** aus, gilt „Erhöhe nur den Speicherpreis um zehn Prozent. Lass alle Formeln stehen.“ für diese Zelle. Die Startposition A1 zählt dafür nicht als bewusst getroffene Auswahl. Für mehrere Zellen nenne den Bereich oder sprich von der markierten Auswahl. Wechselt die Markierung während der Erkennung, wiederhole den Auftrag.
+
+Im [Vergleich](screens/selection/voice-price-draft.png) steigt der Einzelpreis von 150 € auf 165 €. Vier Stück erhöhen die Gesamtkosten um 60 € auf 3.360 €. **Verwerfen** lässt die bisherige Fassung bestehen. **Annehmen → Version speichern** sichert die Änderung. Ein gesprochenes „Ja“ genügt dafür nicht. Die [Teststrecke](VOICE-CHECKS.md) verwendet synthetisches Audio, einen festen Textanbieter und für die lokale Erkennung Vosk. Die Genauigkeit mit deinem Mikrofon kann abweichen.
 
 Auf dem lokalen Netzwerk benötigt der Browser für die Mikrofonfreigabe normalerweise eine vertrauenswürdige HTTPS-Adresse. Die direkte HTTP-Adresse des Unraid-Servers eignet sich für die Texteingabe.
 
@@ -74,10 +88,40 @@ docker compose -f compose.yaml -f deploy/voice/compose.yaml ps
 
 Der Dienst besitzt selbst keine Anmeldung. Nie einen Port dafür im LAN oder Internet veröffentlichen. Er braucht keine persistenten Daten. Das Dateisystem ist schreibgeschützt, temporäre Daten liegen im begrenzten Arbeitsspeicher. Es gibt keine GPU-Abhängigkeit.
 
-* In **Verwaltung → Verbindungen** bei Bedarf interne Ziele für Administratoren zulassen. Neue gemeinsame Verbindung mit Basis-URL `http://voice:8189/v1` anlegen. „Internes Netzwerkziel“ aktivieren, den internen Zugriff bestätigen und externe Weiterleitung ausgeschaltet lassen. Kein Schlüssel. Bei geänderter Container-IP die Adresse erneut überprüfen und speichern.
-* In **Verwaltung → Dienste** die Verbindung für Spracherkennung mit Modell-ID `vosk-small` und für Sprachausgabe mit `espeak-ng` zuordnen. Als Stimme eignen sich `de`, `de+f3`, `de+m3`, `en-us`, `en-us+f3` und `en-us+m3`. `en` ist Englisch, `alloy` ein Alias für `de`. Diese IDs sind keine Chatmodelle.
+### Sprachdienste verbinden und prüfen
+
+1. Öffne als Administrator **Verwaltung → Verbindungen → Lokale Sprache**. Das Fenster zeigt das Ziel `http://voice:8189/v1` und die freien Dienstplätze. Der eigene Docker-Dienst braucht keinen Schlüssel. Die externe Weiterleitung bleibt ausgeschaltet.
+2. Erlaube interne Ziele für Administratoren, falls das in deiner Installation gewünscht ist. Prüfe den Hostnamen und die aufgelösten Adressen und bestätige das Ziel. Wähle **Speichern und prüfen**. Dieser Schritt ruft nur die Modellliste ab. Eine geänderte Containeradresse erfordert eine neue Freigabe.
+3. Das aktuelle Sprachimage meldet `vosk-small` für die Erkennung und `espeak-ng` für die Ausgabe. Die Verwaltung belegt nur freie Plätze. Bereits verwendete Ziele bleiben erhalten. Bei einem älteren Image oder einer bestehenden Verbindung kannst du unter **Dienste** die beiden Zuordnungen einzeln prüfen oder ändern. Diese Dienste erzeugen keine Chatantworten.
+4. Öffne die Verbindung und wähle **Sprachdienste prüfen**. Die Schaltfläche erscheint, wenn dein Konto auf beide Dienste derselben lokalen Verbindung mit den Standardrouten zugreifen kann. Prüfe den Beispielsatz auf Deutsch oder Englisch und starte die Probe. Zwei Aufrufe zählen zum Sprachkontingent. Der Browser zeigt die Laufzeiten, den erkannten Wortlaut und etwaige Unterschiede an. Die Wiedergabe startest du selbst. Dafür ist kein Mikrofon nötig. Beim Schließen wird die lokale Hörprobe freigegeben.
+
+Als Stimme eignen sich `de`, `de+f3`, `de+m3`, `en-us`, `en-us+f3` und `en-us+m3`. `en` ist Englisch, `alloy` ein Alias für `de`.
+
 * Für ein vollständig lokales Gespräch zusätzlich ein lokales Textmodell und „Nur lokal“ wählen. Beispielsweise kann ein getrennt betriebener, OpenAI-kompatibler Textserver Chatantworten liefern. Ein externer Synthesedienst bleibt im lokalen Modus gesperrt. Ist nur die Ausgabe gesperrt oder ausgefallen, funktioniert der Textdialog weiter.
 * Für Mikrofonzugriff einen sicheren Browserkontext über HTTPS oder localhost verwenden. Eine HTTP-Adresse im LAN reicht nicht. Browser müssen [AudioWorklet](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorklet) unterstützen. Bei belegtem Gerät andere Aufnahmen beenden, bei blockiertem Zugriff die Website-Berechtigung überprüfen. Gerätelisten können vor der ersten Freigabe unvollständig sein.
+
+### Whisper als zweite lokale Erkennung
+
+Für die [Windows-Vorschau](../README.md#getrennte-vorschau-unter-windows) kannst du Whisper zusätzlich zum normalen Vosk-Dienst starten. Die erste Variante ergänzt nur die Erkennung. Die zweite startet außerdem das [lokale Textmodell](LOKALES-MODELL.md). Wähle einen der beiden Befehle.
+
+```powershell
+.\Vorschau-Chatbob.ps1 -MitWhisper
+.\Vorschau-Chatbob.ps1 -MitWhisper -MitTextmodell
+```
+
+1. Sichere offene Änderungen vor dem Wechsel der Startvariante. Der erste Build lädt zusätzlich den Compiler, die Quellen und rund 190 MB Modellgewichte. Der zusätzliche Dienst verwendet die CPU, darf bis zu drei Kerne und 2.200 MiB Speicher nutzen und hat keinen veröffentlichten Port.
+2. Öffne **Verwaltung → Verbindungen → Lokale Sprache mit Whisper**. Prüfe [das Ziel](screens/selection/whisper-360.png) `http://whisper:8189/v1` und gib es nur frei, wenn es zum eigenen internen Compose-Netz gehört. **Speichern und prüfen** ruft die Modellliste ab und belegt freie Plätze mit `whisper-small` und `espeak-ng`.
+3. Sind Vosk oder ein anderer Dienst bereits eingerichtet, bleiben die bestehenden Ziele erhalten. Zum Wechsel unter **Dienste** die **Spracherkennung** der Verbindung **Chatbob Whisper** und das Modell `whisper-small` wählen. Für die [gemeinsame Hörprobe](screens/selection/whisper-check.png) auch **Sprachausgabe** dieser Verbindung und `espeak-ng` zuordnen. Das verändert die zentralen Sprachdienste. Prüfe die Zugriffsrechte der betroffenen Konten. Ein Wechsel zu Vosk erfolgt entsprechend über **Chatbob Sprache** mit `vosk-small`.
+4. Für deutsche Excel-Aufträge im Sprachbalken **Deutsch** wählen. Bei mehreren Sätzen unter **Einstellungen → Sprache** die **Pause bis Satzende** ausprobieren. 1.200 ms funktionierten mit unserer synthetischen Teststimme. Beim voreingestellten Wert von 750 ms endete die Aufnahme schon vor dem zweiten Satz. Aktiviere **Sprachtext vor dem Senden prüfen**. Prüfe insbesondere Beträge und Zelladressen.
+5. Vor einem Wechsel zurück zum Betrieb ohne Whisper die Dienste neu zuordnen, dann die Vorschau mit `.\Vorschau-Chatbob.ps1 -Aktion Stopp` anhalten und ohne `-MitWhisper` starten. Ein laufender Zusatzdienst bleibt bei erneutem Start erhalten. Die App wechselt bei einem Ausfall nicht selbstständig zu Vosk oder einem externen Ziel.
+
+Für eigene Compose-Installationen die [Whisper-Erweiterung](../deploy/voice/whisper.yaml) zusätzlich zu den bisherigen Dateien verwenden. Der Build benötigt BuildKit und Compose mit benannten Build-Kontexten. Das optionale Image baut auf dem Sprachimage derselben Installation auf. Sein Dienst hat ein eigenes internes Netzwerk mit der App, ein schreibgeschütztes Dateisystem und keine Datenvolumes. Die Beispielkonfiguration startet Whisper nach einem Docker-Neustart nur auf Anforderung.
+
+```sh
+docker compose -f compose.yaml -f deploy/voice/compose.yaml -f deploy/voice/whisper.yaml up -d --wait --build
+```
+
+Der [Adapter](../deploy/voice/whisper_local.py) übergibt neu erstelltes PCM-WAV über die Standardeingabe an whisper.cpp. Er liest das Transkript direkt aus der Standardausgabe. Die Erkennung erfolgt pro Aufnahme in einem eigenen Prozess. Bei kurzen Aufnahmen wird nur das benötigte Zeitfenster mit etwas Rand verwendet. Die automatische Sprachwahl kann bei kurzen Sätzen fehlschlagen. Liegt die erkannte Sprache außerhalb von Deutsch und Englisch, bleibt der Text leer. Bei Stille wird keine Modellanfrage ausgeführt. [Messergebnisse und Grenzen](VOICE-CHECKS.md#vergleich-der-lokalen-erkennung)
 
 ### Bestandteile und Netzwerk
 
@@ -86,10 +130,11 @@ Der Dienst besitzt selbst keine Anmeldung. Nie einen Port dafür im LAN oder Int
 | Python 3.12 auf Debian Trixie | CPU-Dienst. Python 3.12 enthält den hier verwendeten PCM-Konverter. Ein Upgrade auf 3.13 oder neuer braucht einen Ersatz. |
 | [Vosk 0.3.45](https://pypi.org/project/vosk/0.3.45/) | Lokale Erkennung, Apache-2.0. WAV wird intern auf [16 kHz, Mono, 16 Bit](https://alphacephei.com/vosk/install) umgerechnet. |
 | [Vosk small DE und EN-US 0.15](https://alphacephei.com/vosk/models) | Zwei Apache-2.0-Modelle. Der Build lädt die Archive und prüft ihre SHA-256-Werte in [fetch_models.py](../deploy/voice/fetch_models.py). |
+| [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6) und [Whisper Small Q5_1](https://huggingface.co/ggerganov/whisper.cpp) | Freiwillige CPU-Variante. [Laufzeit](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/LICENSE) und [Modell](https://github.com/openai/whisper#license) unter MIT. [Build](../deploy/voice/whisper.Dockerfile) mit festem Quellstand, Prüfsummen und Lizenztexten im Image. |
 | [eSpeak NG](https://github.com/espeak-ng/espeak-ng) | Synthetische Sprachausgabe, GPL-3.0 oder neuer. [Aufruf](https://manpages.debian.org/trixie/espeak-ng/espeak-ng.1.en.html) über Klartext auf stdin. Getestet mit 1.52.0. |
 | FastAPI, Uvicorn, python-multipart | HTTP-Adapter. Versionen, transitive Pakete und Hashes im [Lockfile](../deploy/voice/requirements.txt). |
 
-Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien und Modellarchive von alphacephei.com benötigt. Der laufende Dienst verarbeitet Anfragen nacheinander. Er benötigt keine Internetverbindung. `GET /health` prüft die geladenen Modelle. `GET /v1/models` listet ihre Dienst-IDs. `POST /v1/audio/transcriptions` akzeptiert Multipart mit `model`, `file` und optional `language`. Die lokale Komponente akzeptiert nur Mono-PCM-WAV, 16 Bit, 8–96 kHz, maximal 240 Sekunden. `POST /v1/audio/speech` erwartet JSON mit `model`, `input`, `voice`, `speed` und `response_format=wav`.
+Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien und Modellarchive von alphacephei.com benötigt. Der laufende Dienst verarbeitet Anfragen nacheinander. Er benötigt keine Internetverbindung. `GET /health` meldet die Bereitschaft des Dienstes. Bei Vosk lädt er die Modelle beim Start, bei Whisper prüft er Programm und Modellgröße. Ob die Erkennung funktioniert, zeigt die Hörprobe. `GET /v1/models` listet ihre Dienst-IDs. `POST /v1/audio/transcriptions` akzeptiert Multipart mit `model`, `file` und optional `language`. Die lokale Komponente akzeptiert nur Mono-PCM-WAV, 16 Bit, 8–96 kHz, maximal 240 Sekunden. `POST /v1/audio/speech` erwartet JSON mit `model`, `input`, `voice`, `speed` und `response_format=wav`.
 
 ### Vertraulichkeit, Abbruch und Grenzen
 
@@ -99,7 +144,7 @@ Beim Build werden die Python- und Debian-Pakete, das Basisimage, PyPI-Dateien un
 * Anfragen enthalten das bestätigte Ziel, die Verbindungsrevision, das Dienstmodell und die betroffenen Ressourcen. Der Server prüft Berechtigung und lokale Bindung vor der Weitergabe, während des Wartens und vor Rückgabe. Pro Host serialisiert der Server die Aufrufe. Bei gemeinsamem Host kann die erste Synthese deshalb bis zum Ende eines laufenden Chatstreams warten. Bei getrennten Zielen startet sie schon mit dem ersten passenden Satz.
 * Ein Stopp beendet die Wiedergabe lokal, verwirft vorgemerkte Abschnitte und bricht laufende Anfragen ab. Bei einem Sprachturn erhält der betroffene Beitrag eine Schätzung der bereits abgespielten Zeichen. Das ist keine Messung des tatsächlich Gehörten. Bereits versandte Aufträge können extern weiterlaufen. Satzweise Ausgabe überspringt erkannte Codeblöcke, URLs und Tabellen. Mikrofon- und Aufnahmefehler lassen die Texteingabe verfügbar.
 * Chatwechsel, Abmeldung, Verlassen der Seite, Ausblenden des Chats und Verbindungsabbruch schließen den Audiokontext und [stoppen die Aufnahme](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrack/stop). Eine verspätete Berechtigung wird verworfen. Wiederverbinden startet keine Aufnahme. Im schmalen Layout beendet der Wechsel zur alleinigen Dokumentansicht den Sprachchat. Am Desktop lassen sich Dokument und Sprachbalken parallel nutzen.
-* Die Erkennung nutzt einen Pegelschwellwert und die Echounterdrückung des Browsers. Bei starker Rückkopplung, Dialekt oder Lärm Headset oder Sprechtaste verwenden. Die automatische Sprachwahl vergleicht die Wortkonfidenz über die abgedeckte Sprechzeit der beiden verfügbaren Modelle. Bei fast gleichen Ergebnissen ziehen wir häufige Funktionswörter beider Sprachen hinzu. Mischsprache, Akzente, Namen und Fachbegriffe bleiben fehleranfällig.
+* Die Erkennung nutzt einen Pegelschwellwert und die Echounterdrückung des Browsers. Bei starker Rückkopplung, Dialekt oder Lärm Headset oder Sprechtaste verwenden. Die automatische Sprachwahl von Vosk vergleicht die Wortkonfidenz über die abgedeckte Sprechzeit der beiden verfügbaren Modelle. Bei fast gleichen Ergebnissen ziehen wir häufige Funktionswörter beider Sprachen hinzu. Mischsprache, Akzente, Namen und Fachbegriffe bleiben fehleranfällig.
 * [Direkte Echtzeitgespräche über WebSocket](REALTIME.md) lassen sich unabhängig vom hier beschriebenen Sprachdienst aktivieren. Sie verwenden eine eigene serverseitige Verbindung pro Gesprächsrunde.
 * Minutenkontingente berücksichtigen die tatsächliche Mikrofonlaufzeit pro Aufruf und Schätzungen für Sprachausgabe. Ist ein Minutenlimit aktiv, müssen auch hochgeladene Audiodateien als prüfbares PCM-WAV vorliegen. Ein hartes Kostenlimit blockiert Anfragen mit unbekanntem Preis.
 

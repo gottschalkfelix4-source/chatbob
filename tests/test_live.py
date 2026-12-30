@@ -5,6 +5,7 @@ import os
 import pytest
 
 from .helpers import ok, provider, start
+from .local_workbook import check_explanation
 from .test_chat import finish, question
 
 pytestmark = pytest.mark.skipif(not os.getenv("CHATBOB_TEST_KEY"), reason="Real provider explicitly opt-in")
@@ -76,7 +77,7 @@ def test_live_office():
             parent=result["id"],
         )
         why = send_live(a, follow)
-        assert all(term in why["text"] for term in ("150", "165", "60")), why["text"][:150]
+        check_explanation(why["text"])
         assert why["meta"]["context"][0]["rev"] == 2
         proof = why["meta"]["context"][0]["difference"]
         assert (

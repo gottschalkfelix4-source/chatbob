@@ -1,5 +1,25 @@
 # Chatbob · Arbeitsstand
 
+## 0.9.0
+
+- **[Interaktiver Browser](docs/BROWSER.md)** unter Entdecken. Jede Sitzung bekommt ein leeres Profil. Freigegebene HTTPS-Seiten lassen sich mit Tastatur und Maus bedienen. Die Zieladresse und einmalige Freigaben bleiben außerhalb des Seitenbildes sichtbar. Passwörter bleiben im Eingabefeld verdeckt. Für Weiterleitungen, Seitenabrufe und Formularversand entscheidest du einzeln.
+- **[Unraid-Update](docs/UNRAID.md#update-auf-090)** für Web und Office. Für die interaktive Anmeldung kommt ein eigener, netzloser Browser-Container mit Sandbox hinzu. Bisher freigegebene Domains bleiben auf Lesen beschränkt. Ein Zugriff über HTTPS oder eine lokale Verbindung ist erforderlich.
+
+- **Office** unterstützt Gestaltung für eine einzelne Markierung, etwa einen Satz in Word, einen Excel-Bereich oder ein Textfeld in PowerPoint. Der Vergleich zeigt den gewählten Bereich.
+- **Excel** zeigt den Rechenweg über mehrere Blätter und Versionen. [Bedingte Formatierung](docs/DOCUMENT-CHECKS.md#excel-regel-für-einen-schwellenwert) lässt sich manuell oder im Chat anlegen. Die gespeicherte Regel reagiert in Excel weiter auf geänderte Werte.
+- **Gezielte Bearbeitung** beschränkt den übergebenen Inhalt aus der aktuellen Datei auf die ausgewählten Zellen, die Textstelle, den Absatz oder das Folienobjekt. Der übrige freigegebene Chatverlauf kann bereits Dateiinhalte enthalten.
+- **Aufgaben** können [eine ausgewählte Stelle überwachen](docs/TASKS.md#eine-markierung-überwachen). Ein Hinweis öffnet die geprüfte Fassung, auch wenn seitdem weitergearbeitet wurde. Bei der [Rücksicherung](docs/UPGRADE-CHECKS.md) verhindern Zeitstempel und Prüfsumme, dass ein Verweis eine andere Fassung mit derselben Nummer öffnet. Ist der Vergleichsstand unklar, pausiert die Überwachung.
+- **Lokales Textmodell** ergänzt die Windows-Vorschau auf Wunsch mit [Qwen3 4B über Ollama](docs/LOKALES-MODELL.md). Die erste Freigabe gilt nur für das einrichtende Konto. Im Test bestätigte die Berechnung neben der Modellantwort den Preisanstieg von 150 auf 165 € bei vier Stück.
+- **Lokale Sprache** lässt sich in der Verwaltung über eine eigene Vorlage einrichten. Die Hörprobe vergleicht den Satz von eSpeak NG mit dem erkannten Wortlaut. Zusätzlich zu Vosk steht über `-MitWhisper` eine zweite lokale Erkennung bereit. Im [Vergleich mit 27 synthetischen Aufnahmen](docs/VOICE-CHECKS.md#vergleich-der-lokalen-erkennung) erkannte Whisper 26 und Vosk 19 Sätze vollständig. Bereits belegte Dienstplätze bleiben unverändert.
+- **Sprachchat** kann nach jedem Satz pausieren. Unter [Einstellungen → Sprache](docs/VOICE.md#den-erkannten-text-vor-dem-senden-prüfen) aktivierst du die Korrektur vor dem Versand. Weicht das Änderungsziel in derselben Datei von deiner Auswahl ab, pausiert die Aufnahme auch ohne diese Einstellung. Ein Wechsel der Markierung macht einen ausstehenden Sprachtext ungültig. Auch Firefox erkennt eine Pause bei ausbleibendem Eingangskanal.
+- **Freigabe zum Ansehen** öffnet die Tabelle ohne Bearbeitungsentwurf. Die Ansicht blendet das Anhängen an den Chat und die Tabellenanalyse aus, wenn die Freigabe zum Verwenden fehlt. Der [Zwei-Konten-Test mit Qwen3 und Whisper](docs/WORKDAY.md#die-kurze-frage-und-ein-zweites-konto) prüft auch den Widerruf bei geöffneter Datei.
+- **Vorschau unter Windows** startet über [Vorschau-Chatbob.ps1](Vorschau-Chatbob.ps1) auf Port 8188. Die vorhandene Installation behält ihre Daten und Portbindung.
+- **Entwürfe** zeigen „Entwurf gesichert“ erst nach der Zustimmung des Servers zur aktuellen Eingabe. [Wiederherstellung nach einer verlorenen Antwort](docs/DOCUMENT-CHECKS.md#entwurf-beim-tippen-und-verbindungsausfälle) und Eingaben mit führenden und abschließenden Leerzeichen wurden in drei Browsern geprüft.
+- **Bedienung** lädt den Arbeitsbereich erst nach der Anmeldung. Verlinkte Quellen behalten beim Einblenden der Antwort den Tastaturfokus. [Excel ohne Modell ausprobieren](docs/START.md#excel-ohne-modell-ausprobieren)
+- **Betrieb** bleibt bei Schema 3. Web und Office zusammen auf 0.9.0 aktualisieren. Die [Anleitung](docs/UNRAID.md) erklärt Sicherung, Rückweg und den optionalen Browser.
+
+Die [Abnahme](docs/ABNAHME.md) und die [aktuellen Bildschirmbilder](docs/BILDER.md) dokumentieren die getesteten Abläufe. Der [Excel-Test](docs/WORKDAY.md#mit-einem-eigenen-lokalen-modell-prüfen) lief lokal auf der CPU. Bei beiden synthetisch gesprochenen Fragen mussten einzelne Wörter oder Zahlen vor der Bestätigung korrigiert werden. Die Prüfung mit echten Mikrofonen steht aus.
+
 ## 0.8.1
 
 - **Office-Folgeaufträge** wie „Mach die Formatierung schön“ beziehen sich im Einzelchat auf die zuletzt gespeicherte Excel-, Word- oder PowerPoint-Datei, wenn das Ziel eindeutig ist. Auch nach dem Schließen der Vorschau kannst du weiterarbeiten.

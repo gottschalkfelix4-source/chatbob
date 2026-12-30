@@ -1,5 +1,26 @@
 # T27 · Upgrade, Rückfall und Wiederherstellung
 
+## Von 0.8.1 auf 0.9.0 am 30. Dezember 2026
+
+**T27 im lokalen Linux-Container bestanden.** Der [Prüftreiber](../tests/ops_upgrade.py) lud die Serverquellen aus dem Release-Commit `e972dea87c41929d6e120668de68a1f9b9c6556b`. Das lokal gebaute Web-Image `sha256:73d0573df13632509bf3d0db78cbd6d1756d147d323a1181e7b0ad741d434dee` meldete 0.9.0. Beide Stände verwendeten Schema 3. Die lokale Image-ID unterscheidet sich durch die Build-Metadaten vom später in GitHub Actions erzeugten Image. Der optionale Browser benötigt kein Datenbank-Upgrade.
+
+1. Der Ausgangsstand legte zwei Benutzer, ein Administrationskonto, zwei Excel-Versionen, eine Freigabe, einen Chat, drei Erinnerungen, eine wiederkehrende Aufgabe und drei Sicherungen an.
+2. Der Kandidat übernahm diese Daten und startete ein zweites Mal. Datei, Rechte, Profil, Quelle und Aufgabe blieben intakt. Beim Rückfall auf die getrennte Kopie vor dem Upgrade konnte 0.8.1 beide Excel-Versionen lesen. Die Zustellung blieb dort angehalten.
+3. Die aktuelle Sperr- und Löschrichtlinie galt in allen vier Kombinationen aus alter und neuer Sicherung sowie laufender und offline neu aufgebauter Instanz. Gelöschte Inhalte kehrten nicht zurück. Der Test fand keine doppelten Zustellungen. Nur die jeweiligen Besitzer sahen ihre getrennten EUR- und USD-Buchungen.
+
+Der Lauf verwendete SQLite 3.46.1 in einem Container ohne Netzwerkzugriff oder eingehängte Hostverzeichnisse. Der Starlette-Testclient gab eine Abkündigungswarnung für den bisherigen HTTP-Testadapter aus. Die Versionsprobe benötigt die lokale Git-Historie und das gebaute Vorschau-Image.
+
+```powershell
+uv run --frozen python -m tests.ops_upgrade --source-commit e972dea87c41929d6e120668de68a1f9b9c6556b --candidate-image chatbob-vorschau-web:local
+uv run --frozen pytest -q tests/test_ops_restore.py tests/test_task_selection.py
+```
+
+### Dateiverweise nach wiederholter Rücksicherung
+
+Die [ergänzenden Tests](../tests/test_ops_restore.py) erzeugten nach einem Rückfall zwei verschiedene v2 derselben Datei. Ein alter Aufgabenlauf konnte dadurch eine fremde Preisänderung unter derselben Versionsnummer öffnen. Bei der Wiederherstellung prüft Chatbob nun Datei-ID, Versionsnummer, Erstellungszeit und Prüfsumme gemeinsam. Der verschlüsselte Richtlinienstand enthält dafür nur die benötigten Versionsnachweise. Der Test prüft auch den Fall einer älteren Richtlinie ohne diese Nachweise. Ungültige Links verschwinden und eine Überwachung ohne nachweisbaren Vergleichsstand pausiert. Das laufende Datenbankschema behält keine zusätzliche Nachweistabelle.
+
+Der [Betriebstest](OPERATIONS-TESTS.md) prüft den Gegenfall mit vollständig übereinstimmenden Nachweisen. Die Überwachung kann fortfahren und liefert für eine Änderung genau einen Hinweis.
+
 ## Linux-Probe von 0.7.1 auf 0.8.0 am 29. Dezember 2026
 
 **T27 bei der Versionsabnahme bestanden.** Der [Prüftreiber](../tests/ops_upgrade.py) lud die Serverquellen von 0.7.1 aus dem lokalen Release-Commit `b249f1f96391aef0210906fc94b8cad0ba2cdee6` und die von 0.8.0 aus dem Arbeitsbaum. Beide Fassungen meldeten beim Start die erwartete Version und verwendeten Schema 3. Der Abnahmelauf nach der letzten Streaming-Korrektur dauerte 44,74 Sekunden bei höchstens einer CPU und 1 GiB Arbeitsspeicher. Er umfasste auch die Änderungen an den Tabellenberechnungen und der Anbieterdiagnose. Der Nachweis gilt für die Serverquellen auf derselben Linux-Laufzeit. Ein später veröffentlichtes Image ist gesondert zu prüfen.

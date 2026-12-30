@@ -174,7 +174,7 @@ function LibraryView({
     await invalidate("items");
   }
   function open(o: Item) {
-    if (trash) return;
+    if (trash || (attach && !o.actions?.includes("use"))) return;
     if (attach) {
       h.attach(o);
       h.close();
@@ -313,7 +313,15 @@ function LibraryView({
                   onChange={(e) => check(o, e.target.checked)}
                 />
               )}
-              <button className="grow" onClick={() => open(o)} disabled={trash}>
+              <button
+                className={
+                  attach && !o.actions?.includes("use")
+                    ? "grow restrictedFile"
+                    : "grow"
+                }
+                onClick={() => open(o)}
+                disabled={trash || (attach && !o.actions?.includes("use"))}
+              >
                 <KindIcon ext={o.meta.ext} />
                 <div className="entryName">
                   {grid && o.meta.type === "image" && (
@@ -324,6 +332,15 @@ function LibraryView({
                     />
                   )}
                   <FileDetails o={o} compact={attach} />
+                  {attach && !o.actions?.includes("use") && (
+                    <small className="fileRestriction">
+                      <Lock aria-hidden size={14} />
+                      {t(
+                        "Für den Chat nicht freigegeben",
+                        "Not shared for use in chat",
+                      )}
+                    </small>
+                  )}
                 </div>
               </button>
               {trash ? (
@@ -337,9 +354,11 @@ function LibraryView({
                   {t("Wiederherstellen", "Restore")}
                 </Action>
               ) : attach ? (
-                <Icon label={t("Anhängen", "Attach")} onClick={() => open(o)}>
-                  <Plus />
-                </Icon>
+                o.actions?.includes("use") && (
+                  <Icon label={t("Anhängen", "Attach")} onClick={() => open(o)}>
+                    <Plus />
+                  </Icon>
+                )
               ) : (
                 <>
                   {!grid && <span className="tag">{readyState(o)}</span>}

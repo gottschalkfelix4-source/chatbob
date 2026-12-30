@@ -81,7 +81,7 @@ def ports():
 
 
 class Stack:
-    def __init__(self, path, with_code=False):
+    def __init__(self, path, with_code=False, with_voice=False):
         self.project = "chatbob-ops-" + uuid4().hex[:12]
         self.ssl, self.pin = test_certificate(path / "tls")
         port, tls_port = ports()
@@ -112,6 +112,10 @@ class Stack:
         ]
         self.report = {"timestamp": dt.datetime.now(dt.UTC).isoformat(timespec="seconds")}
         self.optional = ("code",) if with_code else ()
+        self.addons = self.optional
+        if with_voice:
+            self.opts.extend(("-f", "deploy/voice/compose.yaml", "-f", "tests/ops_voice.yaml"))
+            self.addons += ("voice",)
         if with_code:
             self.opts.extend(("--profile", "code"))
         self.admin = {"email": "operator@example.test", "password": secrets.token_urlsafe(28)}
@@ -156,6 +160,12 @@ class Stack:
         assert config["services"]["office"]["network_mode"] == "none"
         if self.optional:
             assert config["services"]["code"]["network_mode"] == "none"
+        if "voice" in self.addons:
+            assert config["networks"]["speech"]["internal"]
+            assert set(config["services"]["app"]["networks"]) == {"private", "speech"}
+            speech = config["services"]["voice"]
+            assert set(speech["networks"]) == {"speech"} and not speech.get("ports")
+            assert speech["read_only"] and "ALL" in speech["cap_drop"]
         for service in ("app", "office", "tls", *self.optional):
             item = config["services"][service]
             assert item["read_only"] and item["user"] == "10001:10001" and "ALL" in item["cap_drop"]
@@ -168,9 +178,9 @@ class Stack:
         self.initialized = True
         print("Building isolated test stack", self.project, flush=True)
         started = time.monotonic()
-        self.compose("build", "--quiet", "app", "office", *self.optional, timeout=1800)
+        self.compose("build", "--quiet", "app", "office", *self.addons, timeout=1800)
         self.report["buildSeconds"] = round(time.monotonic() - started, 2)
-        for tag in ("web", "office", *self.optional):
+        for tag in ("web", "office", *self.addons):
             self.report["imagesBytes"][tag] = int(
                 self.docker(
                     "image", "inspect", self.project + "-" + tag + ":local", "--format", "{{.Size}}"
@@ -219,7 +229,7 @@ print(json.dumps(dict(uid=os.geteuid(),unexpectedAppFiles=0)))
 
     def stats(self, services=("app", "office", "tls")):
         result = {}
-        for service in (*services, *self.optional):
+        for service in (*services, *self.addons):
             values = self.compose(
                 "exec",
                 "-T",
@@ -242,7 +252,7 @@ print(json.dumps(dict(uid=os.geteuid(),unexpectedAppFiles=0)))
         assert re.fullmatch("chatbob-ops-[a-f0-9]{12}", self.project)
         # Compose omits volumes referenced only by services in inactive profiles.
         self.compose("--profile", "maintenance", "down", "--volumes", "--timeout", "15")
-        for tag in ("web", "office", *self.optional):
+        for tag in ("web", "office", *self.addons):
             self.docker("image", "rm", self.project + "-" + tag + ":local", check=False)
         assert not self.docker(
             "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=" + self.project
@@ -274,6 +284,50 @@ print(json.dumps(dict(uid=os.geteuid(),unexpectedAppFiles=0)))
             raise RuntimeError("Browser check failed: " + result.stderr[-1000:])
         self.report["browser"] = json.loads(result.stdout)
 
+    def local_speech(self, client):
+        print("Checking manual Excel work before setup and the local speech shortcut", flush=True)
+        result = subprocess.run(
+            ["node", "tests/ops_voice.mjs", self.url, self.pin],
+            input=json.dumps(self.admin),
+            cwd=ROOT,
+            env=self.env,
+            check=False,
+            capture_output=True,
+            timeout=75,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.returncode:
+            raise RuntimeError("First workbook or speech setup failed: " + result.stderr[-1000:])
+        self.report["speechSetup"] = json.loads(result.stdout)
+        catalog = client.get("catalog").raise_for_status().json()
+        assert not catalog["models"]
+
+        def route(kind):
+            slot = catalog["services"][kind]
+            assert not slot["external"]
+            return {"connection": slot["connection"], "connectionRev": slot["rev"], "model": slot["model"]}
+
+        wav = (
+            client.post(
+                "voice/tts", json={**route("tts"), "text": "Heute ist ein schöner Tag.", "voice": "de"}
+            )
+            .raise_for_status()
+            .content
+        )
+        assert wav.startswith(b"RIFF")
+        text = (
+            client.post(
+                "voice/stt",
+                files={"file": ("sample.wav", wav, "audio/wav")},
+                data={"language": "de", "scope": json.dumps(route("stt"))},
+            )
+            .raise_for_status()
+            .json()["text"]
+        )
+        assert "tag" in text.lower()
+        self.report["speechSetup"].update(germanKeyword=True, wavBytes=len(wav))
+
     def setup(self, client):
         ready = client.get("boot").raise_for_status()
         assert ready.json()["setup"]
@@ -301,7 +355,10 @@ print(json.dumps(dict(uid=os.geteuid(),unexpectedAppFiles=0)))
         assert workers["office"]["state"] == "ok"
         assert workers["code"]["state"] == ("ok" if self.optional else "absent")
         self.report["workers"] = workers
-        client.patch("admin/settings", json={"allowInternal": True}).raise_for_status()
+        if "voice" in self.addons:
+            self.local_speech(client)
+        else:
+            client.patch("admin/settings", json={"allowInternal": True}).raise_for_status()
         connection = (
             client.put(
                 "connections/new",
@@ -504,8 +561,49 @@ print(json.dumps(dict(audioBytes=len(audio),frameBytes=len(frame),pcmRate=16000,
                     "totalSeconds": round(total, 3),
                 }
 
+    def watch(self, client, oid):
+        tomorrow = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
+        body = {
+            "title": "Kontrolle",
+            "source": oid,
+            "sourceRev": 1,
+            "schedule": {
+                "anchor": "Planung!D5",
+                "changesOnly": True,
+                "zone": "UTC",
+                "start": tomorrow.replace(tzinfo=None).isoformat(timespec="minutes"),
+                "repeat": "daily",
+            },
+        }
+        plan = client.post("tasks/preview", json=body).raise_for_status().json()
+        task = client.put("tasks/new", json={**body, "preview": plan["preview"]}).raise_for_status().json()
+        client.post("tasks/" + task["id"] + "/now", json={"rev": task["rev"]}).raise_for_status()
+        assert client.get("notifications").raise_for_status().json() == []
+        return task
+
+    def check_watch(self, client, oid, task):
+        [restored] = client.get("tasks").raise_for_status().json()
+        assert restored["id"] == task["id"] and restored["next"] == task["next"]
+        assert restored["schedule"]["anchor"] == "Planung!D5"
+        assert restored["state"] == "active" and restored["runs"][0]["state"] == "baseline"
+        edit = {"base": 1, "changes": [{"target": "Planung!C3", "value": 165}], "ack": True}
+        client.post("files/" + oid + "/commit", json=edit).raise_for_status()
+        for _ in range(2):
+            client.post("tasks/" + task["id"] + "/now", json={"rev": task["rev"]}).raise_for_status()
+        [note] = client.get("notifications").raise_for_status().json()
+        assert note["file"]["id"] == oid and note["file"]["anchor"] == "Planung!D5"
+        assert note["comparedRev"] == 1 and note["sourceRev"] == 2
+        self.report["restoredWatch"] = {
+            "baselinePreserved": True,
+            "schedulePreserved": True,
+            "selectedTotalChanged": True,
+            "notificationsAfterTwoChecks": 1,
+        }
+
     def recover(self, client, file_check):
         print("Checking encrypted archives, rollback and re-authentication", flush=True)
+        oid, xlsx = file_check
+        task = self.watch(client, oid)
         secret, vault_secret = secrets.token_urlsafe(28), secrets.token_urlsafe(28)
 
         def ops(*args, pw=secret):
@@ -552,8 +650,8 @@ print(json.dumps(dict(audioBytes=len(audio),frameBytes=len(frame),pcmRate=16000,
         self.compose("up", "-d", "--wait", "--wait-timeout", "120", "--no-build", "app", "office", "tls")
         assert client.get("admin/backups").status_code == 401
         client.post("login", json=self.admin).raise_for_status()
-        oid, xlsx = file_check
         assert client.get("files/" + oid + "/download").raise_for_status().content == xlsx
+        self.check_watch(client, oid, task)
         status = client.get("admin/backups").raise_for_status().json()
         assert status["last"]["restore"]["snapshot"] == snap["snapshot"]
         self.report["database"].update(
@@ -587,13 +685,16 @@ def main():
     parser.add_argument(
         "--with-code", action="store_true", help="Include the isolated code worker and verify PONG"
     )
+    parser.add_argument(
+        "--with-voice", action="store_true", help="Test the bundled speech service over its private network"
+    )
     args = parser.parse_args()
     if not (FIXTURES / "Kosten.xlsx").is_file() or not (FIXTURES / "Beleg.png").is_file():
         from .fixtures import generate
 
         generate()
     with tempfile.TemporaryDirectory(prefix="chatbob-local-proof-") as folder:
-        result = Stack(Path(folder), with_code=args.with_code).run()
+        result = Stack(Path(folder), with_code=args.with_code, with_voice=args.with_voice).run()
     report = json.dumps(result, indent=2, ensure_ascii=False)
     print(report)
     if args.report:

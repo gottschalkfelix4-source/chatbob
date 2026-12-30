@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { useHub } from "./state";
+import { displayError } from "./errorMessages";
 import {
   type Obj,
   type Ref,
@@ -150,6 +151,8 @@ export function TaskNotifications() {
                         )}
                         <small>
                           {n.project && n.project.name + " · "}
+                          {n.file?.anchor &&
+                            n.file.anchor + " · v" + n.sourceRev + " · "}
                           {date(n.created)} ·{" "}
                           {n.read
                             ? t("Gelesen", "Read")
@@ -178,6 +181,7 @@ export function TaskNotifications() {
                             h.show({
                               ...current.file,
                               rev: current.sourceRev || current.file.rev,
+                              comparedRev: current.comparedRev,
                             });
                           })
                         }
@@ -320,7 +324,14 @@ export function TaskModal({ d }: { d: Obj }) {
 type TaskFile = Ref & { local: boolean; project?: string; updated: number };
 function editable(o: Obj) {
   const { id, title, rev, source, schedule } = o;
-  return { id, title, rev, source, schedule };
+  return {
+    id,
+    title,
+    rev,
+    source,
+    schedule,
+    sourceRev: schedule.anchor ? o.file?.rev : undefined,
+  };
 }
 function TaskEditor({ d }: { d: Obj }) {
   const h = useHub(),
@@ -341,10 +352,14 @@ function TaskEditor({ d }: { d: Obj }) {
       ? editable(o)
       : {
           title: parsed.title,
-          source: d.relatedFiles ? undefined : d.relatedFile || null,
+          source:
+            d.selection?.id ??
+            (d.relatedFiles ? undefined : d.relatedFile || null),
+          sourceRev: d.selection?.rev,
           origin: d.source || null,
           schedule: {
             ...parsed.schedule,
+            anchor: d.selection?.anchor,
             local: !!d.local,
             project: d.project?.id,
           },
@@ -367,7 +382,10 @@ function TaskEditor({ d }: { d: Obj }) {
   const filePath =
     "tasks/sources?owner=" +
     h.user.id +
-    (projectId ? "&project=" + encodeURIComponent(projectId) : "");
+    (projectId ? "&project=" + encodeURIComponent(projectId) : "") +
+    (fields.schedule.anchor && fields.source
+      ? "&selected=" + encodeURIComponent(fields.source)
+      : "");
   const [plan, preview] = useState<Obj>(),
     fs = useInfiniteQuery({
       queryKey: [filePath],
@@ -426,9 +444,15 @@ function TaskEditor({ d }: { d: Obj }) {
     onceWorkday = parsed.nextWorkday && s.repeat === "once",
     needChoice = parsed.workdays && s.repeat === "weekly" && !work;
   const selectedFile = available.find((f) => f.id === task.source);
+  const missingSelection = !!s.anchor && !selectedFile;
+  const staleSelection =
+    !!s.anchor && !!selectedFile && selectedFile.rev !== task.sourceRev;
   const restricted = watch.request && watch.external && !task.source;
   const unavailable =
-    !!task.source && fs.isFetched && !fs.hasNextPage && !selectedFile;
+    !!task.source &&
+    fs.isFetched &&
+    (!fs.hasNextPage || !!s.anchor) &&
+    !selectedFile;
   useEffect(() => {
     if (
       plan?.source &&
@@ -504,7 +528,8 @@ function TaskEditor({ d }: { d: Obj }) {
     }
   }
   async function submit() {
-    if (busy || restricted || unavailable) return;
+    if (busy || restricted || unavailable || missingSelection || staleSelection)
+      return;
     issue(undefined);
     disable(true);
     try {
@@ -535,7 +560,7 @@ function TaskEditor({ d }: { d: Obj }) {
       if (
         task.source &&
         e instanceof ApiError &&
-        [403, 404, 428].includes(e.status)
+        [403, 404, 409, 428].includes(e.status)
       )
         void fs.refetch();
     } finally {
@@ -872,6 +897,7 @@ function TaskEditor({ d }: { d: Obj }) {
           >
             <select
               value={task.source || ""}
+              disabled={!!s.anchor}
               required={event || s.changesOnly}
               onChange={(e) => {
                 const f = available.find((x) => x.id === e.target.value);
@@ -920,7 +946,62 @@ function TaskEditor({ d }: { d: Obj }) {
               {t("Weitere Dateien laden", "Load more files")}
             </button>
           )}
-          {selectedFile &&
+          {s.anchor && !missingSelection && (
+            <div className="taskSelection">
+              <strong>
+                {t("Markierung", "Selection")} · {s.anchor} · v{task.sourceRev}
+              </strong>
+              <p>
+                {t(
+                  "Die Position bleibt fest, auch wenn Zeilen verschoben werden. Jede Prüfung verwendet die dann aktuelle Version.",
+                  "The location stays fixed even if rows move. Each check uses the latest version at that time.",
+                )}
+              </p>
+              {staleSelection && (
+                <p role="alert">
+                  {t(
+                    "Die Datei wurde geändert. Öffne den aktuellen Stand und wähle die Stelle erneut.",
+                    "The file has changed. Open the latest version and select the location again.",
+                  )}
+                </p>
+              )}
+              <button
+                type="button"
+                className="quiet"
+                onClick={() =>
+                  update({
+                    sourceRev: undefined,
+                    schedule: { ...s, anchor: undefined },
+                  })
+                }
+              >
+                {t(
+                  "Stattdessen ganze Datei verwenden",
+                  "Use entire file instead",
+                )}
+              </button>
+            </div>
+          )}
+          {missingSelection && (unavailable || fs.error) && (
+            <button
+              type="button"
+              className="quiet"
+              onClick={() =>
+                update({
+                  source: null,
+                  sourceRev: undefined,
+                  schedule: { ...s, anchor: undefined },
+                })
+              }
+            >
+              {t(
+                "Markierung lösen und Datei neu wählen",
+                "Remove selection and choose another file",
+              )}
+            </button>
+          )}
+          {!s.anchor &&
+            selectedFile &&
             related.some(
               (f) => f.id === selectedFile.id && f.rev !== selectedFile.rev,
             ) && (
@@ -946,10 +1027,17 @@ function TaskEditor({ d }: { d: Obj }) {
           )}
           {!event && (s.repeat !== "once" || task.source || s.changesOnly) && (
             <CheckBox
-              label={t(
-                "Nur bei Dateiänderungen benachrichtigen. Der Vergleich beginnt beim Speichern.",
-                "Notify only when file content changes. Monitoring starts when you save.",
-              )}
+              label={
+                s.anchor
+                  ? t(
+                      "Nur bei Änderungen der Auswahl benachrichtigen",
+                      "Notify only when the selection changes",
+                    )
+                  : t(
+                      "Nur bei Dateiänderungen benachrichtigen. Der Vergleich beginnt beim Speichern.",
+                      "Notify only when file content changes. Monitoring starts when you save.",
+                    )
+              }
               value={s.changesOnly}
               onChange={(changesOnly) => schedule({ changesOnly })}
             />
@@ -1115,13 +1203,23 @@ function TaskEditor({ d }: { d: Obj }) {
                   " → " + occurrenceLabel(decision.at, plan.schedule.zone)}
               </p>
             ))}
-            {plan.schedule.changesOnly && (
+            {plan.schedule.anchor &&
+            (plan.event || plan.schedule.changesOnly) ? (
               <p>
                 {t(
-                  "Nur bei geändertem Dateiinhalt. Bei derselben Bezugsdatei bleibt der bisherige Vergleichsstand erhalten.",
-                  "Only notify on content changes. The previous baseline is kept when watching the same file.",
+                  "Nur bei geänderten Inhalten, Formeln oder berechneten Werten in der Markierung. Reine Gestaltung löst keine Meldung aus.",
+                  "Only changes to content, formulas or calculated results at this location trigger a notification. Formatting is ignored.",
                 )}
               </p>
+            ) : (
+              plan.schedule.changesOnly && (
+                <p>
+                  {t(
+                    "Nur bei geändertem Dateiinhalt. Bei derselben Bezugsdatei bleibt der bisherige Vergleichsstand erhalten.",
+                    "Only notify on content changes. The previous baseline is kept when watching the same file.",
+                  )}
+                </p>
+              )
             )}
             <p>
               {plan.owner} · {channelName(plan.schedule.channel)}
@@ -1142,18 +1240,24 @@ function TaskEditor({ d }: { d: Obj }) {
               {t("Ohne Modellaufruf", "No model call")} ·{" "}
               {t("Je Zustellung", "Per delivery")} {price(plan.cost)}
             </p>
-            {plan.source && (
+            {plan.source && !missingSelection && (
               <p>
                 {plan.source.name} · v{plan.source.rev}
+                {plan.schedule.anchor && " · " + plan.schedule.anchor}
                 {plan.local ? " · " + t("Nur lokal", "Local only") : ""}
               </p>
             )}
             {plan.event ? (
               <p>
-                {t(
-                  "Auslöser ist die nächste Dateiversion.",
-                  "The next file version triggers this task.",
-                )}
+                {plan.schedule.anchor
+                  ? t(
+                      "Jede neue Dateiversion löst eine Prüfung aus.",
+                      "Each new file version triggers a check.",
+                    )
+                  : t(
+                      "Auslöser ist die nächste Dateiversion.",
+                      "The next file version triggers this task.",
+                    )}
               </p>
             ) : (
               <ol>
@@ -1182,6 +1286,8 @@ function TaskEditor({ d }: { d: Obj }) {
               busy ||
               restricted ||
               unavailable ||
+              missingSelection ||
+              staleSelection ||
               needChoice ||
               missingDestination ||
               !s.zone ||
@@ -1211,6 +1317,7 @@ function SourceLabel({ a }: { a: Obj }) {
   return (
     <small>
       {a.file.name} · v{a.file.rev}
+      {a.schedule.anchor && " · " + a.schedule.anchor}
       {a.schedule.changesOnly &&
         t(" · Nur bei Änderungen", " · Only on changes")}
     </small>
@@ -1299,6 +1406,7 @@ function TaskHistory({
           >
             <FileText />
             {a.file.name}
+            {a.schedule.anchor && " · " + a.schedule.anchor}
           </Action>
         )}
         {a.unavailable && (
@@ -1318,6 +1426,7 @@ function TaskHistory({
               </strong>
               <p>
                 {v.title} · {scheduleText(v.schedule, h.user.prefs.startOfWeek)}
+                {v.schedule.anchor && " · " + v.schedule.anchor}
               </p>
               <p>
                 {v.schedule.start.replace("T", " ")} ·{" "}
@@ -1358,8 +1467,59 @@ function TaskHistory({
                   ? " · " + t("Datei", "File") + " v" + r.detail.sourceRev
                   : ""}
               </p>
-              {r.detail.reason && <small>{r.detail.reason}</small>}
-              {r.detail.timeChoice && <small>{r.detail.timeChoice}</small>}
+              {r.file?.anchor && (
+                <div className="taskRunLinks">
+                  {Array.from(
+                    new Set<number>(
+                      [r.detail.comparedRev, r.file.rev].filter(Boolean),
+                    ),
+                  ).map((rev) => (
+                    <Action
+                      key={rev}
+                      onRun={async () => {
+                        const run = await call<Obj>(
+                          "tasks/" +
+                            a.id +
+                            "/runs/" +
+                            r.due +
+                            "?owner=" +
+                            h.user.id,
+                        );
+                        if (
+                          !run.file ||
+                          (rev !== run.file.rev &&
+                            rev !== run.detail.comparedRev)
+                        )
+                          throw new Error(
+                            t(
+                              "Bezugsdatei nicht verfügbar",
+                              "File is unavailable",
+                            ),
+                          );
+                        close();
+                        h.show({
+                          ...run.file,
+                          rev,
+                          comparedRev:
+                            rev === run.file.rev
+                              ? run.detail.comparedRev
+                              : undefined,
+                        });
+                      }}
+                    >
+                      <FileText /> {r.file.anchor} · v{rev}
+                    </Action>
+                  ))}
+                </div>
+              )}
+              {r.detail.reason && (
+                <small>{displayError(r.detail.reason, t("de", "en"))}</small>
+              )}
+              {r.detail.timeChoice && (
+                <small>
+                  {displayError(r.detail.timeChoice, t("de", "en"))}
+                </small>
+              )}
               {r.delivery && (
                 <p>
                   {channelName(r.detail.channel)} · {status(r.delivery.state)}
@@ -1368,7 +1528,9 @@ function TaskHistory({
                     : ""}
                 </p>
               )}
-              {r.delivery?.reason && <small>{r.delivery.reason}</small>}
+              {r.delivery?.reason && (
+                <small>{displayError(r.delivery.reason, t("de", "en"))}</small>
+              )}
             </section>
           ))}
         </div>

@@ -387,6 +387,11 @@ def effective_routes(cfg):
         return protocols.chat_endpoint(cfg, "{model}", stream).replace("%7Bmodel%7D", "{model}")
 
     urls = {"models": route(cfg, "models"), "chat": template(True)}
+    if cfg["protocol"] == "chat" and cfg["url"].rstrip("/") in {
+        "http://voice:8189/v1",
+        "http://whisper:8189/v1",
+    }:
+        urls.update(stt=route(cfg, "stt"), tts=route(cfg, "tts"))
     if (plain := template(False)) != urls["chat"]:
         urls["chatOnce"] = plain
     return urls

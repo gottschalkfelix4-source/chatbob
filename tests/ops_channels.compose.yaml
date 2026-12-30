@@ -1,0 +1,39 @@
+# Only disposable accounts, temporary data and localhost endpoints.
+services:
+  lab:
+    image: ${CHATBOB_CHANNEL_TEST_IMAGE:?set a locally built Chatbob image}
+    pull_policy: never
+    init: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    mem_limit: 1g
+    cpus: 2
+    environment:
+      CHATBOB_DATA: /tmp/notification-test
+      CHATBOB_ORIGIN: http://127.0.0.1:18571
+    command: ["python","/app/lab.py"]
+    ports:
+      - 127.0.0.1:18571:8177
+    volumes:
+      - ./ops_channels.py:/app/lab.py:ro
+  mailbox:
+    image: axllent/mailpit@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: service:lab
+    mem_limit: 256m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    entrypoint: ["/mailpit"]
+    command: ["--listen","127.0.0.1:8025","--smtp","127.0.0.1:1025","--disable-version-check"]
+    healthcheck:
+      test: ["CMD","/mailpit","readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 5

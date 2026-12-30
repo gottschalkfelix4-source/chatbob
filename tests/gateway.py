@@ -68,6 +68,12 @@ class Handler(BaseHTTPRequestHandler):
             elif prompt.startswith("Schreibe ab der letzten Stelle weiter"):
                 assert messages[-2] == {"role": "assistant", "content": "Hier ist Teil eins."}
                 answer = "Hier ist Teil zwei."
+            elif "Warum sind es genau 60 Euro mehr?" in prompt:
+                self.server.price_question = prompt
+                self.server.price_instruction = messages[0]["content"]
+                answer = "Vier Stück zu 165 statt 150 Euro kosten zusammen 60 Euro mehr."
+            elif "Create one numeric conditional formatting rule." in str(messages):
+                answer = '{"comparison":">","threshold":"625.5","tone":"green"}'
             elif "Return only JSON" in str(messages) and "Die Server kosten 2.400 Euro." in prompt:
                 answer = json.dumps(
                     {

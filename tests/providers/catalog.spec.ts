@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { audit } from "../accessibility/support";
 const byName = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 const row = (page: Page, name: string) =>
@@ -318,4 +319,143 @@ test("disabled or manually configured connections make no discovery request", as
   await expect(page.locator(".providerSetup")).toContainText("Ungeprüft");
   await expect(byName(page, "Modellliste prüfen")).toBeEnabled();
   expect(probes).toEqual([]);
+});
+
+test("Lokale Sprache · Freigabe und eindeutige Dienstzuordnung auf schmalem Bildschirm", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const saves: any[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/connections/new")) saves.push(r.postDataJSON());
+  });
+  await byName(page, "Lokale Sprache").click();
+  const wizard = page.getByRole("dialog", { name: "Lokale Sprache" });
+  const connect = byName(page, "Speichern und prüfen");
+  await expect(wizard).toContainText("Vosk · vosk-small");
+  await expect(connect).toBeDisabled();
+  await wizard.getByLabel(/Dieses Ziel und die aufgelösten Adressen/).check();
+  await expect(connect).toBeEnabled();
+  await byName(page, "Erweitert").click();
+  const dialog = page.getByRole("dialog", { name: "Neue Verbindung" });
+  const save = byName(page, "Verbindung speichern");
+  await expect(dialog).toContainText("Vosk erkennt Sprache");
+  await expect(dialog.getByLabel("Internes Netzwerkziel")).toBeChecked();
+  await expect(
+    dialog.getByLabel("Das Gateway kann Daten weiterleiten"),
+  ).not.toBeChecked();
+  const url = dialog.getByLabel("Basis-URL");
+  const approved = dialog.getByLabel(
+    /Dieses Ziel und die aufgelösten Adressen/,
+  );
+  await expect(url).toHaveValue("http://voice:8189/v1");
+  await expect(approved).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await approved.check();
+  await url.fill("http://voice:8189/v1/other");
+  await expect(approved).not.toBeChecked();
+  await url.fill("http://voice:8189/v1");
+  await expect(save).toBeDisabled();
+  await approved.check();
+  await expect(save).toBeEnabled();
+  await byName(page, "Abbrechen").click();
+  await byName(page, "Lokale Sprache").click();
+  await expect(connect).toBeDisabled();
+  await wizard.getByLabel(/Dieses Ziel und die aufgelösten Adressen/).check();
+  expect(saves).toHaveLength(0);
+  await audit(page, "Lokale Sprache");
+  await expect(connect).toBeInViewport();
+  expect(await wizard.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: info.outputPath("voice-preset.png") });
+  await connect.click();
+  await expect(wizard).toHaveCount(0);
+  await expect(page.getByText(/Unter Dienste zugeordnet/)).toContainText(
+    "Spracherkennung (vosk-small)",
+  );
+  await expect(page.getByText(/Unter Dienste zugeordnet/)).toContainText(
+    "Sprachausgabe (espeak-ng)",
+  );
+  expect(saves).toEqual([
+    expect.objectContaining({
+      internal: true,
+      approved: true,
+      forwarding: false,
+      autoServices: true,
+      allowedModels: ["vosk-small", "espeak-ng"],
+      personal: false,
+    }),
+  ]);
+  expect(saves[0].key).toBeUndefined();
+  await expect(
+    page.getByText(/voice:8189\/v1\/audio\/transcriptions/).first(),
+  ).toBeVisible();
+  await expect(byName(page, "Lokale Sprache")).toHaveCount(0);
+  await expect(byName(page, "Modell hinzufügen")).toHaveCount(0);
+  const calls: string[] = [];
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/voice/tts", async (route) => {
+    calls.push("tts");
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      voice: "de",
+      local: true,
+      model: "espeak-ng",
+      text: "Heute ist ein schöner Tag.",
+    });
+    expect(body.consent).toBeUndefined();
+    if (calls.length > 2) await hold;
+    await route.fulfill({ contentType: "audio/wav", body: Buffer.alloc(44) });
+  });
+  await page.route("**/api/voice/stt", async (route) => {
+    calls.push("stt");
+    const body = route.request().postDataBuffer()!.toString();
+    expect(body).toContain('"local":true');
+    expect(body).toContain('"model":"vosk-small"');
+    await route.fulfill({
+      status: 503,
+      json: { detail: "Sprachdienst nicht verfügbar" },
+    });
+  });
+  await byName(page, "Sprachdienste prüfen").click();
+  const check = page.getByRole("dialog", { name: "Sprachdienste prüfen" });
+  const start = byName(page, "Hörprobe und Erkennung starten");
+  await expect(start).toBeInViewport();
+  await audit(page, "Sprachdienste prüfen");
+  expect(calls).toEqual([]);
+  await start.click();
+  await expect(check).toContainText("Spracherkennung fehlgeschlagen");
+  await expect(check).not.toContainText("Alle Wörter stimmen überein.");
+  expect(calls).toEqual(["tts", "stt"]);
+  await byName(page, "Erneut prüfen").click();
+  await expect(check).toContainText("eSpeak NG erzeugt");
+  await byName(page, "Abbrechen").click();
+  release();
+  await expect(start).toBeEnabled();
+  await expect(check.locator("audio")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(check).toHaveCount(0);
+  expect(calls).toEqual(["tts", "stt", "tts"]);
+  await page.reload();
+  const catalog = await (await page.request.get("/api/catalog")).json();
+  expect(catalog.services.stt).toMatchObject({
+    model: "vosk-small",
+    external: false,
+  });
+  expect(catalog.services.tts).toMatchObject({
+    model: "espeak-ng",
+    external: false,
+  });
+  expect(
+    catalog.models.some(
+      (m: any) => m.connection === catalog.services.tts.connection,
+    ),
+  ).toBe(false);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
 });

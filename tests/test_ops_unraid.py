@@ -67,3 +67,52 @@ def test_xml_and_install_script_agree(name):
         assert not any(p.startswith("--publish") for p in extra)
         assert not root.findall("Config") and not root.findtext("WebUI")
         assert "/data" not in root.findtext("ExtraParams")
+
+
+def test_browser_release_is_opt_in_and_limited_to_one_socket():
+    name = "chatbob-browser"
+    script = (DEPLOY / "prepare-browser.sh").read_text(encoding="utf-8")
+    payload = (DEPLOY / f"{name}.xml").read_bytes().replace(b"\r\n", b"\n")
+    profile = (DEPLOY.parent / "browser-seccomp.json").read_bytes().replace(b"\r\n", b"\n")
+    root = ElementTree.fromstring(payload)
+    assert root.findtext("Name") == name and root.findtext("Privileged") == "false"
+    assert root.findtext("Repository") == f"ghcr.io/gottschalkfelix4-source/chatbob:browser-{VERSION}"
+    assert root.findtext("TemplateURL").endswith(f"/v{VERSION}/deploy/unraid/{name}.xml")
+    assert root.findtext("Network") == "none" and not root.findall("Config") and not root.findtext("WebUI")
+    extra = root.findtext("ExtraParams").split()
+    assert {
+        "--init",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--user=10001:10001",
+        "--pids-limit=256",
+        "--memory=2g",
+        "--shm-size=256m",
+        f"--security-opt=seccomp=/boot/config/plugins/dockerMan/chatbob/browser-seccomp-{VERSION}.json",
+    } <= set(extra)
+    assert [v for v in extra if v.startswith("--volume")] == [
+        "--volume=chatbob-browser-socket:/browser-bridge:rw"
+    ]
+    assert not any(
+        v.startswith(("--publish", "--mount", "--privileged", "--cap-add", "--network", "--device"))
+        for v in extra
+    )
+    assert f"local version={VERSION} " in script and script.rstrip().endswith('prepare_browser "$@"')
+    assert f'verify_file "$stage/{name}.xml" {hashlib.sha256(payload).hexdigest()}' in script
+    assert f'verify_file "$stage/browser-seccomp.json" {hashlib.sha256(profile).hexdigest()}' in script
+    assert not re.search(r"\b(?:eval|sudo)\b|--privileged|--network=host", script)
+    policy = json.loads(profile)
+    assert policy["defaultAction"] == "SCMP_ACT_ERRNO"
+    sockets = [r for r in policy["syscalls"] if "socket" in r["names"] and r["action"] == "SCMP_ACT_ALLOW"]
+    assert [r["args"] for r in sockets] == [[{"index": 0, "op": "SCMP_CMP_EQ", "value": 1}]]
+
+
+@pytest.mark.parametrize(
+    "filename", ["Dockerfile", "deploy/office.Dockerfile", "deploy/browser.Dockerfile"]
+)
+def test_version_and_revision_on_the_runtime_image(filename):
+    runtime = (ROOT / filename).read_text(encoding="utf-8").rsplit("\nFROM ", 1)[-1]
+    assert "ARG CHATBOB_REVISION=local" in runtime
+    assert f'org.opencontainers.image.version="{VERSION}"' in runtime
+    assert 'org.opencontainers.image.revision="$CHATBOB_REVISION"' in runtime

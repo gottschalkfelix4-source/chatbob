@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, Pencil, Sigma, Undo2, X } from "lucide-react";
 import { t, type Obj } from "./api";
+import { ruleColors, ruleText } from "./sheetRules";
 import "./changeReview.css";
 
 type Group = { label: string; targets: string[] };
@@ -10,13 +11,14 @@ type Props = {
   selected: Obj[];
   changes: Obj[];
   onSelect: (ops: Obj[]) => void;
+  onPreview?: (scope?: string) => void;
   correcting?: string;
   onCorrect?: (target?: string) => void;
   disabled: boolean;
 };
 type Fragment = { text: string; changed: boolean };
 
-const themes: Record<string, [string, string, string]> = {
+export const themes: Record<string, [string, string, string]> = {
   blue: ["Blau", "Blue", "#164780"],
   green: ["Grün", "Green", "#145440"],
   orange: ["Orange", "Orange", "#873D0C"],
@@ -26,7 +28,13 @@ const themes: Record<string, [string, string, string]> = {
   slate: ["Schiefergrau", "Slate", "#293B54"],
 };
 
-export function DesignSummary({ theme }: { theme: string }) {
+export function DesignSummary({
+  theme,
+  scope,
+}: {
+  theme: string;
+  scope?: string;
+}) {
   const [de, en, color] = themes[theme] ?? [
     "Standard",
     "Default",
@@ -35,7 +43,7 @@ export function DesignSummary({ theme }: { theme: string }) {
   return (
     <span className="designSummary">
       <span aria-hidden="true" style={{ backgroundColor: color }} />
-      {t(de, en)} · {t("Gesamte Datei", "Entire file")}
+      {t(de, en)} · {scope || t("Gesamte Datei", "Entire file")}
     </span>
   );
 }
@@ -361,6 +369,7 @@ export default function ChangeReview({
   selected,
   changes,
   onSelect,
+  onPreview,
   correcting,
   onCorrect,
   disabled,
@@ -451,7 +460,7 @@ export default function ChangeReview({
               const op = chosen.get(id);
               const comparison = op && direct.get(id);
               const proposal = op ?? remembered.current.get(id) ?? source;
-              if (source.op === "design")
+              if (source.op === "design" || source.op === "conditional")
                 return (
                   <div
                     key={id}
@@ -459,7 +468,39 @@ export default function ChangeReview({
                     data-target={id}
                     data-included={!!op}
                   >
-                    <DesignSummary theme={source.value} />
+                    {source.op === "conditional" ? (
+                      <span className="designSummary">
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            backgroundColor: ruleColors[source.tone]?.[2],
+                          }}
+                        />
+                        {t("Bedingte Formatierung", "Conditional formatting")} ·{" "}
+                        {ruleText({ ...source, threshold: source.value })}
+                      </span>
+                    ) : (
+                      <DesignSummary
+                        theme={source.value}
+                        scope={source.scope}
+                      />
+                    )}
+                    {op && onPreview && (
+                      <button
+                        type="button"
+                        className="quiet"
+                        disabled={!!correcting}
+                        onClick={() =>
+                          onPreview(
+                            source.op === "conditional"
+                              ? source.target
+                              : source.scope,
+                          )
+                        }
+                      >
+                        {t("Im Dokument ansehen", "Preview in document")}
+                      </button>
+                    )}
                   </div>
                 );
               return (

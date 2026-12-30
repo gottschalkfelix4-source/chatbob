@@ -87,11 +87,18 @@ import { outputFiles } from "./GeneratedFile";
 import { editTarget, readTarget } from "./fileFollowUp";
 import {
   officeSelection,
+  requestedTaskLocation,
   referencedAnchor,
   spokenTarget,
 } from "./officeSelection";
 import { isMemoryRequest } from "./memoryIntent";
 import { isTaskRequest } from "./taskSchedule";
+import {
+  reviewFile,
+  selectionRequest,
+  taskSource,
+  watchIntent,
+} from "./taskIntent";
 import { AnswerActivity } from "./AnswerActivity";
 import "./chat.css";
 import { ModelMenu, PlusMenu, Transfer } from "./ComposerMenus";
@@ -502,7 +509,9 @@ export function ChatView() {
     const sync = () => {
       const current = officeSelection(h.doc);
       setCursor((prev) =>
-        prev?.anchor === current?.anchor && prev?.editable === current?.editable
+        prev?.anchor === current?.anchor &&
+        prev?.editable === current?.editable &&
+        prev?.picked === current?.picked
           ? prev
           : current,
       );
@@ -577,6 +586,11 @@ export function ChatView() {
     }
   }
   const inferred = followUpFor(text);
+  function voiceEditTarget(value: string) {
+    if (edit) return attachments.length === 1 ? attachments[0] : undefined;
+    if (!h.doc || isTaskRequest(value) || isMemoryRequest(value, true)) return;
+    return followUpFor(value, true);
+  }
   const followUp =
     inferred && !isTaskRequest(text) && !isMemoryRequest(text, true)
       ? inferred
@@ -1174,15 +1188,52 @@ export function ChatView() {
         if (opts.voice) fail(reason);
         return;
       }
+      let selection;
+      if (task && selectionRequest(value) && !watchIntent(value).external) {
+        const related = fs.length ? fs : h.doc ? [h.doc] : [];
+        const id = taskSource(value, related, []);
+        const file = related.find((f) => f.id === id);
+        if (
+          file &&
+          window.dispatchEvent(
+            new CustomEvent("bob:document-ready", {
+              cancelable: true,
+              detail: file.id,
+            }),
+          )
+        ) {
+          const cursor = officeSelection(file)?.anchor;
+          const anchor =
+            fs.length === 1 && file.anchor && !opts.voice
+              ? file.anchor
+              : (cursor ?? file.anchor ?? "");
+          selection = requestedTaskLocation(value, file, anchor);
+        }
+        if (!selection) {
+          const reason = t(
+            "Wähle eine eindeutige Stelle in einer gespeicherten Datei. Prüfe, ob die Zelladresse zur Markierung passt, und schließe offene Entwürfe ab.",
+            "Choose one location in a saved file. Check that the cell address matches the selection and finish any pending drafts.",
+          );
+          setError(reason);
+          if (opts.voice) fail(reason);
+          return;
+        }
+      }
+      const current =
+        task && !fs.length && !opts.files && !h.doc?.proposal
+          ? reviewFile(value, h.doc, reuse)
+          : undefined;
+      const related = current ? [current] : fs;
       setError("");
       h.open(task ? "task" : "memory", {
+        selection,
         text: value,
         command: memory,
         onSaved: opts.voice ? undefined : reset,
         source: h.cid,
-        relatedFile: fs[0]?.id,
+        relatedFile: related[0]?.id,
         relatedFiles: task
-          ? fs
+          ? related
               .filter((file) => file.rev)
               .map(({ id, name, rev }) => ({ id, name, rev }))
           : undefined,
@@ -1833,6 +1884,7 @@ export function ChatView() {
                   attachments={attachments}
                   answer={path.at(-1)}
                   pending={!!pending || !!h.dialog || !!delivery.unresolved}
+                  editTarget={voiceEditTarget}
                   speak={(s) => send({ text: s, voice: true })}
                   stop={() => activeMsgs.forEach((m) => stop(m.id, true))}
                 />

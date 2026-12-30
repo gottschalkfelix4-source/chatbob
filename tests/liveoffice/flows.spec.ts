@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "../ui/support";
+import { audit } from "../accessibility/support";
 import { addChatFiles, attachedInChat } from "../chatAttachment";
 
 const headers = { "X-Chatbob": "1" };
@@ -958,7 +959,12 @@ test("Nicht hochgeladene Anhänge nach dem Neuladen bewusst ersetzen oder entfer
 
 test("Bibliothek verarbeitet nach einer fehlerhaften Datei weiter und wiederholt nur diese", async ({
   page,
-}) => {
+  browserName,
+}, info) => {
+  // All browser projects share the same synthetic account and persistent library.
+  const key = [browserName, info.repeatEachIndex, info.retry].join("-");
+  const uploaded = "Gelungen-" + key + ".txt";
+  const failed = "Wiederholen-" + key + ".txt";
   await button(page, "Bibliothek").click();
   const [dialog] = await Promise.all([
     page.waitForEvent("filechooser"),
@@ -979,24 +985,22 @@ test("Bibliothek verarbeitet nach einer fehlerhaften Datei weiter und wiederholt
     { times: 1 },
   );
   await dialog.setFiles(
-    ["Wiederholen.txt", "Gelungen.txt"].map((name) => ({
+    [failed, uploaded].map((name) => ({
       name,
       mimeType: "text/plain",
       buffer: Buffer.from("Textprobe " + name),
     })),
   );
   await expect(
-    page.getByText("Wiederholen.txt · Bitte Testdatei erneut senden"),
+    page.getByText(failed + " · Bitte Testdatei erneut senden"),
   ).toBeVisible();
-  await expect(page.getByText("Gelungen.txt", { exact: true })).toBeVisible();
+  await expect(page.getByText(uploaded, { exact: true })).toBeVisible();
   await expect(
-    page.locator(".entry").filter({ hasText: "Gelungen.txt" }),
+    page.locator(".entry").filter({ hasText: uploaded }),
   ).toContainText("Durchsuchbar");
   await button(page, "Erneut versuchen").click();
-  await expect(
-    page.getByText("Wiederholen.txt", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("Gelungen.txt", { exact: true })).toHaveCount(1);
+  await expect(page.getByText(failed, { exact: true })).toBeVisible();
+  await expect(page.getByText(uploaded, { exact: true })).toHaveCount(1);
   expect(received).toEqual(Array(3).fill("application/x-ndjson"));
 });
 
@@ -1006,6 +1010,13 @@ test("Schneller Breitenwechsel erhält den Entwurf ohne ResizeObserver-Fehler", 
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const input = page.getByLabel("Nachricht", { exact: true });
+  // WebKit can interpret the placeholder's white-space style while inserting
+  // the first text. Check the real characters, including leading indentation.
+  const snippet = "  if ready:\n    return 'a  b'\n\n  Ende ";
+  await input.fill("");
+  await input.fill(snippet);
+  await expect(input).toHaveValue(snippet);
+  await input.fill("");
   const text =
     "Wie kann ich diese beiden Dokumente inhaltlich vergleichen? ".repeat(5);
   await input.fill(text);
@@ -1126,6 +1137,291 @@ test("Formatierung per Folgeprompt und danach weiter in derselben Excel-Datei ar
   await expect(page.locator('.workGrid:visible [data-cell="A1"]')).toHaveCSS(
     "background-color",
     "rgb(20, 84, 64)",
+  );
+});
+
+for (const width of [1440, 360]) {
+  test(
+    "Bereich gestalten · lokale Vorschau und gespeicherte Auswahl bei " + width,
+    async ({ page }, info) => {
+      const { file } = await shopping(page);
+      await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+      const range = page.getByLabel("Zelladresse", { exact: true });
+      if (!(await range.isVisible())) await button(page, "Datei").click();
+      await range.fill("A2:B2");
+      await range.press("Enter");
+      await expect(page.locator(".docPane footer:visible")).toContainText(
+        "Material!A2:B2",
+      );
+      const grid = page.locator(".workGrid:visible");
+      const first = grid.locator('[data-cell="A2"]');
+      const neighbor = grid.locator('[data-cell="A3"]');
+      const before = await neighbor.evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      );
+      await control(page, "reset");
+      await button(page, "Aktionen zur Auswahl").click();
+      await page.getByRole("menuitem", { name: "Gestaltung wählen" }).click();
+      const dialog = page.getByRole("dialog", { name: "Gestaltung" });
+      await expect(dialog.getByLabel("Anwenden auf")).toHaveValue(
+        "Material!A2:B2",
+      );
+      await dialog.getByRole("radio", { name: "Violett" }).check();
+      await expect(button(page, "Vorschau erstellen")).toBeInViewport();
+      await audit(page, "Gestaltung " + width);
+      await page.screenshot({ path: info.outputPath("palette.png") });
+      await button(page, "Vorschau erstellen").click();
+      await expect(first).toHaveCSS("background-color", "rgb(80, 47, 134)");
+      await expect(neighbor).toHaveCSS("background-color", before);
+      await expect(finalHead(page)).toContainText("Entwurf gesichert");
+      expect(await revisions(page, file)).toEqual([1]);
+      await button(page, "Rückgängig").click();
+      await expect(first).not.toHaveCSS("background-color", "rgb(80, 47, 134)");
+      await button(page, "Wiederholen").click();
+      await expect(first).toHaveCSS("background-color", "rgb(80, 47, 134)");
+      await button(page, "Speichern").click();
+      await expect(
+        page.locator('[role="dialog"] .designSummary:visible'),
+      ).toContainText("Violett · Material!A2:B2");
+      await button(page, "Version speichern").click();
+      await expect(finalHead(page)).toContainText("v2");
+      await expect(first).toHaveCSS("background-color", "rgb(80, 47, 134)");
+      await expect(neighbor).toHaveCSS("background-color", before);
+      await expect(grid.locator('[data-cell="B2"]')).toHaveText("12");
+      expect(await revisions(page, file)).toEqual([2, 1]);
+      expect(await control(page)).toEqual([]);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      await page.screenshot({ path: info.outputPath("selected.png") });
+    },
+  );
+}
+
+for (const width of [1440, 360]) {
+  test(
+    "Bedingte Formatierung · Arbeitsauftrag im Chat bei " + width,
+    async ({ page }, info) => {
+      const { file } = await shopping(page);
+      await control(page, "reset");
+      await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+      const address = page.getByLabel("Zelladresse", { exact: true });
+      if (!(await address.isVisible())) await button(page, "Datei").click();
+      await address.fill("B2:B4");
+      await address.press("Enter");
+      await expect(page.locator(".docPane footer:visible")).toContainText(
+        "Material!B2:B4",
+      );
+      const input = page.getByLabel("Nachricht", { exact: true });
+      if (width === 360) {
+        await button(page, "Aktionen zur Auswahl").click();
+        await page
+          .getByRole("menuitem", { name: "Auswahl mit KI gestalten" })
+          .click();
+        await expect(input).toHaveValue("Gestalte nur die markierte Auswahl.");
+      }
+      await input.fill(
+        "Hebe nur Werte über 7,50 im markierten Bereich grün hervor.",
+      );
+      await expect(page.locator(".chiprow")).toContainText("Material!B2:B4");
+      await input.press("Enter");
+      const accept = button(page, "Annehmen");
+      if (
+        width === 360 &&
+        !(await accept.isVisible()) &&
+        (await button(page, "Datei").isVisible())
+      )
+        await button(page, "Datei").click();
+      await expect(accept).toBeEnabled();
+      const review = page.locator(".changeReview:visible");
+      if (!(await review.isVisible()))
+        await button(page, "Änderungen (1)").click();
+      await expect(review).toContainText(
+        "Bedingte Formatierung · > 7,5 · Grün",
+      );
+      await audit(page, "Regel im Vergleich " + width);
+      await page.screenshot({
+        path: info.outputPath("rule-review-" + width + ".png"),
+      });
+      const choice = review.getByRole("checkbox", { name: "Material!B2:B4" });
+      await choice.uncheck();
+      await expect(accept).toBeDisabled();
+      await choice.check();
+      await expect(accept).toBeEnabled();
+      await button(page, "Im Dokument ansehen").click();
+      const grid = page.locator(".workGrid:visible");
+      const cell = (key: string) => grid.locator('[data-cell="' + key + '"]');
+      await expect(cell("B2")).toHaveCSS(
+        "background-color",
+        "rgb(214, 239, 223)",
+      );
+      await expect(cell("B3")).not.toHaveAttribute("data-conditional");
+      expect(await revisions(page, file)).toEqual([1]);
+      await audit(page, "Regelvorschlag " + width);
+      await page.screenshot({
+        path: info.outputPath("rule-proposal-" + width + ".png"),
+      });
+      if (width === 360) {
+        await button(page, "Verwerfen").click();
+        await expect(accept).toHaveCount(0);
+        await expect(cell("B2")).not.toHaveAttribute("data-conditional");
+        expect(await revisions(page, file)).toEqual([1]);
+        return;
+      }
+      await accept.click();
+      await expect(page.getByRole("dialog")).toContainText("> 7,5 · Grün");
+      await button(page, "Version speichern").click();
+      await expect(finalHead(page)).toContainText("v2");
+      expect(await revisions(page, file)).toEqual([2, 1]);
+      await setValue(page, "B3", "9");
+      await expect(cell("B3")).toHaveCSS(
+        "background-color",
+        "rgb(214, 239, 223)",
+      );
+      await expect(finalHead(page)).toContainText("Entwurf gesichert");
+    },
+  );
+}
+
+for (const width of [1440, 360]) {
+  test(
+    "Bedingte Formatierung · Werte, Regel und Rücknahme bei " + width,
+    async ({ page }, info) => {
+      const { file } = await shopping(page);
+      await control(page, "reset");
+      await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+      const address = page.getByLabel("Zelladresse", { exact: true });
+      if (!(await address.isVisible())) await button(page, "Datei").click();
+      const grid = page.locator(".workGrid:visible");
+      const cell = (key: string) => grid.locator('[data-cell="' + key + '"]');
+      await address.fill("B2:B4");
+      await address.press("Enter");
+      const dialog = page.getByRole("dialog", {
+        name: "Bedingte Formatierung",
+      });
+      async function rules() {
+        const format = grid.getByRole("button", {
+          name: "Format",
+          exact: true,
+        });
+        if (!(await format.isVisible()))
+          await button(page, "Tabellenwerkzeuge").click();
+        await format.click();
+        await page
+          .getByRole("menuitem", { name: "Bedingte Formatierung" })
+          .click();
+        await expect(dialog).toContainText("Material!B2:B4");
+      }
+      await rules();
+      const threshold = dialog.getByLabel("Schwellenwert");
+      await threshold.fill("=1+2");
+      await expect(button(page, "Vorschau erstellen")).toBeDisabled();
+      await threshold.fill("7,50");
+      await dialog.getByRole("radio", { name: "Grün" }).check();
+      await expect(dialog.getByRole("status")).toContainText("1 Treffer · B2");
+      await threshold.fill("150");
+      await expect(dialog.getByRole("status")).toContainText("0 Treffer");
+      await threshold.fill("7,50");
+      await expect(button(page, "Vorschau erstellen")).toBeInViewport();
+      expect(
+        await dialog.evaluate((el) => el.clientWidth >= el.scrollWidth),
+      ).toBe(true);
+      await audit(page, "Bedingte Formatierung " + width);
+      await page.screenshot({ path: info.outputPath("rule.png") });
+      await button(page, "Vorschau erstellen").click();
+      await expect(cell("B2")).toHaveCSS(
+        "background-color",
+        "rgb(214, 239, 223)",
+      );
+      await expect(cell("B3")).not.toHaveAttribute("data-conditional");
+      await expect(finalHead(page)).toContainText("Entwurf gesichert");
+      await button(page, "Speichern").click();
+      await expect(page.getByRole("dialog")).toContainText("> 7,5 · Grün");
+      await button(page, "Version speichern").click();
+      await expect(finalHead(page)).toContainText("v2");
+      await setValue(page, "B3", "9");
+      await expect(cell("B3")).toHaveCSS(
+        "background-color",
+        "rgb(214, 239, 223)",
+      );
+      await expect(cell("B4")).not.toHaveAttribute("data-conditional");
+      await expect(finalHead(page)).toContainText("Entwurf gesichert");
+      await rules();
+      await expect(dialog).toContainText("2 Treffer");
+      const ruleList = dialog.getByRole("combobox", {
+        name: "Regel",
+        exact: true,
+      });
+      await ruleList.selectOption("-1");
+      await expect(dialog.getByRole("alert")).toContainText(
+        "überschneidet sich",
+      );
+      await expect(button(page, "Vorschau erstellen")).toBeDisabled();
+      await ruleList.selectOption("0");
+      await dialog.getByLabel("Zellwert").selectOption("<");
+      await expect(dialog.getByRole("status")).toContainText("1 Treffer · B4");
+      await dialog.getByRole("radio", { name: "Blau" }).check();
+      await button(page, "Vorschau erstellen").click();
+      await expect(cell("B4")).toHaveCSS(
+        "background-color",
+        "rgb(217, 232, 250)",
+      );
+      await expect(cell("B2")).not.toHaveAttribute("data-conditional");
+      await rules();
+      await button(page, "Regel entfernen").click();
+      await expect(grid.locator("[data-conditional]")).toHaveCount(0);
+      await button(page, "Rückgängig").click();
+      await expect(cell("B4")).toHaveAttribute("data-conditional", "1");
+      await button(page, "Speichern").click();
+      await button(page, "Version speichern").click();
+      await expect(finalHead(page)).toContainText("v3");
+      await expect(cell("B3")).toHaveText("9");
+      expect(await revisions(page, file)).toEqual([3, 2, 1]);
+      expect(await control(page)).toEqual([]);
+    },
+  );
+}
+
+test("Bereich gestalten · mit KI nur das markierte Wort hervorheben", async ({
+  page,
+}, info) => {
+  await control(page, "release");
+  const file = await finished(page, await ask(page, prompt("docx")));
+  const paragraph = page
+    .locator(".docPane .paragraph")
+    .filter({ hasText: "Pavillon aufstellen" });
+  await paragraph.click();
+  const field = page.locator(".docPane .paragraph.selected textarea");
+  await field.press("End");
+  await field.press("Control+Shift+ArrowLeft");
+  await button(page, "Aktionen zur Auswahl").click();
+  await page
+    .getByRole("menuitem", { name: "Auswahl mit KI gestalten" })
+    .click();
+  const input = page.getByLabel("Nachricht", { exact: true });
+  await expect(input).toHaveValue("Gestalte nur die markierte Auswahl.");
+  await expect(page.locator(".chiprow")).toContainText(/P\d+ · \d+–\d+/);
+  expect(await revisions(page, file)).toEqual([1]);
+  await input.press("Enter");
+  await expect(button(page, "Annehmen")).toBeEnabled();
+  await button(page, "Im Dokument ansehen").click();
+  await expect(paragraph.locator("mark")).toHaveText("aufstellen");
+  await expect(paragraph.locator("mark")).toHaveCSS(
+    "background-color",
+    "rgb(237, 248, 242)",
+  );
+  await page.screenshot({ path: info.outputPath("word-selection.png") });
+  await button(page, "Annehmen").click();
+  await expect(
+    page.locator('[role="dialog"] .designSummary:visible'),
+  ).toContainText(/Grün · P\d+ · \d+–\d+/);
+  await button(page, "Version speichern").click();
+  await expect(finalHead(page)).toContainText("v2");
+  expect(await revisions(page, file)).toEqual([2, 1]);
+  await expect(page.locator(".docPane .editor:visible")).toContainText(
+    "Pavillon aufstellen",
   );
 });
 
@@ -1286,7 +1582,49 @@ for (const fmt of ["docx", "pptx"] as const) {
       await expect(finalHead(page)).toContainText("Entwurf gesichert");
       await expect(area).toBeFocused();
       expect(await caret()).toBe(position);
-      await area.pressSequentially("schon ");
+      // The success label for the first draft must not reappear between the
+      // typing timer and the second PUT, even for one intermediate render.
+      const head = finalHead(page);
+      let release!: () => void;
+      const pause = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/api/drafts/edit:*", async (route) => {
+        if (route.request().method() === "PUT") await pause;
+        await route.continue();
+      });
+      await head.evaluate((el) => {
+        const status = el.querySelector('[role="status"]')!;
+        let changed = false;
+        const observer = new MutationObserver((records) => {
+          for (const r of records) {
+            const before =
+              r.oldValue ??
+              Array.from(r.removedNodes, (n) => n.textContent).join("");
+            if (changed && before.includes("Entwurf gesichert"))
+              el.setAttribute("data-early-save", "true");
+            if (before.includes("Eingabe")) changed = true;
+          }
+          if (changed && status.textContent?.includes("Entwurf gesichert"))
+            el.setAttribute("data-early-save", "true");
+        });
+        observer.observe(status, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          characterDataOldValue: true,
+        });
+        el.addEventListener("end-save-check", () => observer.disconnect(), {
+          once: true,
+        });
+      });
+      try {
+        await area.pressSequentially("schon ");
+        await expect(head).toContainText("Speichert");
+        expect(await head.getAttribute("data-early-save")).toBeNull();
+        expect((await draftFor(page, file)).changes[0].value).toBe(first);
+      } finally {
+        await head.dispatchEvent("end-save-check");
+        release();
+      }
       await expect(finalHead(page)).toContainText("Entwurf gesichert");
       const saved = await draftFor(page, file);
       expect(saved.changes).toHaveLength(1);
@@ -1403,7 +1741,7 @@ const moreCosts =
 for (const width of [1440, 390]) {
   test(
     "Rechentabelle · Summen und Diagramm entstehen live bei " + width + " px",
-    async ({ page }) => {
+    async ({ page }, info) => {
       await page.setViewportSize({ width, height: 850 });
       const turn = await ask(page, costRequest);
       const pane = live(page);
@@ -1482,6 +1820,35 @@ for (const width of [1440, 390]) {
       await item("Bericht!B1").click();
       const bar = page.getByLabel("Formelzeile", { exact: true });
       await expect(bar).toHaveValue("=Planung!D5");
+      await links.click();
+      await item("Rechenweg anzeigen").click();
+      const steps = page.getByRole("dialog", { name: "Rechenweg" });
+      await expect(steps.locator(".formulaRoot")).toContainText("Bericht!B1");
+      await steps
+        .getByRole("button", { name: "Eingaben von Planung!D5" })
+        .click();
+      await expect(steps.locator("li")).toHaveCount(3);
+      await expect(steps.locator(".formulaRoot")).toContainText("=SUM(D2:D4)");
+      await expect(steps.locator("li").nth(1)).toContainText("600,00");
+      await expect(steps.locator("li").nth(1)).toContainText("=B3*C3");
+      expect(await steps.evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(
+        true,
+      );
+      await audit(page, "Rechenweg " + width);
+      await page.screenshot({
+        path: info.outputPath("calculation-" + width + ".png"),
+      });
+      await steps
+        .getByRole("button", { name: "Eingaben von Planung!D3" })
+        .click();
+      await expect(steps.locator("li")).toHaveCount(2);
+      await expect(steps.locator("li").last()).toContainText("150,00");
+      await steps
+        .getByRole("button", { name: "Planung!C3", exact: true })
+        .click();
+      await expect(grid.locator('[data-cell="C3"]')).toBeFocused();
+      await links.click();
+      await item("Bericht!B1").click();
       await links.click();
       await item("Planung!D5").click();
       await expect(bar).toHaveValue("=SUM(D2:D4)");
@@ -1623,13 +1990,15 @@ test("Zwischenablage · Zellblock, Formelschutz und Rückgängig bis zur gespeic
     const target = cell(pos);
     if (block !== undefined) await target.click();
     return target.evaluate((el, text) => {
-      const data = new DataTransfer();
-      if (text !== undefined) data.setData("text/plain", text);
       const event = new ClipboardEvent(text === undefined ? "copy" : "paste", {
-        clipboardData: data,
+        clipboardData: new DataTransfer(),
         bubbles: true,
         cancelable: true,
       });
+      // Firefox creates its own DataTransfer for a synthetic ClipboardEvent.
+      // Write and inspect the same payload the page actually receives.
+      const data = event.clipboardData!;
+      if (text !== undefined) data.setData("text/plain", text);
       el.dispatchEvent(event);
       return data.getData("text/plain");
     }, block);

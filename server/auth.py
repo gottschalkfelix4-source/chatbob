@@ -190,7 +190,7 @@ def boot(req: Request):
             "oidc": bool(c.setting("oidc")),
             "name": c.setting("name", "Chatbob"),
             "workspace": c.setting("name", "Chatbob"),
-            "version": "0.8.1",
+            "version": "0.9.0",
         }
 
 
@@ -490,7 +490,16 @@ def profile(body: dict, p: User):
         "web": ("off", "auto", "always"),
         "mode": ("auto", "fast", "deep", "research", "learn", "write"),
     }
-    booleans = {"greet", "ctrlEnter", "autoOpen", "useMemory", "historySearch", "push", "voicePreview"}
+    booleans = {
+        "greet",
+        "ctrlEnter",
+        "autoOpen",
+        "useMemory",
+        "historySearch",
+        "push",
+        "voicePreview",
+        "voiceReview",
+    }
     ranges = {"speed": (0.5, 2), "threshold": (0.005, 0.12), "silence": (250, 2200)}
     strings = {"name": 100, "instructions": 4000, "model": 160, "voice": 80, "zone": 100}
     selections = {"recent": 8, "favorites": 1000}

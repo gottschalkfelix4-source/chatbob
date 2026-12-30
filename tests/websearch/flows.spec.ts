@@ -1,4 +1,6 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { resolve } from "node:path";
+import { addChatFiles, attachedInChat } from "../chatAttachment";
 import { login } from "../ui/support";
 
 const question = "Suche im Internet nach Stadtpark Neustadt";
@@ -356,6 +358,79 @@ test("Privater Suchtext erfordert Freigabe und Abbrechen lässt den Entwurf unan
   await expect(input).toHaveValue(prompt);
   expect(sent).toBe(0);
   expect(await control(page)).toEqual([]);
+  expect(blocked).toEqual([]);
+});
+
+test("Der aktuelle Dateistand bleibt ohne Suche und die nächste Webfrage mit Dateibezug wartet auf Freigabe", async ({
+  page,
+}) => {
+  const blocked = await begin(page);
+  const sent: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/send")
+      sent.push(r.postDataJSON().text);
+  });
+  await addChatFiles(
+    page,
+    resolve(import.meta.dirname, "../fixtures/Kosten.xlsx"),
+  );
+  await attachedInChat(page, "Kosten.xlsx");
+  const price = "Welche Menge steht im aktuellen Stand der Datei in B3?";
+  const run = await ask(page, price);
+  expect(run.plan.search).toBeFalsy();
+  const file = run.plan.context.find(
+    (item: { kind: string }) => item.kind === "file",
+  );
+  expect(file).toMatchObject({ name: "Kosten.xlsx", rev: 1 });
+  await phase(page, "thinking", "Denke nach");
+  await control(page, "model");
+  await control(page, "writing");
+  await expect
+    .poll(async () => (await answerState(page, run)).state)
+    .toBe("done");
+  await expect(page.locator(".answerActivity")).toHaveCount(0);
+  await expect(page.locator(".reply").last()).toContainText("Vier");
+  const input = page.getByLabel("Nachricht", { exact: true });
+  const preview = page.waitForResponse("**/api/plan");
+  await input.fill(question);
+  await input.press("Enter");
+  const response = await preview;
+  expect(response.request().postDataJSON().files).toEqual([]);
+  expect(response.status()).toBe(200);
+  const plan = await response.json();
+  expect(plan.context).toContainEqual(
+    expect.objectContaining({ id: file.id, rev: 1 }),
+  );
+  expect(plan.search).toMatchObject({ builtin: true, quick: false });
+  const confirm = page.getByRole("group", { name: "Websuche verwenden?" });
+  await expect(confirm).toBeVisible();
+  expect(plan.search.sourceBytes).toBeLessThan(5450);
+  expect(plan.search.sourceBytes).toBeGreaterThanOrEqual(1024);
+  await expect(confirm.locator(".transferQueries bdi")).toHaveText(
+    /^Stadtpark Neustadt$/i,
+  );
+  await expect(confirm.locator(".transferTargets")).toContainText(
+    "html.duckduckgo.com",
+  );
+  await expect(confirm).toContainText(
+    plan.search.sourceBytes.toLocaleString("de-DE") + " Bytes",
+  );
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(
+    confirm.getByRole("button", { name: "Abbrechen" }),
+  ).toBeInViewport();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  await page.screenshot({ path: ".local/websearch/document-review.png" });
+  await confirm.getByRole("button", { name: "Abbrechen" }).click();
+  await expect(input).toHaveValue(question);
+  expect(sent).toEqual([price]);
+  expect((await control(page)).map((e) => e.stage)).toEqual([
+    "model",
+    "writing",
+    "done",
+  ]);
   expect(blocked).toEqual([]);
 });
 
