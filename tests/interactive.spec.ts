@@ -194,10 +194,7 @@ for (const [width, height] of [
         ),
       ).not.toContain(formPassword);
       expect(outside).toEqual([]);
-      const logout = await p.request.post("/api/logout", {
-        headers: { "X-Chatbob": "1" },
-      });
-      expect(logout.ok()).toBe(true);
+      await logout(p);
     },
   );
 }
@@ -286,3 +283,211 @@ test("Admin can revoke sign-in while another account has an unsent form", async 
     await other.close();
   }
 });
+
+async function logout(p: Page) {
+  const response = await p.request.post("/api/logout", {
+    headers: { "X-Chatbob": "1" },
+  });
+  expect(response.ok()).toBe(true);
+}
+
+const form = (p: Page) => p.locator(".browserGate");
+const controls = (p: Page) => p.locator(".surfaceControls");
+async function end(p: Page) {
+  await button(p, "Sitzung beenden").click();
+  await expect(
+    p.locator(".liveHead,.browserScreen,.liveInput,.browserGate"),
+  ).toHaveCount(0);
+}
+async function allow(p: Page, path: string) {
+  await expect(form(p)).toContainText("https://museum.example" + path);
+  await button(p, "Einmal abrufen").click();
+}
+async function verify(p: Page, identity: "Nika" | "Lena", last: string) {
+  await expect(form(p)).toHaveCount(0);
+  await expect(controls(p)).toContainText("Willkommen, " + identity);
+  await expect(controls(p)).toContainText("Vorher: " + last);
+  await expect(controls(p)).not.toContainText(
+    identity === "Nika" ? "Willkommen, Lena" : "Willkommen, Nika",
+  );
+}
+async function login(p: Page, identity: "Nika" | "Lena") {
+  await button(p, "Nächstes Feld").click();
+  const input = p.getByLabel("Text für das gewählte Feld", { exact: true });
+  await input.fill(identity);
+  await input.press("Enter");
+  await button(p, "Nächstes Feld").click();
+  const secret = p.getByLabel("Geschützte Eingabe", { exact: true });
+  await secret.fill(formPassword);
+  await secret.press("Enter");
+  await button(p, "Enter").click();
+  await expect(form(p)).toContainText("/anmelden");
+  await expect(form(p)).not.toContainText(formPassword);
+  await button(p, "Einmal senden").click();
+  await allow(p, "/konto");
+  await verify(p, identity, "Leer");
+}
+async function refresh(p: Page, identity: "Nika" | "Lena") {
+  await button(p, "Seite neu abrufen").click();
+  await allow(p, "/konto");
+  await verify(p, identity, identity);
+}
+test("Three isolated profiles, concurrent logins, sign-out and a fresh start", async ({
+  browser,
+}) => {
+  const contexts = await Promise.all(
+    Array.from({ length: 3 }, () =>
+      browser.newContext({
+        baseURL: origin,
+        locale: "de-DE",
+        serviceWorkers: "block",
+      }),
+    ),
+  );
+  try {
+    const [a, b, c] = await Promise.all(contexts.map((c) => c.newPage()));
+    // The same Chatbob account deliberately opens two different website accounts.
+    const views = await Promise.all([
+      open(a, "jana"),
+      open(b, "finn"),
+      open(c, "jana"),
+    ]);
+    await Promise.all([login(a, "Nika"), login(b, "Lena"), login(c, "Lena")]);
+    await Promise.all([
+      refresh(a, "Nika"),
+      refresh(b, "Lena"),
+      refresh(c, "Lena"),
+    ]);
+    await c.locator(".surfaceControls summary").click();
+    await c
+      .locator(".surfaceControls")
+      .getByRole("button", { name: "Abmelden", exact: true })
+      .click();
+    await allow(c, "/abmelden");
+    await allow(c, "/");
+    await expect(controls(c)).toContainText("Kürzel");
+    await Promise.all([refresh(a, "Nika"), refresh(b, "Lena"), end(c)]);
+    await c
+      .getByLabel("Interaktive Adresse", { exact: true })
+      .fill("https://museum.example/konto");
+    await c
+      .locator(".interactiveBrowser")
+      .getByRole("button", { name: "Öffnen", exact: true })
+      .click();
+    await allow(c, "/konto");
+    await expect(controls(c)).toContainText("Ohne Anmeldung");
+    await expect(controls(c)).toContainText("Leer");
+    await expect(controls(c)).not.toContainText("Willkommen");
+    await end(c);
+    await expect(a.locator(".browserScreen img")).toBeVisible();
+    await logout(b);
+    await expect(
+      b.locator(".liveHead,.browserScreen,.liveInput,.browserGate"),
+    ).toHaveCount(0, { timeout: 11000 });
+    await refresh(a, "Nika");
+    await end(a);
+    await Promise.all([logout(a), logout(c)]);
+    expect(views.flatMap((v) => v.outside)).toEqual([]);
+    for (const ctx of contexts) {
+      expect((await ctx.cookies()).map((c) => c.name)).not.toContain("museum");
+      expect(JSON.stringify(await ctx.storageState())).not.toContain(
+        formPassword,
+      );
+    }
+  } finally {
+    await Promise.all(contexts.map((c) => c.close()));
+  }
+});
+
+for (const [width, height] of [
+  [320, 568],
+  [393, 852],
+  [768, 1024],
+]) {
+  test(
+    "Touch login and rotated confirmations at " + width,
+    { tag: "@touch" },
+    async ({ page: p }) => {
+      const portrait = { width, height },
+        landscape = { width: height, height: width };
+      await p.setViewportSize(portrait);
+      await p.emulateMedia({ colorScheme: width === 393 ? "dark" : "light" });
+      const { outside, x, y } = await open(p, "finn");
+      await check(p);
+      const screen = p.locator(".browserScreen img"),
+        gate = p.locator(".browserGate");
+      const fit = () =>
+        expect
+          .poll(() =>
+            p.evaluate(
+              () => document.documentElement.scrollWidth - window.innerWidth,
+            ),
+          )
+          .toBeLessThanOrEqual(1);
+
+      const input = p.getByLabel("Text für das gewählte Feld", { exact: true });
+      const secret = p.getByLabel("Geschützte Eingabe", { exact: true });
+      const insert = button(p, "Einsetzen");
+      const next = button(p, "Nächstes Feld");
+      await button(p, "Vergrößern").tap();
+      await expect(p.locator(".expandedBrowser")).toBeVisible();
+      await fit();
+      await screen.scrollIntoViewIfNeeded();
+      const size = await screen.evaluate((el) =>
+        el.getBoundingClientRect().toJSON(),
+      );
+      await screen.tap({ position: { x: size.width * x, y: size.height * y } });
+      await expect(input).toBeVisible();
+      await input.tap();
+      await input.fill("Nika");
+      // Reduced height models the space left by a software keyboard.
+      await p.setViewportSize({ width, height: Math.round(height * 0.57) });
+      await fit();
+      await insert.tap();
+      await expect(input).toHaveValue("");
+      await p.setViewportSize(portrait);
+      await expect(next).toBeEnabled();
+      await next.tap();
+      await expect(secret).toHaveAttribute("type", "password");
+      await secret.tap();
+      await secret.fill(formPassword);
+      await p.setViewportSize(landscape);
+      await fit();
+      await insert.tap();
+      await expect(secret).toHaveValue("");
+      await expect(button(p, "Enter")).toBeEnabled();
+      await button(p, "Enter").tap();
+      await expect(gate).toContainText("POST");
+      await expect(gate).not.toContainText(formPassword);
+      await expect(gate).toContainText("https://museum.example/anmelden");
+      await check(p);
+      await p.setViewportSize(portrait);
+      await fit();
+      await button(p, "Einmal senden").tap();
+      await expect(gate).toContainText("/konto");
+      await button(p, "Einmal abrufen").tap();
+      await expect(gate).toHaveCount(0);
+      await p.locator(".surfaceControls summary").tap();
+      await expect(p.locator(".surfaceControls")).toContainText(
+        "Willkommen, Nika",
+      );
+      await button(p, "Verkleinern").tap();
+      await button(p, "Pausieren").tap();
+      await expect(p.locator(".livePrivacy")).toBeVisible();
+      await expect(screen).toHaveCount(0);
+      await button(p, "Fortsetzen").tap();
+      await expect(screen).toBeVisible();
+      await button(p, "Sitzung beenden").tap();
+      await expect(screen).toHaveCount(0);
+      await expect(p.locator(".liveHead")).toHaveCount(0);
+      await fit();
+      expect(
+        await p.evaluate(() =>
+          JSON.stringify([localStorage, sessionStorage, document.cookie]),
+        ),
+      ).not.toContain(formPassword);
+      expect(outside).toEqual([]);
+      await logout(p);
+    },
+  );
+}

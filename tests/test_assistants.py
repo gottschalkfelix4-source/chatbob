@@ -88,7 +88,8 @@ def test_private_test_history_scope_publishing_group_and_withdrawal(stream):
         assert review(a, obj, approved=False).status_code == 428
         with b:
             assert b.get(endpoint(obj)).status_code == 404
-            req = trial_question(a, obj, m, "Private Testfrage 4521")
+            private_word = "Privatwert4521"
+            req = trial_question(a, obj, m, f"Private Testfrage {private_word}")
             trial = req["chat"]
             assert not stream
             for change in (
@@ -114,7 +115,7 @@ def test_private_test_history_scope_publishing_group_and_withdrawal(stream):
             assert next_turn["chat"] == trial and len(stream[-1]) == 4
             assert "kurzen Sätzen" in stream[-1][0]["content"]
             assert "Private Testfrage" in stream[-1][1]["content"]
-            assert not ok(a.get("/api/search?q=4521"))
+            assert not ok(a.get("/api/search", params={"q": private_word}))
             impact = ok(a.get("/api/items/" + trial + "/impact"))
             assert (
                 a.post("/api/chats/" + trial + "/keep", json={"impact": impact["version"]}).status_code
@@ -126,7 +127,7 @@ def test_private_test_history_scope_publishing_group_and_withdrawal(stream):
                 assert not any(b"Private Testfrage" in z.read(f) for f in z.namelist())
             released = ok(review(a, obj))
             assert released["rev"] == 2 and not released["meta"]["draft"]
-            assert trial not in encode(released) and "4521" not in encode(released)
+            assert trial not in encode(released) and private_word not in encode(released)
             assert b.get("/api/items/" + obj["id"]).status_code == 404
             assert share(a, released, uid, ["edit"]).status_code == 422
             ok(share(a, released, team, audience="group"))
@@ -139,7 +140,7 @@ def test_private_test_history_scope_publishing_group_and_withdrawal(stream):
                 assert trial not in b.get(expr).text
             regular = ok(b.post("/api/send", json=question(m, "Hallo", assistant=obj["id"])))
             assert finish(b, regular)[0]["state"] == "done"
-            assert len(stream[-1]) == 2 and "4521" not in encode(stream[-1])
+            assert len(stream[-1]) == 2 and private_word not in encode(stream[-1])
             back = ok(review(a, released, "withdraw"))
             assert back["rev"] == 3 and back["meta"]["draft"] and "verifiedRevision" not in back["meta"]
             assert b.get(endpoint(obj)).status_code == 404

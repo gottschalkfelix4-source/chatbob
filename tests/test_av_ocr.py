@@ -1,6 +1,7 @@
 """OCR operates without a configured model, grants no access and never overwrites unrelated markers."""
 
 import os
+import re
 
 import pytest
 
@@ -56,7 +57,9 @@ def test_ocr_offline_review_immutable_ticket_replay_and_source_anchors(isolated)
     assert not read(a, f) and not usage()
     with db() as c:
         data = c.one("SELECT data FROM tickets WHERE kind='timeline'")["data"]
-        assert "4711" not in data and "SUMME" not in data
+        # The stored value is only the fingerprint. Its hex digits can include "4711".
+        assert re.fullmatch(r"[a-f0-9]{64}", data)
+        assert all(text not in data for text in b["readings"])
     other = upload(a, VIDEO, "Kopie.mp4")
     again = client()
     ok(again.post("/api/login", json={"email": "admin@example.test", "password": PASS}))

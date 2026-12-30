@@ -69,8 +69,8 @@ def test_t05_exact_windows_and_historical_version_survive_index_drop_but_not_ocr
         assert ok(a.get(path)) == data
         ok(change(a, doc, [{"target": "text", "value": "Geänderter Stand 1024"}]))
         historical = ok(a.get(path))
-        assert historical["current"] == 2 and historical["historical"]
-        assert historical["items"] == data["items"] and "1024" not in encode(historical)
+        # A document ID can contain "1024". Only these two metadata fields may change.
+        assert historical == {**data, "current": 2, "historical": True}
         with db(True) as c:
             raw = c.one("SELECT anchors FROM versions WHERE object=? AND rev=1", doc["id"])
             c.run(
@@ -126,7 +126,7 @@ def test_t05_removed_file_collection_or_grant_denies_further_reads(gone):
         grants(uid, doc, col)
         with b:
             path, data, reply = evidence(b, g, question(m, "Zusage", collection=col["id"]), doc)
-            assert "335" in encode(data)
+            assert any("Zusage 335." in item["text"] for item in data["items"])
             assert a.get(path).status_code == 404
             if gone == "file":
                 grants(uid, doc, actions=("view",))
@@ -154,7 +154,10 @@ def test_t21_isolated_project_keeps_actual_project_knowledge_local_and_t23_inert
         )
         upload(a, "Privat.md", "Feldeinsatz 223")
         path, data, _ = evidence(a, g, question(m, "Feldeinsatz", project=pid, web="auto"), doc)
-        assert data["via"] == "project" and "778" in encode(data) and "223" not in encode(data)
+        assert data["via"] == "project" and data["id"] == doc["id"]
+        assert any("Feldeinsatz 778." in item["text"] for item in data["items"])
+        assert "223" not in encode(data["items"])
+        assert "Feldeinsatz 223" not in encode(g.calls[-1]["data"]["messages"])
         with db(True) as c:
             c.run("UPDATE resources SET project=NULL WHERE id=?", doc["id"])
         denied = a.get(path)

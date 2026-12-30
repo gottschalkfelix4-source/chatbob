@@ -15,8 +15,22 @@ export default defineConfig({
     screenshot: "only-on-failure",
     serviceWorkers: "block",
   },
-  projects: ["chromium", "firefox", "webkit"].map((name) => ({
-    name,
-    use: { browserName: name as "chromium" | "firefox" | "webkit" },
-  })),
+  projects: [
+    ...(["chromium", "firefox", "webkit"] as const).map((browserName) => ({
+      name: browserName,
+      grepInvert: /@touch/,
+      use: { browserName },
+    })),
+    ...(["chromium", "webkit"] as const).map((browserName) => ({
+      name: browserName + "-touch",
+      grep: /@touch/,
+      use: {
+        browserName,
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+        reducedMotion: "reduce" as const,
+      },
+    })),
+  ],
 });

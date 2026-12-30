@@ -216,7 +216,11 @@ def setup(c):
         code=setup_code(),
         registration="pending",
     )
-    for name in ("Lena", "Nika"):
+    accounts = ["Lena", "Nika"]
+    if os.getenv("BROWSER_FIXTURE_UI") == "yes":
+        # Dedicated users for concurrent profiles and touch. Keep normal login limits enabled.
+        accounts.extend(["Jana", "Finn"])
+    for name in accounts:
         call(
             c,
             "/api/admin/accounts",
