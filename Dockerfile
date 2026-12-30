@@ -33,4 +33,4 @@ HEALTHCHECK --interval=20s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python","-c","import json,os,urllib.request; p=os.getenv('CHATBOB_PREFIX','').rstrip('/'); assert json.load(urllib.request.urlopen('http://127.0.0.1:8177'+p+'/api/ping',timeout=4))['ok']"]
 CMD ["python","-m","uvicorn","server.main:app","--host","0.0.0.0","--port","8177","--workers","1","--no-access-log","--no-server-header","--no-proxy-headers"]
 ARG CHATBOB_REVISION=local
-LABEL org.opencontainers.image.version="0.9.0" org.opencontainers.image.revision="$CHATBOB_REVISION"
+LABEL org.opencontainers.image.version="0.9.1" org.opencontainers.image.revision="$CHATBOB_REVISION"

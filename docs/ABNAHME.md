@@ -1,5 +1,11 @@
 # Chatbob · Abnahmebericht
 
+## 0.9.1 · Browser unter Unraid
+
+Der Starttest von 0.9.0 brach auf Unraid 7.4.1 bereits bei der Verzeichnisliste von `/sys/class/net` ab. Beim Test der Korrektur waren im netzlosen Container das Loopback-Gerät, eine leere Steuerdatei und ein inaktives IPIP-Gerät vorhanden. Der Zugriff auf Internet-Sockets war gesperrt. Mit unverändertem Seccomp-Profil startete Chromium und lieferte ein Seitenbild.
+
+Der [Anmeldetest](../tests/ops_interactive.py) lief auf diesem Host mit einer lokalen HTTPS-Testseite und einer leeren Datenbank. Zwei Konten blieben getrennt, ein weiterer Tab startete ohne Anmeldung. Ablehnen, erneutes Freigeben, Pause, Abmelden, Profilwechsel und Widerruf bestanden. Die [automatischen Tests](../tests/browser_worker.test.mjs) prüfen auch aktive, verknüpfte oder andersartige Geräte sowie zusätzliche Routen und Lesefehler.
+
 ## 0.9.0 · Interaktive Anmeldung und Update
 
 ### Funktioniert und geprüft
@@ -28,7 +34,7 @@ Es gelten die [Grenzen des Browserdienstes](BROWSER.md#welche-daten-verlassen-de
 
 ### So starte ich die Anwendung
 
-Für ein Update zuerst den [Unraid-Ablauf](UNRAID.md#update-auf-090) lesen, dann [den optionalen Browser einrichten](UNRAID.md#interaktiven-browser-einrichten). Lokal ist der Dienst über [Docker Compose oder die getrennte Windows-Vorschau](BROWSER.md#einrichtung-mit-docker-compose) verfügbar.
+Für ein Update zuerst den [Unraid-Ablauf](UNRAID.md#update-auf-091) lesen, dann [den optionalen Browser einrichten](UNRAID.md#interaktiven-browser-einrichten). Lokal ist der Dienst über [Docker Compose oder die getrennte Windows-Vorschau](BROWSER.md#einrichtung-mit-docker-compose) verfügbar.
 
 ## Vorangegangener Arbeitsstand nach 0.8.1 · 30. Dezember 2026
 

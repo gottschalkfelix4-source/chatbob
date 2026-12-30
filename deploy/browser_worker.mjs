@@ -3,6 +3,7 @@ import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import { Engine, launch } from "./browser_engine.mjs";
+import { isolatedNetwork } from "./browser_network.mjs";
 
 const path = "/browser-bridge/chromium.sock";
 const maxFrame = 5 * 1024 * 1024;
@@ -13,11 +14,7 @@ let stopping = false;
 const quiet = () => {};
 process.umask(0o077);
 function restricted() {
-  if (
-    process.getuid() !== 10001 ||
-    fs.readdirSync("/sys/class/net").join(",") !== "lo"
-  )
-    return false;
+  if (process.getuid() !== 10001 || !isolatedNetwork()) return false;
   const state = fs.readFileSync("/proc/self/status", "utf8");
   return (
     /^CapEff:\s*0+$/m.test(state) &&

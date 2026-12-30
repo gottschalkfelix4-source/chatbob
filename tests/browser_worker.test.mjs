@@ -1,11 +1,88 @@
-// Deterministic races that are hard to time in a real Chromium session.
+// Network isolation and races that are hard to time in a real Chromium session.
 // Run with node --test tests/browser_worker.test.mjs after npm ci.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { Engine } from "../deploy/browser_engine.mjs";
+import { isolatedNetwork } from "../deploy/browser_network.mjs";
 
 const origin = "https://museum.example";
+
+function network(names = ["bonding_masters", "lo", "tunl0"], changes = {}) {
+  const files = {
+    "/sys/class/net/lo/type": "772\n",
+    "/sys/class/net/bonding_masters": "\n",
+    "/sys/class/net/tunl0/type": "768\n",
+    "/sys/class/net/tunl0/flags": "0x80\n",
+    "/sys/class/net/tunl0/iflink": "0\n",
+    "/sys/class/net/tunl0/operstate": "down\n",
+    "/proc/net/route": "Iface\tDestination\tGateway\n",
+    "/proc/net/ipv6_route": "0000 00 0000 lo\n0000 00 0000 lo\n",
+    "/proc/net/if_inet6": "0001 01 80 10 80 lo\n",
+    ...changes,
+  };
+  return {
+    readdirSync: () => names,
+    lstatSync: () => ({ isFile: () => true }),
+    realpathSync: (file) =>
+      file.replace("/sys/class/", "/sys/devices/virtual/"),
+    readFileSync(file) {
+      if (!(file in files)) throw new Error("Missing file");
+      return files[file];
+    },
+  };
+}
+
+test("accepts only loopback and inert kernel entries in a netless namespace", () => {
+  for (const names of [
+    ["lo"],
+    ["lo", "bonding_masters"],
+    ["tunl0", "lo"],
+    undefined,
+  ])
+    assert.equal(isolatedNetwork(network(names)), true);
+});
+
+test("a control file or fallback tunnel cannot hide a network device", () => {
+  for (const names of [
+    [],
+    ["tunl0"],
+    ["lo", "eth0"],
+    ["lo", "tun0"],
+    ["lo", "tunl0", "eth0"],
+  ])
+    assert.equal(isolatedNetwork(network(names)), false);
+  const fake = network();
+  fake.lstatSync = () => ({ isFile: () => false });
+  assert.equal(isolatedNetwork(fake), false);
+  const redirected = network();
+  redirected.realpathSync = () => "/sys/devices/other";
+  assert.equal(isolatedNetwork(redirected), false);
+});
+
+test("refuses an active, linked, misidentified or routed fallback device", () => {
+  for (const [file, value] of Object.entries({
+    "/sys/class/net/lo/type": "1",
+    "/sys/class/net/bonding_masters": "bond0",
+    "/sys/class/net/tunl0/type": "1",
+    "/sys/class/net/tunl0/iflink": "2",
+    "/sys/class/net/tunl0/flags": "0x81",
+    "/sys/class/net/tunl0/operstate": "up",
+    "/proc/net/route": "Iface Destination Gateway\ntunl0 0 0",
+    "/proc/net/ipv6_route": "0000 00 0000 tunl0",
+    "/proc/net/if_inet6": "0001 02 80 10 80 tunl0",
+  }))
+    assert.equal(
+      isolatedNetwork(network(undefined, { [file]: value })),
+      false,
+      file,
+    );
+  const unreadable = network();
+  unreadable.readFileSync = () => {
+    throw new Error("EACCES");
+  };
+  assert.throws(() => isolatedNetwork(unreadable), /EACCES/);
+});
 
 function renderer(t) {
   const calls = [];

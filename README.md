@@ -2,9 +2,9 @@
 
 Selbst gehosteter KI-Arbeitsbereich für Text, Sprache und Dokumente. Die Oberfläche läuft im Browser, die Daten liegen auf deinem Server. Du entscheidest, welche Modellanbieter und Funktionen die einzelnen Konten verwenden dürfen.
 
-**Version 0.9.0 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
+**Version 0.9.1 · Vorschau für Einzelserver** · [Unraid](docs/UNRAID.md) · [Einstieg](docs/START.md) · [Modellkatalog](docs/MODELS.md) · [Testergebnisse](docs/ABNAHME.md) · [Sicherung](docs/OPERATIONS.md) · [Sicherheitshinweise](SECURITY.md)
 
-**Neu in 0.9.0** · Unter **Entdecken → Browser → Interaktiv** kannst du dich auf freigegebenen Seiten in einem eigenen, leeren Chromium-Profil anmelden. Du bestätigst jeden Abruf und Versand. [Bedienung und Grenzen](docs/BROWSER.md) · [Vorhandene Unraid-Installation aktualisieren](docs/UNRAID.md#update-auf-090)
+**Seit 0.9.0** · Unter **Entdecken → Browser → Interaktiv** kannst du dich auf freigegebenen Seiten in einem eigenen, leeren Chromium-Profil anmelden. Du bestätigst jeden Abruf und Versand. [Bedienung und Grenzen](docs/BROWSER.md) · [Vorhandene Unraid-Installation aktualisieren](docs/UNRAID.md#update-auf-091)
 
 Du kannst einzelne Office-Bereiche gestalten, in Excel den Rechenweg nachvollziehen und [nur bei einer Änderung der Gesamtsumme eine Meldung erhalten](docs/TASKS.md#eine-markierung-überwachen). Die Verwaltung bietet eine [Hörprobe mit lokaler Erkennung](docs/VOICE.md#sprachdienste-verbinden-und-prüfen). Die optionalen Dienste für Sprache und Textmodell lassen sich aus dem Quellstand der Version ergänzen. [Arbeitsstand](docs/PLAN.md)
 
@@ -61,15 +61,15 @@ Zum Pausieren und Weiterarbeiten genügen `docker compose stop` und `docker comp
 
 ## Unraid
 
-**Zum Aktualisieren** dem [Update mit Rückweg](docs/UNRAID.md#update-auf-090) folgen. Die optionale [Browser-Vorlage](deploy/unraid/chatbob-browser.xml) verwendet `ghcr.io/gottschalkfelix4-source/chatbob:browser-0.9.0` und ein eigenes [Seccomp-Profil](deploy/browser-seccomp.json).
+**Zum Aktualisieren** dem [Update mit Rückweg](docs/UNRAID.md#update-auf-091) folgen. Die optionale [Browser-Vorlage](deploy/unraid/chatbob-browser.xml) verwendet `ghcr.io/gottschalkfelix4-source/chatbob:browser-0.9.1` und ein eigenes [Seccomp-Profil](deploy/browser-seccomp.json).
 
 Eine neue Installation startet über das Unraid-Terminal. Das Skript richtet zwei DockerMan-Vorlagen ein, prüft die Images und fragt nach der Bindung des Webdienstes. Prüfe [Installationsweg und Voraussetzungen](docs/UNRAID.md) und [Skript](deploy/unraid/install.sh) vor dem Ausführen.
 
 ```bash
-chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.9.0/deploy/unraid/install.sh) && bash -c "$chatbob_script"
+chatbob_script=$(curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/gottschalkfelix4-source/chatbob/v0.9.1/deploy/unraid/install.sh) && bash -c "$chatbob_script"
 ```
 
-Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.9.0` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.9.0`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.9.0](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.9.0).
+Die Images für Linux amd64 heißen `ghcr.io/gottschalkfelix4-source/chatbob:0.9.1` und `ghcr.io/gottschalkfelix4-source/chatbob-office:0.9.1`. Der Installer unterstützt auch die Archive mit Prüfsummen der [Version 0.9.1](https://github.com/gottschalkfelix4-source/chatbob/releases/tag/v0.9.1).
 
 ## Möglichkeiten
 

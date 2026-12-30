@@ -1,9 +1,15 @@
 # Chatbob · Arbeitsstand
 
+## 0.9.1
+
+- **Browser auf Unraid** startet auch dann, wenn Linux im netzlosen Container die leere Steuerdatei `bonding_masters` und das inaktive IPIP-Gerät `tunl0` anlegt. Der Selbsttest prüft Gerätetyp, Verknüpfung, Status und Routen. Zusätzliche Netzwerkkarten verhindern weiterhin den Start.
+- **Isolation** bleibt unverändert. Chromium läuft mit Sandbox, gesperrten Internet-Sockets und einem eigenen flüchtigen Profil je Sitzung. Zwei Anmeldungen, ein weiterer Tab und der Widerruf einer Freigabe wurden auf Unraid mit Testkonten geprüft.
+- **[Update auf Unraid](docs/UNRAID.md#update-auf-091)** für Web, Office und den optionalen Browser. Die Datenbank bleibt bei Schema 3. Wer den Browser bereits mit 0.9.0 eingerichtet hat, kann das vorhandene Seccomp-Profil weiterverwenden.
+
 ## 0.9.0
 
 - **[Interaktiver Browser](docs/BROWSER.md)** unter Entdecken. Jede Sitzung bekommt ein leeres Profil. Freigegebene HTTPS-Seiten lassen sich mit Tastatur und Maus bedienen. Die Zieladresse und einmalige Freigaben bleiben außerhalb des Seitenbildes sichtbar. Passwörter bleiben im Eingabefeld verdeckt. Für Weiterleitungen, Seitenabrufe und Formularversand entscheidest du einzeln.
-- **[Unraid-Update](docs/UNRAID.md#update-auf-090)** für Web und Office. Für die interaktive Anmeldung kommt ein eigener, netzloser Browser-Container mit Sandbox hinzu. Bisher freigegebene Domains bleiben auf Lesen beschränkt. Ein Zugriff über HTTPS oder eine lokale Verbindung ist erforderlich.
+- **[Unraid-Update](docs/UNRAID.md#update-auf-091)** für Web und Office. Für die interaktive Anmeldung kommt ein eigener, netzloser Browser-Container mit Sandbox hinzu. Bisher freigegebene Domains bleiben auf Lesen beschränkt. Ein Zugriff über HTTPS oder eine lokale Verbindung ist erforderlich.
 
 - **Office** unterstützt Gestaltung für eine einzelne Markierung, etwa einen Satz in Word, einen Excel-Bereich oder ein Textfeld in PowerPoint. Der Vergleich zeigt den gewählten Bereich. Wiederholt die KI unveränderten Text neben einer Korrektur, bleibt dessen ursprüngliche Formatierung erhalten.
 - **Excel** zeigt den Rechenweg über mehrere Blätter und Versionen. Bei neuen Diagrammen bleibt die gewünschte Ausrichtung als Balken oder Säulen auch beim Anfügen von Zeilen erhalten. [Bedingte Formatierung](docs/DOCUMENT-CHECKS.md#excel-regel-für-einen-schwellenwert) lässt sich manuell oder im Chat anlegen. Die gespeicherte Regel reagiert in Excel weiter auf geänderte Werte.

@@ -25,7 +25,7 @@ add_file() {
 prepare_browser() {
     set -euo pipefail
     umask 077
-    local version=0.9.0 base=/boot/config/plugins/dockerMan
+    local version=0.9.1 base=/boot/config/plugins/dockerMan
     local image="ghcr.io/gottschalkfelix4-source/chatbob:browser-$version"
     local release="https://github.com/gottschalkfelix4-source/chatbob/releases/download/v$version"
     local templates="$base/templates-user" profile="$base/chatbob/browser-seccomp-$version.json"
@@ -52,7 +52,7 @@ prepare_browser() {
         fi
     done
     verify_file "$stage/browser-seccomp.json" 8e8c97cbda193f6390fa2d37f97e9df19c5c3fd946c4e468a169b61af788d2db
-    verify_file "$stage/chatbob-browser.xml" 7f9e9d4d9f07c7c2a0d5ba3a8bac5d81b910fa7f1268452e96d6c0a8f9d16186
+    verify_file "$stage/chatbob-browser.xml" 271f90a3cac766d6b66bb4ec8a5824825eacb57ccc5ceebb41b893962859d0cf
     if [[ $# == 0 ]]; then
         docker pull --platform linux/amd64 "$image"
     fi

@@ -19,9 +19,9 @@ ENV HOME=/tmp LANG=C.UTF-8
 USER 10001:10001
 
 FROM engine AS runtime
-COPY deploy/browser_engine.mjs deploy/browser_worker.mjs ./
+COPY deploy/browser_engine.mjs deploy/browser_network.mjs deploy/browser_worker.mjs ./
 HEALTHCHECK --interval=20s --timeout=5s --start-period=20s --retries=3 \
   CMD ["node","browser_worker.mjs","health"]
 ENTRYPOINT ["node","browser_worker.mjs"]
 ARG CHATBOB_REVISION=local
-LABEL org.opencontainers.image.version="0.9.0" org.opencontainers.image.revision="$CHATBOB_REVISION"
+LABEL org.opencontainers.image.version="0.9.1" org.opencontainers.image.revision="$CHATBOB_REVISION"
